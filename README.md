@@ -162,6 +162,7 @@ sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-radeon python git
 git clone https://github.com/sigma0101111/firemine-overgear ~/firemine
 cd ~/firemine
 scripts/build-llama.sh --backend vulkan
+# its last line is "Built: build-llama/vulkan/bin/llama-server"; compiler warnings before it do no harm
 
 # the model; after a break the same line goes on where it was
 mkdir -p models
@@ -187,12 +188,16 @@ scripts/firemine calibrate <id>
 scripts/firemine report
 ```
 
-From the clone to the number it took TIME_TO_MEASURE on the PC of the [figures below](#measured-speeds), the download of the model not counted.
+From the clone to the number it took 1 minute and 40 seconds on the PC of the [figures below](#measured-speeds), and 3 minutes and 40 seconds while other programs kept its
+processor busy. Almost all of it is the build: 86 seconds on 12 cores of a Ryzen 9 9950X, 111 on 6 of them; an older processor takes longer. The download of the model and
+the typing are not counted.
 
 - **The model** is [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) in 8 bits, under the Apache 2.0 licence. The launcher plans a
   context of 32,768 tokens for it on a card of 8 GB, and of 65,536 from 12 GB up: calculated, never tried on such cards.
-- **To compare**: the RX 7900 XTX writes 147 tokens per second in the same measurement ([the table](docs/amd-rdna3.md#fastest-engine-per-model)). That was the same
-  model in the same format, in a version altered by another publisher (its refusals removed), with a context of 262,144 tokens and its K/V cache in 4 bits.
+- **To compare**: with these same commands the RX 7900 XTX wrote 149 tokens per second ([the figures](docs/cards.md#to-compare-with-a-report)). That was the same
+  model in the same format, in a version altered by another publisher (its refusals removed). With the processor busy it was 138: measure while the PC does nothing else.
+- **If it does not run**: `calibrate` says how the engine ended and where its log is, and names the package when the Vulkan driver is missing. `report` prints the failure too.
+  If another program has port 8080, `serve` says so: write `export FIREMINE_PORT=8090` in both terminals, start again, and put 8090 in the address below.
 - **Read an answer too**: the command below prints one, all at once when it is complete. firemine's patches, as they are now, have run on one card only, and a
   fault can show as wrong text instead of an error. If you see one: [the test of the card's arithmetic](CONTRIBUTING.md#does-your-card-compute-correctly).
 
@@ -204,8 +209,9 @@ From the clone to the number it took TIME_TO_MEASURE on the PC of the [figures b
 - **Send it back**: paste the text of `report` into [the form "I tried it on my card"](https://github.com/sigma0101111/firemine-overgear/issues/new?template=card.yml).
   A start that failed is as useful as a number. A report needs no agreement and no signature.
 
-`scripts/firemine calibrate <id> --force` measures again, after `scripts/firemine stop`, which gives the card back. Apart from the packages nothing is installed
-system-wide.
+`scripts/firemine calibrate <id> --force` measures again, after `scripts/firemine stop`, which gives the card back. Ctrl-C in the first terminal ends the launcher
+and its engine. Apart from the packages nothing is installed system-wide: to remove it all, delete `~/firemine` (the model is in it), `~/.cache/firemine`,
+`~/.config/firemine`, `~/.local/share/firemine` and `~/.local/state/firemine`.
 
 ## Install with ROCm
 
