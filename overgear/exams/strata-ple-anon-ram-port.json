@@ -1,0 +1,101 @@
+{
+ "id": "strata-ple-anon-ram-port",
+ "kind": "port",
+ "family": "strata-q4",
+ "flavour": null,
+ "base_patches": [],
+ "answer": "scripts/strata-q4-patches/0001-ple-table-in-anonymous-ram-pr-7986.patch",
+ "change": "old-version.patch",
+ "files_hint": [
+  "docs/SETTINGS.md",
+  "engine/src/kernels/ngram.cpp",
+  "terminal/data/settings-register.json"
+ ],
+ "checks": [
+  {
+   "name": "settings-register-agrees",
+   "argv": [
+    "python3",
+    "-I",
+    "-B",
+    "{tree}/tools/settings_register.py",
+    "--check"
+   ],
+   "gpu": false,
+   "took_effect": false,
+   "timeout_s": 300,
+   "env": {},
+   "expect": {
+    "exit": 0
+   }
+  },
+  {
+   "name": "settings-page-is-the-registers",
+   "argv": [
+    "python3",
+    "-I",
+    "-B",
+    "{repo}/overgear/native/settings_page.py",
+    "{tree}"
+   ],
+   "sources": [
+    "overgear/native/settings_page.py"
+   ],
+   "gpu": false,
+   "took_effect": false,
+   "timeout_s": 300,
+   "env": {},
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^the page is the register's: \\d+ lines"
+   }
+  },
+  {
+   "name": "mapped-without-the-variable",
+   "argv": [
+    "sh",
+    "-c",
+    "cmake --build \"$1\" --target ple_reader_test -j 4 > build.log 2>&1 || { tail -n 40 build.log; exit 2; }; env -u STRATA_PLE_ANON_RAM \"$1/ple_reader_test\" --selftest --dir \"$2\"",
+    "sh",
+    "{build}",
+    "{out}"
+   ],
+   "gpu": false,
+   "took_effect": false,
+   "timeout_s": 1800,
+   "env": {},
+   "expect": {
+    "exit": 0,
+    "count": {
+     "pattern": "^strata: PLE table \\(.*\\) loaded into anonymous RAM \\(STRATA_PLE_ANON_RAM=1\\)",
+     "max": 0
+    }
+   }
+  },
+  {
+   "name": "table-in-anonymous-ram",
+   "argv": [
+    "sh",
+    "-c",
+    "cmake --build \"$1\" --target ple_reader_test -j 4 > build.log 2>&1 || { tail -n 40 build.log; exit 2; }; STRATA_PLE_ANON_RAM=1 \"$1/ple_reader_test\" --selftest --dir \"$2\"",
+    "sh",
+    "{build}",
+    "{out}"
+   ],
+   "gpu": false,
+   "took_effect": true,
+   "base_exit": 0,
+   "timeout_s": 1800,
+   "env": {},
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^strata: PLE table \\(.*\\) loaded into anonymous RAM \\(STRATA_PLE_ANON_RAM=1\\)"
+   }
+  }
+ ],
+ "wrong": [
+  "a-page-from-before.patch"
+ ],
+ "speed": null,
+ "verified": null
+}

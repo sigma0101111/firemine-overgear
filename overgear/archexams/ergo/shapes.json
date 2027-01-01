@@ -1,0 +1,31 @@
+{
+ "repo": "Amazon-FMR/Ergo",
+ "sha": "6c3135eb42c8ef2ae46eb693e1a503f57432ff26",
+ "tensors": [
+  ["layers.{}.attention.k_norm.weight", [[[0, 63]]], "F32", [128]],
+  ["layers.{}.attention.q_norm.weight", [[[0, 63]]], "F32", [128]],
+  ["layers.{}.attention.wo.weight", [[[0, 63]]], "BF16", [8192, 8192]],
+  ["layers.{}.attention.wqkv.weight", [[[0, 63]]], "BF16", [10240, 8192]],
+  ["layers.{}.attention_norm.weight", [[[0, 63]]], "F32", [8192]],
+  ["layers.{}.feed_forward.down.weight", [[[0, 0]]], "BF16", [8192, 32768]],
+  ["layers.{}.feed_forward.up.weight", [[[0, 0]]], "BF16", [32768, 8192]],
+  ["layers.{}.ffn_norm.weight", [[[0, 63]]], "F32", [8192]],
+  ["layers.{}.post_attention_norm.weight", [[[0, 63]]], "F32", [8192]],
+  ["layers.{}.post_attention_residual.scale", [[[0, 63]]], "F32", [8192]],
+  ["layers.{}.post_ffn_norm.weight", [[[0, 63]]], "F32", [8192]],
+  ["layers.{}.post_ffn_residual.scale", [[[0, 63]]], "F32", [8192]],
+  ["layers.{}.feed_forward.down_proj", [[[1, 63]]], "U8", [256, 8192, 2048]],
+  ["layers.{}.feed_forward.down_proj_scale", [[[1, 63]]], "U8", [256, 8192, 128]],
+  ["layers.{}.feed_forward.expert_output_norm.scale", [[[1, 63]]], "F32", [256, 8192]],
+  ["layers.{}.feed_forward.gate_kernel", [[[1, 63]]], "BF16", [8192, 256]],
+  ["layers.{}.feed_forward.router_bias", [[[1, 63]]], "F32", [256]],
+  ["layers.{}.feed_forward.shared_down_proj", [[[1, 63]]], "BF16", [8192, 8192]],
+  ["layers.{}.feed_forward.shared_expert_output_norm.scale", [[[1, 63]]], "F32", [8192]],
+  ["layers.{}.feed_forward.shared_up_proj", [[[1, 63]]], "BF16", [8192, 8192]],
+  ["layers.{}.feed_forward.up_proj", [[[1, 63]]], "U8", [256, 4096, 4096]],
+  ["layers.{}.feed_forward.up_proj_scale", [[[1, 63]]], "U8", [256, 4096, 256]],
+  ["norm.weight", [], "F32", [8192]],
+  ["output.weight", [], "BF16", [262144, 8192]],
+  ["tok_embeddings.weight", [], "F32", [262144, 8192]]
+ ]
+}

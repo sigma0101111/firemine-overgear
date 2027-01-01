@@ -1,0 +1,159 @@
+{
+ "sid": "baseline",
+ "kind": "sweep",
+ "order": [
+  "strata-nemochonk",
+  "llama-next-hip"
+ ],
+ "rules_sha256": "82e6c57d5628816eb56c2a01f058dfb7dde12980b7846460049ba7763324543c",
+ "rules_differ": {},
+ "rules_added_later": [],
+ "arms": {
+  "strata-nemochonk": {
+   "failed": null,
+   "disturbed": false,
+   "summary": {
+    "w1": {
+     "n": 5,
+     "median": 83.629,
+     "min": 81.003,
+     "max": 91.941,
+     "worst": 81.003
+    },
+    "w2": {
+     "n": 5,
+     "median": 75.983,
+     "min": 75.606,
+     "max": 76.358,
+     "worst": 75.606
+    },
+    "w4": {
+     "n": 3,
+     "median": 69.743,
+     "min": 66.701,
+     "max": 71.38,
+     "worst": 66.701
+    },
+    "w5": {
+     "n": 5,
+     "median": 98.342,
+     "min": 97.268,
+     "max": 101.0,
+     "worst": 97.268
+    },
+    "u2": {
+     "n": 10,
+     "median": 75.06,
+     "min": 73.922,
+     "max": 76.399,
+     "worst": 73.922
+    },
+    "u5": {
+     "n": 10,
+     "median": 105.242,
+     "min": 94.229,
+     "max": 119.748,
+     "worst": 94.229
+    },
+    "ccn": {
+     "n": 30,
+     "median": 91.75,
+     "min": 75.5,
+     "max": 113.7,
+     "worst": 75.5
+    }
+   },
+   "machine": {
+    "ready_s": 116.12,
+    "vram_before": 27947008,
+    "vram_ready": 25510625280,
+    "gtt_ready": 22323200,
+    "mem_available_min": 6359855104,
+    "swap_growth": 10058895360,
+    "swap_in_mib": 8912.1,
+    "kfd_pauses": null,
+    "sclk_mhz": 1963.0,
+    "junction_c_max": 86.0,
+    "gpu_others_ms": 0.0,
+    "drafter_active": true,
+    "guard": null,
+    "quiet_before_ok": true
+   },
+   "prompt_reading": {},
+   "engine_figures": {
+    "ccn": {
+     "requests": 30,
+     "without_figure": 0
+    }
+   }
+  },
+  "llama-next-hip": {
+   "failed": "memory guard stopped the engine (mem_available) during request 28 of 74 (u2)",
+   "disturbed": false,
+   "summary": {
+    "w1": {
+     "n": 5,
+     "median": 46.713,
+     "min": 46.472,
+     "max": 50.314,
+     "worst": 46.472
+    },
+    "w2": {
+     "n": 5,
+     "median": 48.905,
+     "min": 47.597,
+     "max": 50.804,
+     "worst": 47.597
+    },
+    "w4": {
+     "n": 3,
+     "median": 45.355,
+     "min": 42.057,
+     "max": 45.882,
+     "worst": 42.057
+    },
+    "w5": {
+     "n": 5,
+     "median": 52.323,
+     "min": 51.103,
+     "max": 53.56,
+     "worst": 51.103
+    },
+    "u2": {
+     "n": 5,
+     "median": 47.47,
+     "min": 42.128,
+     "max": 48.25,
+     "worst": 42.128
+    }
+   },
+   "machine": {
+    "ready_s": 199.43,
+    "vram_before": 27947008,
+    "vram_ready": 22842544128,
+    "gtt_ready": 22335488,
+    "mem_available_min": 3211964416,
+    "swap_growth": 63844352,
+    "swap_in_mib": 24.7,
+    "kfd_pauses": null,
+    "sclk_mhz": 2901.5,
+    "junction_c_max": 82.0,
+    "gpu_others_ms": 0.0,
+    "drafter_active": true,
+    "guard": "mem_available",
+    "quiet_before_ok": true
+   },
+   "prompt_reading": {
+    "w4": {
+     "n": 1,
+     "median": 347.06,
+     "min": 347.06,
+     "max": 347.06,
+     "tokens": 78713
+    }
+   },
+   "engine_figures": {}
+  }
+ },
+ "compare": []
+}

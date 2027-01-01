@@ -1,0 +1,25 @@
+{
+ "repo": "EleutherAI/pythia-1.4b",
+ "sha": "fedc38a16eea3bd36a96b906d78d11d2ce18ed79",
+ "tensors": [
+  ["embed_out.weight", [], "F16", [50304, 2048]],
+  ["gpt_neox.embed_in.weight", [], "F16", [50304, 2048]],
+  ["gpt_neox.final_layer_norm.bias", [], "F16", [2048]],
+  ["gpt_neox.final_layer_norm.weight", [], "F16", [2048]],
+  ["gpt_neox.layers.{}.attention.bias", [[[0, 23]]], "U8", [1, 1, 2048, 2048]],
+  ["gpt_neox.layers.{}.attention.dense.bias", [[[0, 23]]], "F16", [2048]],
+  ["gpt_neox.layers.{}.attention.dense.weight", [[[0, 23]]], "F16", [2048, 2048]],
+  ["gpt_neox.layers.{}.attention.masked_bias", [[[0, 23]]], "F16", []],
+  ["gpt_neox.layers.{}.attention.query_key_value.bias", [[[0, 23]]], "F16", [6144]],
+  ["gpt_neox.layers.{}.attention.query_key_value.weight", [[[0, 23]]], "F16", [6144, 2048]],
+  ["gpt_neox.layers.{}.attention.rotary_emb.inv_freq", [[[0, 23]]], "F16", [16]],
+  ["gpt_neox.layers.{}.input_layernorm.bias", [[[0, 23]]], "F16", [2048]],
+  ["gpt_neox.layers.{}.input_layernorm.weight", [[[0, 23]]], "F16", [2048]],
+  ["gpt_neox.layers.{}.mlp.dense_4h_to_h.bias", [[[0, 23]]], "F16", [2048]],
+  ["gpt_neox.layers.{}.mlp.dense_4h_to_h.weight", [[[0, 23]]], "F16", [2048, 8192]],
+  ["gpt_neox.layers.{}.mlp.dense_h_to_4h.bias", [[[0, 23]]], "F16", [8192]],
+  ["gpt_neox.layers.{}.mlp.dense_h_to_4h.weight", [[[0, 23]]], "F16", [8192, 2048]],
+  ["gpt_neox.layers.{}.post_attention_layernorm.bias", [[[0, 23]]], "F16", [2048]],
+  ["gpt_neox.layers.{}.post_attention_layernorm.weight", [[[0, 23]]], "F16", [2048]]
+ ]
+}

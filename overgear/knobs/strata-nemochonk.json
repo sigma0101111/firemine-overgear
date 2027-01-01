@@ -1,0 +1,406 @@
+{
+  "knobs": [
+    {
+      "id": "cpu_threads",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "what": "The threads that compute the experts the card does not hold, `--cpu-threads N` (the launcher passes 12; the engine's own default picks the count itself).",
+      "cost": "The CPU's share of a token: the experts that are in no VRAM slot are computed by AVX2 on these threads while the card computes the mixers, the shared expert and the hot experts. More threads shorten that share until the memory bandwidth of the host is the limit, and take the cores the launcher and the desktop use. It depends on the experts the host holds: the share of them that the card does not serve is what the CPU computes.",
+      "exact": "rounding",
+      "evidence": "Argued from the source (nc_cpu_mxfp4.cpp:1170-1200 and 1352-1395): each thread sums its tiles into its own buffer and the buffers are added in thread order, and the tiles are handed out by an atomic counter, so the order of the float additions of an expert group's output changes with the count and between two runs of the same count. Not a bitwise knob.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "requires": [],
+      "excludes": [],
+      "depends_on_ram": true,
+      "values": [
+        {
+          "name": "threads16",
+          "change": {
+            "options": {
+              "cpu_threads": 16
+            }
+          }
+        },
+        {
+          "name": "threads8",
+          "change": {
+            "options": {
+              "cpu_threads": 8
+            }
+          }
+        }
+      ],
+      "history": "run-night1 of 2026-12-18 (--mtp 1, 1,048,576 tokens, 4096 and 16384 token prompts, two runs each): 16 threads decode 78.7, 84.5, 81.5, 79.5 and prompt reading 472.8, 797.1, 862.6, 844.4; 8 threads decode 78.6, 83.5, 78.2, 79.8 and prompt reading 308.2, 586.0, 652.4, 621.4; 12 threads (the base, run twice) decode 80.1, 88.4, 81.3, 85.5 and 83.1, 87.1, 81.4, 81.3, prompt reading 420.8, 750.7, 793.4, 763.6. 8 reads the prompt about 20 % slower, 16 reads it a little faster and decodes the same. The first run of a start is cold.",
+      "source": "~/.cache/firemine/overgear/lab/strata-nemochonk/run-night1/bench-thr16.log, bench-thr8.log, bench-base.log, bench-base2.log; engine/src/nemochonk/nc_cpu_mxfp4.cpp:1170-1200, 1352-1395 of 8014537d."
+    },
+    {
+      "id": "chunk",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "acts_at_fill": true,
+      "what": "The tokens of a prompt that the engine reads together, `--chunk N` (the launcher passes 2048 since patch 0005; the engine alone picks 1024 on this card). The chunk's buffers take VRAM in proportion, which the matrix counts.",
+      "cost": "The prompt path: a larger chunk keeps the GEMMs fuller and costs 276 KiB of VRAM a token of it with patch 0005 (the experts' slots: 196 a layer at 1024 and 192 at 2048 in the engine's logs); a smaller one gives VRAM back to the experts and reads the prompt in more steps. It acts at a filled context: the chunk shows on a long prompt, not on the 75 to 100 tokens that u2 and u5 send.",
+      "exact": "rounding",
+      "evidence": "Inferred: the prefill kernels, the recurrent layers' state update and the indexer's top-k run per chunk, so the batch of each product and the order of the sums change with the chunk. Not checked.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "requires": [],
+      "excludes": [],
+      "values": [
+        {
+          "name": "chunk256",
+          "change": {
+            "options": {
+              "chunk": 256
+            }
+          }
+        },
+        {
+          "name": "chunk1024",
+          "change": {
+            "options": {
+              "chunk": 1024
+            }
+          }
+        },
+        {
+          "name": "chunk4096",
+          "change": {
+            "options": {
+              "chunk": 4096
+            }
+          }
+        }
+      ],
+      "history": "run-night1 of 2026-12-18 (prompts of 4096 and 16384 tokens, two runs each): chunk 4096 read 328.0, 595.0, 638.1, 599.7 tok/s and decoded 74.7, 88.2, 81.7, 81.6; chunk 256 read 487.0, 617.5, 661.5, 643.5 and decoded 86.4, 95.1, 82.8, 83.5; the base read 420.8, 750.7, 793.4, 763.6 and decoded 80.1, 88.4, 81.3, 85.5. The larger chunk was never run past its noise (it leaves fewer expert slots: one start at 4096 had no log of its slots), and the smaller one decoded about 5 % faster in two of four runs. Run16 of 2026-12-19 (the engine's own `--bench` on a prompt of 16,384 tokens, the engine variant `nc-fn1` with its usual options, one arm each and so no verdict; the figures are in the Nano campaign's ledger of that day): chunk 1024 read 1,286, 1,247 and 1,239 tok/s in three repeats, chunk 2048 1,349, 1,291 and 1,262, chunk 4096 1,337, 1,329 and 1,287; a start at 2048 held 189 expert slots a layer against 195 at 1024 (`run16.out`). The engine with patch 0005, 2026-12-20 (its own `--bench`, one load each, the first and cold run left out): chunk 1024 read 16,384 tokens at 2,526 and 2,549 tok/s and 65,536 at 2,512 to 2,517, chunk 2048 at 2,753 and 2,792 and at 2,694 to 2,708 (+9 and +7 %), with 196 and 192 expert slots a layer. overgear's series read1 of 2026-12-21 ran the engine of 0005 at 2048 against the engine of 0001 to 0004 at 1024: prompts read +83.7 and +78.5 %, `faster`, the patch and the chunk together. The launcher passes 2048 since, so `chunk1024` measures the earlier default against it. A reading is what a chunk acts on, so the screen should judge the knob on `w4` and `cc`.",
+      "source": "~/.cache/firemine/overgear/lab/strata-nemochonk/run-night1/bench-chunk4k.log, bench-chunk256.log, bench-base.log; engine/src/nemochonk/nc_engine.cu:3433-3464 (the chunk it picks); ~/.cache/firemine/overgear/lab/work/explore/run16.out (the slots of the starts at 1024 and 2048); ~/.cache/firemine/overgear/lab/work/bench/f1024-12.log and f2048-12.log (the engine of 0005 at 1024 and 2048); ~/.cache/firemine/overgear/nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/read1/RESULT.md."
+    },
+    {
+      "id": "mtp_depth",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "acts_at_fill": false,
+      "what": "The draft tokens a step, option `spec` (`--mtp-depth N`, 1 to 5; the launcher passes 3, the engine's own default): 1 and 5, as the value says, whatever the base asks for.",
+      "cost": "The drafts' payoff against their cost: a deeper step verifies more tokens in one pass when the drafts are accepted (2.5 tokens a step at depth 3 on Mistral 5 Nano, 60 to 65 % accepted) and wastes more work when they are not. The matrix counts no VRAM for it.",
+      "exact": "rounding",
+      "evidence": "Inferred: a verify batch of depth+1 tokens takes the engine's short-batch path (chunk of 6 or less, Q8 activations), which the one-token step and the prompt do not take in the same way, and an accepted draft is the token the verify pass computed. Not checked.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "requires": [
+        "drafts"
+      ],
+      "excludes": [],
+      "values": [
+        {
+          "name": "depth5",
+          "change": {
+            "options": {
+              "spec": 5
+            }
+          }
+        },
+        {
+          "name": "depth1",
+          "change": {
+            "options": {
+              "spec": 1
+            }
+          }
+        }
+      ],
+      "history": "run-night1 of 2026-12-18 (MTP, adaptive on, prompts of 4096 and 16384 tokens, two runs each): depth 5 decoded 72.6, 87.1, 77.3, 83.1; depth 1 decoded 79.7, 82.3, 82.3, 83.1; depth 3 (the base) 80.1, 88.4, 81.3, 85.5 and 83.1, 87.1, 81.4, 81.3. Neither beat the base outside the noise (two runs a point, the machine's decode varies by 5 %).",
+      "source": "~/.cache/firemine/overgear/lab/strata-nemochonk/run-night1/bench-depth5.log, bench-depth1.log, bench-base.log; engine/src/nemochonk/nc_engine.hpp (mtp_depth, mtp_adaptive)."
+    },
+    {
+      "id": "promote",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "what": "When a decoded token's missed expert is promoted into a VRAM slot, `--promote N` (the number of misses that make an expert hot; the engine's default and the launcher's is 3; 0 is a static placement: the experts the card holds at the start stay).",
+      "cost": "The share of experts the card serves: a lower threshold promotes sooner and copies more over PCIe, a higher one or 0 keeps what the start put on the card. It depends on the experts the host holds: the share of them that the card does not serve is what the CPU computes. With `--expert-heat` on (the knob `expert_heat`), any value above 0 is the same: the rule of the heat lists the experts to move afresh at every call (`count_expert_heat` clears the list that the threshold made), so only `--promote 0`, which turns the heat's moves off as well, changes anything (source of the engine with patch 0003, nc_engine.cu:2645-2810 and 2942; the launcher's configuration carried `--promote 8` beside `--expert-heat 128` until 2026-12-21, and the proof run of `improve` that day did not try it, rightly).",
+      "exact": "rounding",
+      "evidence": "Argued from the source (nc_engine.cu:1357-1389, 2384-2470): the same expert is computed by the GPU kernel when it is in a slot and by the AVX2 kernel when it is not, in different arithmetic, so moving an expert changes the sum in the last bits. Not checked.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "requires": [],
+      "excludes": [],
+      "depends_on_ram": true,
+      "values": [
+        {
+          "name": "promote0",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--promote",
+                  "0"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "promote8",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--promote",
+                  "8"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "history": "The engine's own benchmark reports the promotions: 2,500 to 4,700 a run at 3 (28 % of the experts in VRAM, hit rate 66 to 80 % in decode). Screen of 2026-12-19 (Mistral 5 Nano Heretic MXFP4_MOE at 1,048,576 tokens, against the default 3): `promote0` slower (u2 -26.3 %, u5 -40.6 %), `promote8` faster (u2 +4.4 %, u5 +4.3 %). 8 was the last value of the knob and the faster one, so the knob's ladder goes on past it (16, 32 and 64: `screen --again` makes those arms, named `promote16`, `promote32` and `promote64`). Series p16 of 2026-12-19, an A-B-B-A of 8 against 16, made by hand because the screen could not follow the knob: no difference measured on u2 (16 minus 8: -0.59 tok/s, -0.8 %) and u5 (-1.33 tok/s, -1.2 %), so 8 stayed the value; 16 and 32 against the default 3 were never run by the screen.",
+      "source": "~/.cache/firemine/overgear/lab/strata-nemochonk/run-bench1/bench-c-ctx1m-q4-mtp.log; engine/src/nemochonk/nc_engine.cu:1357-1389 and 2384-2470 of 8014537d.",
+      "ladder": {
+        "extra_arg": "--promote",
+        "default": 3,
+        "below": [],
+        "beyond": [
+          16,
+          32,
+          64
+        ]
+      }
+    },
+    {
+      "id": "elastic",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "depends_on_ram": true,
+      "what": "The experts use the VRAM that the context does not fill yet, `--elastic 1 --kv-init N`: the K/V cache starts with N tokens of memory and takes 2 MiB chunks back from the experts as it grows.",
+      "cost": "Nothing at a full context, where the experts hold what they hold without it; at the start of a conversation the card holds a third more experts a layer (194 in place of 144 on 24 GB at 1,048,576 tokens), so fewer are read from the RAM. A long context loses speed as it grows, down to the fixed layout's. It depends on the experts the host holds: only an expert that the card does not hold has something to gain from the slot.",
+      "exact": "rounding",
+      "evidence": "The same experts are computed, more of them by the card's kernels than by the CPU's, whose sums differ in the last bits (the knob `promote`).",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "requires": [],
+      "excludes": [],
+      "values": [
+        {
+          "name": "elastic1",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--elastic",
+                  "1",
+                  "--kv-init",
+                  "32768"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "history": "Explorations of 2026-12-19 on Mistral 5 Nano Heretic MXFP4_MOE at 1,048,576 tokens, one arm each and so no verdict: with the draft vocabulary and expert_heat, coding prompts of real use 107.5 to 113.3 tok/s, code 124.9 to 137.6, prose 79.8 to 81.3, a prompt of 78,000 tokens 71.1 to 74.6. The ladder of `--kv-init` is the context at which the start maps its K/V cache: 32,768 is the value of the catalog, and 16,384, 65,536 and 131,072 are the powers of two around it that `screen --again` makes as arms (`elastic16384`, `elastic65536`, `elastic131072`); none of them has been run.",
+      "source": "scripts/strata-nemochonk-patches/0003-decode-with-experts-in-ram.patch (its note names the files).",
+      "ladder": {
+        "extra_arg": "--kv-init",
+        "below": [
+          16384
+        ],
+        "beyond": [
+          65536,
+          131072
+        ]
+      }
+    },
+    {
+      "id": "expert_heat",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "depends_on_ram": true,
+      "what": "Which experts the card holds, `--expert-heat N`: those used most, a use counting half after N rows, in place of those used last (`--promote`). An expert moves in only when it is used more than twice as often as the coldest one, plus two.",
+      "cost": "A move reads an expert from the RAM, writes it to a pinned buffer and the card reads it again: as much memory traffic as about three experts computed by the CPU. Too eager a rule (64 rows and no threshold) was slower than `--promote 8`. It depends on the experts the host holds: with all of them in VRAM nothing moves.",
+      "exact": "rounding",
+      "evidence": "As `promote`: where an expert is computed changes the last bits.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "requires": [],
+      "excludes": [],
+      "values": [
+        {
+          "name": "heat128",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--expert-heat",
+                  "128"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "heat256",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--expert-heat",
+                  "256"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "heat512",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--expert-heat",
+                  "512"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "history": "On a recorded trace of 16,397 rows (`overgear experts simulate`) the rule with 128 rows moves 7 % less memory than `--promote 8`. Explorations of 2026-12-19 on Mistral 5 Nano Heretic MXFP4_MOE at 1,048,576 tokens, one arm each and so no verdict: with the draft vocabulary, coding prompts of real use 96.7 to 107.5 tok/s, code 110.3 to 124.9 (of which the draft vocabulary alone 117.5), prose 78.9 to 79.8. The ladder is the half-lives that `overgear experts simulate` ranks (64, 128, 256 and 512 rows): the values of the catalog are 128, 256 and 512, and `screen --again` makes the arm `expert_heat64` below them. 64 has no figure of an arm on this machine: only the simulator ranks it, and its `cost` says an eager rule was slower than `--promote 8`.",
+      "source": "scripts/strata-nemochonk-patches/0003-decode-with-experts-in-ram.patch (its note names the files).",
+      "ladder": {
+        "extra_arg": "--expert-heat",
+        "below": [
+          64
+        ]
+      }
+    },
+    {
+      "id": "mtp_min_p",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "acts_at_fill": false,
+      "requires": [
+        "drafts"
+      ],
+      "what": "When the drafts of a step stop, `--mtp-min-p P` with a depth of 5: they go on while the product of their own probabilities is at least P, and there is none when the first is below it.",
+      "cost": "Each draft costs a pass of the MTP block and a row of the verify pass. On code five in a row are often right; on prose most are rejected, and a sure drafter is right more often than the running average of `--mtp-adaptive` says.",
+      "exact": "rounding",
+      "evidence": "As `mtp_depth`: the length of the verify window changes the kernels' order of additions.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "excludes": [],
+      "values": [
+        {
+          "name": "minp50",
+          "change": {
+            "options": {
+              "spec": 5
+            },
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--mtp-min-p",
+                  "0.5"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "minp30",
+          "change": {
+            "options": {
+              "spec": 5
+            },
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--mtp-min-p",
+                  "0.3"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "name": "minp70",
+          "change": {
+            "options": {
+              "spec": 5
+            },
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--mtp-min-p",
+                  "0.7"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "history": "Explorations of 2026-12-19 on Mistral 5 Nano Heretic MXFP4_MOE at 1,048,576 tokens, one arm each and so no verdict: 0.3 on prose 82.8 to 87.0 tok/s and on code 136.6 to 141.9; then 0.5 against 0.3: prose 89.0 and 86.5, code 146.4 and 145.7. 2026-12-30, after patch 0009 (a window of 1 to 6 tokens takes 10.1, 11.9, 14.5, 16.5, 18.5 and 19.4 ms, a draft 0.57): the 7,041 steps of an arm at 0.4, replayed with other values, give their most tokens a second at 0.6 to 0.7 on each of w4, u2, u5 and ccn (all together 147.6 at 0.7, 146.3 at 0.5 and 0.8, 143.6 at 0.9), and a rule that weighs each draft's chance against the time of its row gives 147.9: no rule for the end of a draft is worth a kernel's work here.",
+      "source": "scripts/strata-nemochonk-patches/0003-decode-with-experts-in-ram.patch (its note names the files)."
+    },
+    {
+      "id": "lookup",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "requires": [
+        "drafts"
+      ],
+      "what": "Drafts copied from the text already in the context when its last tokens were seen before, `--lookup N` (N tokens must match); the engine's own switch, off by default.",
+      "cost": "It costs nothing when nothing matches. It can only help where an answer repeats its prompt: code that is edited, a file that is written again.",
+      "exact": "rounding",
+      "evidence": "As `mtp_depth`.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "excludes": [],
+      "values": [
+        {
+          "name": "lookup3",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--lookup",
+                  "3"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "history": "Explorations of 2026-12-19 on Mistral 5 Nano Heretic MXFP4_MOE at 1,048,576 tokens, one arm each and so no verdict: 3 on code written from nothing gave no gain; on prompts that edit a file it was not tried.",
+      "source": "engine/src/nemochonk/nc_main.cpp and nc_engine.cu of 8014537d."
+    },
+    {
+      "id": "cuda_graph",
+      "engines": [
+        "strata-nemochonk"
+      ],
+      "what": "The launches of a recurrent block recorded once and started as one graph, `--cuda-graph 1`; the engine's own switch, off by default.",
+      "cost": "On CUDA a graph is one launch for the driver; on HIP the packets of its kernels are still written one by one and the card takes the same time from one to the next.",
+      "exact": "rounding",
+      "evidence": "The same kernels with the same arguments.",
+      "numerics": "not built as a gate of arms: the engine's server gives no distribution (it refuses `logprobs`), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `overgear.ncnumerics`, run as `scripts/overgear ncnumerics <slug> --arm <arm.json>` with the arm's own options: every position of 12 prompts that a CPU reference of the model does not force, on the path that reads a prompt and on the path that generates (the arm's own steps and drafts), and one prompt past 34,000 tokens against the engine's own reading, all from one load of the engine and made twice, against llama.cpp with the K/V cache at the arm's type (KL20, top-1 and confident flips, and the engine's own spread from run to run), and until it has been, the verdict of a speed series on this arm is not a clearance",
+      "requires": [],
+      "excludes": [],
+      "values": [
+        {
+          "name": "graph1",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--cuda-graph",
+                  "1"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "history": "Explorations of 2026-12-19 on Mistral 5 Nano Heretic MXFP4_MOE at 1,048,576 tokens, one arm each and so no verdict: twice, on two states of the engine: no difference (prose 89.2 against 89.0, code 148.6 against 146.4 the second time).",
+      "source": "engine/src/nemochonk/nc_engine.cu of 8014537d (run_segment)."
+    }
+  ]
+}

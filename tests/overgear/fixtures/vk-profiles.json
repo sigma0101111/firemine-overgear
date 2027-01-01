@@ -1,0 +1,701 @@
+{
+ "dense": {
+  "profile": {
+   "arm": "base",
+   "engine": "llama-vulkan",
+   "llama": {
+    "blocks": 387,
+    "cycle": [
+     677
+    ],
+    "decode": {
+     "nodes": 677,
+     "total_us": 6920.34,
+     "blocks": 384,
+     "line": 13553,
+     "top": [
+      {
+       "name": "MUL_MAT_VEC q8_0 m=9216 n=1 k=2560",
+       "count": 64,
+       "total_us": 1894.08,
+       "share": 0.2728
+      },
+      {
+       "name": "MUL_MAT_ADD MUL_MAT_VEC q8_0 m=2560 n=1 k=9216",
+       "count": 32,
+       "total_us": 992.16,
+       "share": 0.1429
+      },
+      {
+       "name": "MUL_MAT_VEC q8_0 m=8192 n=1 k=2560",
+       "count": 32,
+       "total_us": 934.08,
+       "share": 0.1345
+      },
+      {
+       "name": "MUL_MAT_VEC q8_0 m=248320 n=1 k=2560",
+       "count": 1,
+       "total_us": 759.0,
+       "share": 0.1093
+      },
+      {
+       "name": "MUL_MAT_ADD MUL_MAT_VEC q8_0 m=2560 n=1 k=4096",
+       "count": 31,
+       "total_us": 458.76,
+       "share": 0.0661
+      },
+      {
+       "name": "RMS_NORM_MUL RMS_NORM(2560,1,1,1)",
+       "count": 65,
+       "total_us": 343.6,
+       "share": 0.0495
+      }
+     ],
+     "fused": {
+      "RMS_NORM_MUL": 89,
+      "MUL_MAT_ADD": 63,
+      "RMS_NORM_SCALE": 48,
+      "GDN_CACHE": 24,
+      "GDN_GATE": 24,
+      "SILU_MUL": 24,
+      "SSM_CONV_SILU": 24,
+      "RMS_NORM_MUL_ROPE": 16,
+      "SIGMOID_MUL": 8
+     },
+     "by_op": {
+      "MUL_MAT_VEC": 0.8084,
+      "RMS_NORM": 0.0919,
+      "GATED_DELTA_NET": 0.0171,
+      "FLASH_ATTN_EXT": 0.0151,
+      "CONCAT": 0.0097,
+      "GLU": 0.0084,
+      "SIGMOID": 0.0081,
+      "ADD": 0.0071,
+      "SILU": 0.0071,
+      "SSM_CONV": 0.0067,
+      "SET_ROWS": 0.0064,
+      "CPY": 0.0057,
+      "MUL_MAT": 0.0057,
+      "CONT": 0.002,
+      "GET_ROWS": 0.0005
+     }
+    },
+    "barrier_intervals": 444,
+    "warnings": [],
+    "graphs": [
+     {
+      "nodes": 677,
+      "total_us": 6920.34,
+      "per_step": 1.0
+     }
+    ],
+    "start": {
+     "options": {
+      "max_context": 262144
+     },
+     "flags": {
+      "--offline": true,
+      "-np": "1",
+      "--jinja": true,
+      "-ngl": "all",
+      "-c": "262144",
+      "-fa": "on",
+      "-ctk": "q4_0",
+      "-ctv": "q4_0",
+      "--device": "Vulkan0"
+     },
+     "env": {
+      "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+      "DRI_PRIME": "pci-0000_03_00_0!"
+     },
+     "ubatch": 512,
+     "threads": 16
+    },
+    "workloads": {
+     "w1": {
+      "requests": 2,
+      "steps": 256,
+      "tokens": 1.0,
+      "drafts": 0.0,
+      "accepted": null
+     }
+    },
+    "prompts": {},
+    "read": null,
+    "memory": {
+     "vram_before": 27947008,
+     "vram_ready": 7334621184,
+     "gtt_ready": 310689792,
+     "mem_available_min": 56742264832
+    },
+    "drafters": {
+     "mtp": false,
+     "dflash2": null
+    }
+   },
+   "speed_note": ""
+  },
+  "intake": {
+   "slug": "dense",
+   "model": {
+    "id": "dense",
+    "path": "/models/dense.gguf",
+    "arch": "qwen35",
+    "moe": false,
+    "mtp": false,
+    "layers": 32,
+    "num_experts": null,
+    "quant": {
+     "formats": {
+      "F32": 3846144,
+      "Q8_0": 4467589120
+     }
+    }
+   },
+   "sizes": {
+    "vram_bytes": 25753026560
+   }
+  },
+  "groups": {
+   "arch": "qwen35",
+   "layers": 32,
+   "trunk_layers": 32,
+   "experts": 0,
+   "experts_used": 0,
+   "vocab": 248320,
+   "moe_layers": 0,
+   "mtp_moe_layers": 0,
+   "expert_bytes": 0,
+   "fixed_bytes": 3795994624,
+   "head_bytes": 675430400,
+   "head_row_bytes": 2720,
+   "embedding_bytes": 675430400,
+   "mtp_dense_bytes": 0,
+   "expert_pair_flops": 0,
+   "trunk_flops": 7138181120,
+   "attention": null,
+   "expert_layers": [],
+   "head_tied": true,
+   "groups": {
+    "trunk": {
+     "attention": 1389185024,
+     "dense_ffn": 2406481920,
+     "other": 327680
+    },
+    "mtp": {},
+    "outside": {
+     "other": 10240,
+     "embedding": 675430400
+    }
+   }
+  }
+ },
+ "mtp": {
+  "profile": {
+   "arm": "base",
+   "engine": "llama-vulkan",
+   "llama": {
+    "blocks": 615,
+    "cycle": [
+     32,
+     892,
+     27
+    ],
+    "decode": {
+     "nodes": 892,
+     "total_us": 7360.6,
+     "blocks": 205,
+     "line": 16803,
+     "top": [
+      {
+       "name": "MUL_MAT_VEC q8_0 m=9216 n=1 k=2560",
+       "count": 64,
+       "total_us": 1880.24,
+       "share": 0.2582
+      },
+      {
+       "name": "MUL_MAT_ADD MUL_MAT_VEC q8_0 m=2560 n=1 k=9216",
+       "count": 32,
+       "total_us": 1069.76,
+       "share": 0.1469
+      },
+      {
+       "name": "MUL_MAT_VEC q8_0 m=8192 n=1 k=2560",
+       "count": 32,
+       "total_us": 880.56,
+       "share": 0.1209
+      },
+      {
+       "name": "MUL_MAT_VEC q8_0 m=248320 n=1 k=2560",
+       "count": 1,
+       "total_us": 758.72,
+       "share": 0.1042
+      },
+      {
+       "name": "MUL_MAT_ADD MUL_MAT_VEC q8_0 m=2560 n=1 k=4096",
+       "count": 32,
+       "total_us": 460.24,
+       "share": 0.0632
+      },
+      {
+       "name": "MUL_MAT_VEC q8_0 m=4096 n=1 k=2560",
+       "count": 24,
+       "total_us": 342.28,
+       "share": 0.047
+      }
+     ],
+     "fused": {
+      "RMS_NORM_MUL": 89,
+      "MUL_MAT_ADD": 64,
+      "RMS_NORM_SCALE": 48,
+      "GDN_CACHE": 24,
+      "GDN_GATE": 24,
+      "SILU_MUL": 24,
+      "SSM_CONV_SILU": 24,
+      "RMS_NORM_MUL_ROPE": 16,
+      "SIGMOID_MUL": 8
+     },
+     "by_op": {
+      "MUL_MAT_VEC": 0.7692,
+      "RMS_NORM": 0.0827,
+      "CPY": 0.0308,
+      "GET_ROWS": 0.0228,
+      "GATED_DELTA_NET": 0.0175,
+      "FLASH_ATTN_EXT": 0.0141,
+      "CONT": 0.0101,
+      "GLU": 0.0091,
+      "SIGMOID": 0.0075,
+      "SILU": 0.0066,
+      "ADD": 0.0065,
+      "CONCAT": 0.0063,
+      "SSM_CONV": 0.0058,
+      "SET_ROWS": 0.0057,
+      "MUL_MAT": 0.0054
+     }
+    },
+    "barrier_intervals": 482,
+    "warnings": [],
+    "graphs": [
+     {
+      "nodes": 32,
+      "total_us": 448.04,
+      "per_step": 0.985
+     },
+     {
+      "nodes": 892,
+      "total_us": 7360.6,
+      "per_step": 1.0
+     },
+     {
+      "nodes": 27,
+      "total_us": 243.4,
+      "per_step": 1.0
+     }
+    ],
+    "start": {
+     "options": {
+      "max_context": 131072,
+      "drafter": "mtp",
+      "spec": 1,
+      "draft_vocab": "/lists/gpt2-qwen35-248320.txt"
+     },
+     "flags": {
+      "--offline": true,
+      "-np": "1",
+      "--jinja": true,
+      "-ngl": "all",
+      "-c": "131072",
+      "-fa": "on",
+      "-ctk": "q4_0",
+      "-ctv": "q4_0",
+      "--spec-type": "draft-mtp",
+      "--spec-draft-n-max": "1",
+      "-ctkd": "q4_0",
+      "-ctvd": "q4_0",
+      "--device": "Vulkan0"
+     },
+     "env": {
+      "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+      "DRI_PRIME": "pci-0000_03_00_0!",
+      "LLAMA_MTP_DRAFT_VOCAB_FILE": "/lists/gpt2-qwen35-248320.txt"
+     },
+     "ubatch": 512,
+     "threads": 16
+    },
+    "workloads": {
+     "w1": {
+      "requests": 2,
+      "steps": 138,
+      "tokens": 1.855,
+      "drafts": 0.978,
+      "accepted": 0.8741
+     }
+    },
+    "prompts": {},
+    "read": null,
+    "memory": {
+     "vram_before": 27947008,
+     "vram_ready": 6653431808,
+     "gtt_ready": 1000640512,
+     "mem_available_min": 59160768512
+    },
+    "drafters": {
+     "mtp": true,
+     "dflash2": null
+    }
+   },
+   "speed_note": ""
+  },
+  "intake": {
+   "slug": "mtp",
+   "model": {
+    "id": "mtp",
+    "path": "/models/mtp.gguf",
+    "arch": "qwen35",
+    "moe": false,
+    "mtp": true,
+    "layers": 33,
+    "num_experts": null,
+    "quant": {
+     "formats": {
+      "F32": 3899392,
+      "Q8_0": 4595712000
+     }
+    }
+   },
+   "sizes": {
+    "vram_bytes": 25753026560
+   }
+  },
+  "groups": {
+   "arch": "qwen35",
+   "layers": 33,
+   "trunk_layers": 32,
+   "experts": 0,
+   "experts_used": 0,
+   "vocab": 248320,
+   "moe_layers": 0,
+   "mtp_moe_layers": 0,
+   "expert_bytes": 0,
+   "fixed_bytes": 3795994624,
+   "head_bytes": 675430400,
+   "head_row_bytes": 2720,
+   "embedding_bytes": 675430400,
+   "mtp_dense_bytes": 128176128,
+   "expert_pair_flops": 0,
+   "trunk_flops": 7138181120,
+   "attention": null,
+   "expert_layers": [],
+   "head_tied": true,
+   "groups": {
+    "trunk": {
+     "attention": 1389185024,
+     "dense_ffn": 2406481920,
+     "other": 327680
+    },
+    "mtp": {
+     "dense_ffn": 128176128
+    },
+    "outside": {
+     "other": 10240,
+     "embedding": 675430400
+    }
+   }
+  }
+ },
+ "moe": {
+  "profile": {
+   "arm": "base",
+   "engine": "llama-vulkan",
+   "llama": {
+    "blocks": 386,
+    "cycle": [
+     809
+    ],
+    "decode": {
+     "nodes": 809,
+     "total_us": 4162.72,
+     "blocks": 385,
+     "line": 11600,
+     "top": [
+      {
+       "name": "MUL_MAT_ID_VEC iq3_s m=512 n=16 k=2048 n_expert=160",
+       "count": 54,
+       "total_us": 735.0,
+       "share": 0.1765
+      },
+      {
+       "name": "MUL_MAT_VEC iq3_s m=4096 n=1 k=2048",
+       "count": 56,
+       "total_us": 484.16,
+       "share": 0.1163
+      },
+      {
+       "name": "MUL_MAT_ID_MUL MUL_MAT_ID_VEC iq3_s m=2048 n=16 k=512 n_expert=160",
+       "count": 27,
+       "total_us": 472.2,
+       "share": 0.1134
+      },
+      {
+       "name": "RMS_NORM_MUL RMS_NORM(2048,1,1,1)",
+       "count": 57,
+       "total_us": 263.64,
+       "share": 0.0633
+      },
+      {
+       "name": "FLASH_ATTN_EXT dst(128,32,1,1),  q(128,1,32,1),  k(128,256,2,1),  v(128,256,2,1),  m(256,1,1,1)",
+       "count": 28,
+       "total_us": 256.16,
+       "share": 0.0615
+      },
+      {
+       "name": "MUL_MAT_VEC q6_K m=130560 n=1 k=2048",
+       "count": 1,
+       "total_us": 254.8,
+       "share": 0.0612
+      }
+     ],
+     "fused": {
+      "RMS_NORM_MUL": 57,
+      "MULTI_ADD": 54,
+      "MUL_MAT_ADD": 28,
+      "SIGMOID_MUL": 28,
+      "MUL_MAT_ADD_ADD": 27,
+      "MUL_MAT_ID_MUL": 27,
+      "TOPK_MOE_SIGMOID_NORM_BIAS": 27
+     },
+     "by_op": {
+      "MUL_MAT_VEC": 0.3896,
+      "MUL_MAT_ID_VEC": 0.2899,
+      "SIGMOID": 0.0666,
+      "RMS_NORM": 0.0633,
+      "FLASH_ATTN_EXT": 0.0615,
+      "SET_ROWS": 0.0323,
+      "ADD": 0.0283,
+      "ROPE": 0.026,
+      "GLU": 0.0223,
+      "MUL_MAT": 0.0194,
+      "GET_ROWS": 0.0008
+     }
+    },
+    "barrier_intervals": 557,
+    "warnings": [],
+    "graphs": [
+     {
+      "nodes": 809,
+      "total_us": 4162.72,
+      "per_step": 1.0
+     }
+    ],
+    "start": {
+     "options": {
+      "max_context": 131072
+     },
+     "flags": {
+      "--offline": true,
+      "-np": "1",
+      "--jinja": true,
+      "-ngl": "all",
+      "-c": "131072",
+      "-fa": "on",
+      "-ctk": "q4_0",
+      "-ctv": "q4_0",
+      "--device": "Vulkan0"
+     },
+     "env": {
+      "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+      "DRI_PRIME": "pci-0000_03_00_0!"
+     },
+     "ubatch": 512,
+     "threads": 16
+    },
+    "workloads": {
+     "w1": {
+      "requests": 2,
+      "steps": 256,
+      "tokens": 1.0,
+      "drafts": 0.0,
+      "accepted": null
+     }
+    },
+    "prompts": {},
+    "read": null,
+    "memory": {
+     "vram_before": 27947008,
+     "vram_ready": 7842078720,
+     "gtt_ready": 171802624,
+     "mem_available_min": 60326641664
+    },
+    "drafters": {
+     "mtp": false,
+     "dflash2": null
+    }
+   },
+   "speed_note": ""
+  },
+  "intake": {
+   "slug": "moe",
+   "model": {
+    "id": "moe",
+    "path": "/models/moe.gguf",
+    "arch": "minicpm5_moe",
+    "moe": true,
+    "mtp": false,
+    "layers": 28,
+    "num_experts": 160,
+    "quant": {
+     "formats": {
+      "F32": 35873664,
+      "IQ3_S": 6321356800,
+      "Q4_K": 8257536,
+      "Q6_K": 219340800
+     }
+    }
+   },
+   "sizes": {
+    "vram_bytes": 25753026560
+   }
+  },
+  "groups": {
+   "arch": "minicpm5_moe",
+   "layers": 28,
+   "trunk_layers": 28,
+   "experts": 160,
+   "experts_used": 16,
+   "vocab": 130560,
+   "moe_layers": 27,
+   "mtp_moe_layers": 0,
+   "expert_bytes": 1351680,
+   "fixed_bytes": 411337600,
+   "head_bytes": 219340800,
+   "head_row_bytes": 1680,
+   "embedding_bytes": 114892800,
+   "mtp_dense_bytes": 0,
+   "expert_pair_flops": 6291456,
+   "trunk_flops": 1756233728,
+   "attention": null,
+   "expert_layers": [
+    [
+     1,
+     216268800
+    ],
+    [
+     2,
+     216268800
+    ],
+    [
+     3,
+     216268800
+    ],
+    [
+     4,
+     216268800
+    ],
+    [
+     5,
+     216268800
+    ],
+    [
+     6,
+     216268800
+    ],
+    [
+     7,
+     216268800
+    ],
+    [
+     8,
+     216268800
+    ],
+    [
+     9,
+     216268800
+    ],
+    [
+     10,
+     216268800
+    ],
+    [
+     11,
+     216268800
+    ],
+    [
+     12,
+     216268800
+    ],
+    [
+     13,
+     216268800
+    ],
+    [
+     14,
+     216268800
+    ],
+    [
+     15,
+     216268800
+    ],
+    [
+     16,
+     216268800
+    ],
+    [
+     17,
+     216268800
+    ],
+    [
+     18,
+     216268800
+    ],
+    [
+     19,
+     216268800
+    ],
+    [
+     20,
+     216268800
+    ],
+    [
+     21,
+     216268800
+    ],
+    [
+     22,
+     216268800
+    ],
+    [
+     23,
+     216268800
+    ],
+    [
+     24,
+     216268800
+    ],
+    [
+     25,
+     216268800
+    ],
+    [
+     26,
+     216268800
+    ],
+    [
+     27,
+     216268800
+    ]
+   ],
+   "head_tied": false,
+   "groups": {
+    "trunk": {
+     "experts": 5839257600,
+     "other": 411337600
+    },
+    "mtp": {},
+    "outside": {
+     "head": 219340800,
+     "embedding": 114892800
+    }
+   }
+  }
+ }
+}

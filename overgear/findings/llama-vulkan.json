@@ -1,0 +1,252 @@
+{
+  "engine": "llama-vulkan",
+  "reader": "llama",
+  "section": "llama",
+  "thresholds": {
+    "bound_share": 0.15,
+    "error_share": 0.10
+  },
+  "groups": [
+    {"id": "experts", "match": "_exps\\."},
+    {"id": "shared_expert", "match": "_shexp\\."},
+    {"id": "router", "match": "ffn_gate_inp|exp_probs_b"},
+    {"id": "attention", "match": "\\.attn_|\\.indexer\\.|\\.ssm_|\\.hc_"},
+    {"id": "dense_ffn", "match": "\\.ffn_(?:up|down|gate)\\.weight"},
+    {"id": "head", "match": "^output\\.weight$"},
+    {"id": "embedding", "match": "^token_embd\\.weight$"}
+  ],
+  "op_groups": [
+    {"id": "matrix", "part": "matrix products", "what": "the model's dense weights and the output head", "ops": ["MUL_MAT", "MUL_MAT_VEC"], "bytes": "dense"},
+    {"id": "experts", "part": "expert products", "what": "the experts that the card holds", "ops": ["MUL_MAT_ID", "MUL_MAT_ID_VEC"], "bytes": "experts"},
+    {"id": "attention", "part": "attention", "what": "the attention", "ops": ["FLASH_ATTN_EXT"]}
+  ],
+  "not_a_speed_switch": ["--temp", "--top-p", "--min-p", "--top-k", "--seed", "--ctx-size", "--cache-type-k", "--cache-type-v", "--model", "--predict", "--keep", "--prompt", "--grammar", "--mmproj", "--reasoning-budget", "--system-prompt"],
+  "switch_parts": [
+    {"words": ["draft", "spec", "lookup"], "part": "drafts"},
+    {"words": ["moe", "expert", "cpu", "thread"], "part": "off the card"},
+    {"words": ["batch"], "part": "read prompt"}
+  ],
+  "findings": [
+    {
+      "id": "matrix-products",
+      "part": "matrix products",
+      "rule": "products",
+      "group": "matrix",
+      "direction": "under",
+      "min": 0.75,
+      "min_step": 0.10,
+      "min_room": 0.10,
+      "says": "The products of {what} read {bytes_mb} MB in {ms} ms of a step by the logger's clock ({step_share} of the step): {gbps} GB/s, {share} of the {vram} GB/s that the card's memory gives; {room} ms are over their floor ({room_share} of the step). The largest: {entries}.",
+      "cures": [
+        {"kind": "arm", "knob": "vk_mmvq", "value": "mmvq_force", "what": "run every product of one token with the integer kernels"},
+        {"kind": "arm", "knob": "vk_mmvq", "value": "mmvq_off", "what": "run no product of one token with the integer kernels"},
+        {"kind": "patch", "family": "vk-matvec", "what": "make the products of {what} read at least {min_share} of the card's memory bandwidth and leave less than {min_room} of a step over their floor", "figures": ["gbps", "vram", "ms", "bytes_mb", "room"]}
+      ]
+    },
+    {
+      "id": "product-entry",
+      "part": "matrix products",
+      "rule": "product_entry",
+      "direction": "under",
+      "min": 0.75,
+      "min_room": 0.03,
+      "says": "The {count} products `{entry}` of a step read {bytes_mb} MB in {ms} ms by the logger's clock ({step_share} of the step): {gbps} GB/s, {share} of the {vram} GB/s that the card's memory gives; {room} ms are over their floor.",
+      "cures": [
+        {"kind": "port", "patches": "scripts/llama-patches", "match": "0045-vulkan-Q6_K-mat-vecs", "when": "q6_k", "what": "the patch of the launcher's llama.cpp that runs the Q6_K products of 3 tokens and more on the integer kernels"},
+        {"kind": "arm", "knob": "vk_mmvq", "value": "mmvq_force", "what": "run every product of one token with the integer kernels"},
+        {"kind": "arm", "knob": "vk_mmvq", "value": "mmvq_off", "what": "run no product of one token with the integer kernels"},
+        {"kind": "patch", "family": "vk-matvec", "when": "alone", "what": "make the products `{entry}` read at least {min_share} of the card's memory bandwidth", "figures": ["gbps", "vram", "ms", "bytes_mb", "room"]}
+      ]
+    },
+    {
+      "id": "expert-products",
+      "part": "expert products",
+      "rule": "products",
+      "group": "experts",
+      "direction": "under",
+      "min": 0.75,
+      "min_step": 0.10,
+      "says": "The products of {what} read {bytes_mb} MB in {ms} ms of a step by the logger's clock ({step_share} of the step): {gbps} GB/s, {share} of the {vram} GB/s that the card's memory gives; {room} ms are over their floor. The largest: {entries}.",
+      "cures": [
+        {"kind": "arm", "knob": "vk_mmvq", "value": "mmvq_force", "what": "run every product of one token with the integer kernels"},
+        {"kind": "arm", "knob": "vk_mmvq", "value": "mmvq_off", "what": "run no product of one token with the integer kernels"},
+        {"kind": "patch", "family": "vk-moe-matmul", "what": "make the products of {what} read at least {min_share} of the card's memory bandwidth", "figures": ["gbps", "vram", "ms", "bytes_mb", "room"]}
+      ]
+    },
+    {
+      "id": "deep-attention",
+      "part": "attention",
+      "rule": "deep_attention",
+      "direction": "over",
+      "min": 0.05,
+      "says": "With {cells} cells of the context in use the attention takes {ms} of the {step_ms} ms of a step by the logger's clock ({share}; {short} at the length where the other parts are read), with K/V in {kv}: {room} ms are over its floor, and it grows with the text.",
+      "cures": [
+        {"kind": "port", "patches": "scripts/llama-patches", "match": "0054-vulkan-two-tokens-of-a-draft", "when": "q4_0", "what": "the patch of the launcher's llama.cpp that reads K/V in q4_0 once for two tokens of a draft"},
+        {"kind": "patch", "family": "vk-attention", "what": "bring the attention of a step with {cells} cells nearer to its floor", "figures": ["cells", "ms", "step_ms", "room"]},
+        {"kind": "upstream", "about": "FLASH_ATTN_EXT", "what": "measure the merged changes of the engine's source that name FLASH_ATTN_EXT"}
+      ]
+    },
+    {
+      "id": "small-operations",
+      "part": "small operations",
+      "rule": "small_operations",
+      "direction": "over",
+      "min": 0.25,
+      "says": "{share} of the decode graph's time by the logger's clock ({ms} ms; {nodes} nodes, {barriers}) is in nodes that are no matrix product and no attention. The largest: {ops}.",
+      "cures": [
+        {"kind": "arm", "knob": "vk_nodes", "what": "give the card more nodes at once: fewer submissions of a graph"},
+        {"kind": "port", "patches": "scripts/llama-patches", "match": "0006-vulkan-RMS_NORM-MUL", "what": "the patch of the launcher's llama.cpp whose RMS_NORM and MUL write the q8_1 input of the product after them"},
+        {"kind": "port", "patches": "scripts/llama-patches", "match": "0015-vulkan-the-mat-vec-shaders-apply-a-SCALE", "what": "the patch of the launcher's llama.cpp whose mat-vec shaders apply the SCALE that follows them"},
+        {"kind": "port", "patches": "scripts/llama-patches", "match": "0020-vulkan-SWIGLU", "what": "the patch of the launcher's llama.cpp whose SWIGLU writes the q8_1 input of the product after it"},
+        {"kind": "patch", "family": "vk-fuse-small-ops", "what": "fuse two nodes that follow each other, so that the graph has fewer of them and fewer barriers", "figures": ["share", "ms", "nodes", "ops"]}
+      ]
+    },
+    {
+      "id": "draft-head",
+      "part": "drafts",
+      "rule": "draft_head",
+      "direction": "over",
+      "min": 0.25,
+      "min_step": 0.03,
+      "says": "A draft multiplies by the whole LM head: {head_mb} MB of the {draft_mb} MB that it reads ({share}). For the {drafts} drafts of a step that is {ms} ms at the card's bandwidth ({step_share} of the step). {why}.",
+      "cures": [
+        {"kind": "patch", "family": "mtp-draft-list", "when": "no_patch", "what": "make the MTP head of {arch} draft among the rows of the LM head that the draft vocabulary lists", "figures": ["share", "head_mb", "draft_mb", "drafts", "ms"]},
+        {"kind": "words", "when": "no_list", "says": "`scripts/overgear drafters-vocab <slug>` makes the list, and the next start of the model reads it"},
+        {"kind": "words", "when": "by_hand", "says": "a list for the model's tokenizer (`scripts/make-mtp-vocab.py`), if there is none, and a build whose MTP head of {arch} drafts among it, as scripts/llama-patches/0001 and 0007 make it do for qwen35"}
+      ]
+    },
+    {
+      "id": "no-drafter",
+      "part": "drafts",
+      "rule": "no_drafter",
+      "direction": "under",
+      "min": 1,
+      "says": "The start drafts nothing, and the model could: {has}.",
+      "cures": [
+        {"kind": "arm", "options": {"drafter": "mtp", "spec": 1}, "when": "mtp", "exact": "rounding", "numerics": "KL does not apply: the target verifies every draft", "what": "draft with the model's own MTP head"},
+        {"kind": "arm", "options": {"drafter": "dflash2", "spec": 3}, "when": "dflash2", "exact": "rounding", "numerics": "KL does not apply: the target verifies every draft", "what": "draft with the DFlash2 drafter that fits the model"}
+      ]
+    },
+    {
+      "id": "few-accepted",
+      "part": "drafts",
+      "rule": "few_accepted",
+      "direction": "under",
+      "min": 0.6,
+      "says": "{accepted} of the drafts are taken on {workload} ({drafts} drafts and {tokens} tokens a step): the others are read and verified for nothing.{cost}",
+      "cures": [
+        {"kind": "arm", "knob": "spec", "towards": "below", "what": "draft fewer tokens a step"},
+        {"kind": "arm", "extra_args": ["--spec-draft-p-min", "{cutoff}"], "ladder": {"flag": "--spec-draft-p-min", "values": ["{cutoff}", "{cutoff_twice}"]}, "when": "cutoff", "exact": "rounding", "numerics": "KL does not apply: the target verifies every draft", "what": "draft only while a draft is likely enough to pay for itself"},
+        {"kind": "arm", "options": {"drafter": "dflash2"}, "when": "dflash2", "exact": "rounding", "numerics": "KL does not apply: the target verifies every draft", "what": "draft with the DFlash2 drafter that fits the model"},
+        {"kind": "arm", "options": {"drafter": "mtp"}, "when": "mtp", "exact": "rounding", "numerics": "KL does not apply: the target verifies every draft", "what": "draft with the model's own MTP head"},
+        {"kind": "words", "says": "another drafter"}
+      ]
+    },
+    {
+      "id": "short-drafts",
+      "part": "drafts",
+      "rule": "short_drafts",
+      "direction": "over",
+      "min": 0.7,
+      "says": "{accepted} of the drafts are taken on {workload} ({drafts} drafts and {tokens} tokens a step, at most {spec} asked for): a longer draft could be taken too.",
+      "cures": [
+        {"kind": "arm", "knob": "spec", "what": "draft more tokens a step"},
+        {"kind": "arm", "options": {"spec": 7}, "ladder": {"option": "spec", "values": [7, 11, 15]}, "when": "block_deeper", "exact": "rounding", "numerics": "KL does not apply: the target verifies every draft", "what": "draft more of the block that the drafter writes in one pass"}
+      ]
+    },
+    {
+      "id": "off-the-card",
+      "part": "off the card",
+      "rule": "off_card",
+      "direction": "over",
+      "min": 0.15,
+      "says": "{share} of a decode step ({ms} ms of {step} ms) is not on the card. The experts of {layers} layers are in RAM{cached}; the time is the CPU's work on them, the copies between the two and the logger's own waits, not told apart.{floor}",
+      "cures": [
+        {"kind": "arm", "options": {"moe_cache_cpu_share": 0.5}, "when": "cache", "exact": "rounding", "numerics": "kl", "what": "let the CPU compute half of the experts that the cache misses, in place of uploading them"},
+        {"kind": "arm", "knob": "moe_cpu", "value": "moe_less", "what": "keep the experts of one layer fewer in RAM"},
+        {"kind": "arm", "knob": "moe_cache", "value": "mcache1024", "what": "keep the experts that are asked for most in a cache on the card"},
+        {"kind": "arm", "knob": "threads", "towards": "below", "what": "leave a core to the thread that gives the card its work"},
+        {"kind": "arm", "knob": "readahead_on", "value": "readahead_on", "what": "ask the kernel for the experts of a batch before the threads touch them"},
+        {"kind": "arm", "knob": "cpu_pin", "value": "pin16", "what": "keep each thread on a core of its own"},
+        {"kind": "arm", "knob": "poll", "value": "poll100", "what": "let the threads spin between two parts of the CPU's work"},
+        {"kind": "words", "says": "fewer bytes in RAM: more VRAM, or faster RAM"}
+      ]
+    },
+    {
+      "id": "cpu-kernel",
+      "part": "off the card",
+      "rule": "cpu_kernel",
+      "direction": "under",
+      "min": 0.95,
+      "says": "The processor's kernel of {type} reads {gbps} GB/s with {threads} threads, and the RAM gives {ram}: the experts in RAM wait for the kernel, not for the memory.{room}",
+      "cures": [
+        {"kind": "words", "says": "a faster `ggml_vec_dot` for {type} (`ggml/src/ggml-cpu/arch/x86/quants.c`), or a file whose experts are of another type: the ones that ggml's tables do not decode (Q4_K, Q8_0, MXFP4) keep up with the RAM"}
+      ]
+    },
+    {
+      "id": "empty-vram",
+      "part": "off the card",
+      "rule": "empty_vram",
+      "direction": "over",
+      "min": 1.0,
+      "says": "{free} of the card's {total} GiB were free when the engine was ready, and the experts of {layers} layers are in RAM.",
+      "cures": [
+        {"kind": "arm", "knob": "moe_cpu", "value": "moe_less", "when": "no_cache", "what": "keep the experts of one layer fewer in RAM"},
+        {"kind": "arm", "knob": "moe_cache", "value": "mcache1024", "when": "no_cache", "what": "keep the experts that are asked for most in a cache on the card"},
+        {"kind": "arm", "options": {"moe_cache_mib": {"row_delta": 1024}}, "when": "cache", "exact": "rounding", "numerics": "kl", "what": "a larger expert cache"}
+      ]
+    },
+    {
+      "id": "read-products",
+      "part": "read matrix products",
+      "rule": "read_products",
+      "direction": "under",
+      "min": 0.85,
+      "says": "The matrix products of a prompt's micro-batch of {chunk} tokens take {ms} of its {graph_ms} ms by the logger's clock and do {tflops} TFLOP/s, {share} of the {ref} TFLOP/s that the card's matrix units reach (`scripts/overgear machine`): {room} ms are over their floor. The largest: {entries}.",
+      "cures": [
+        {"kind": "port", "patches": "scripts/llama-patches", "match": "0043-vulkan-the-int8-product", "when": "k_quant", "what": "the patch of the launcher's llama.cpp whose products of a prompt read the weights of a K-quant once a step"},
+        {"kind": "upstream", "about": "MUL_MAT", "what": "measure the merged changes of the engine's source that name MUL_MAT"}
+      ]
+    },
+    {
+      "id": "read-attention",
+      "part": "read attention",
+      "rule": "read_attention",
+      "direction": "over",
+      "min": 0.10,
+      "says": "The attention takes {ms} of the {graph_ms} ms of a prompt's micro-batch of {chunk} tokens by the logger's clock ({share}), with K/V in {kv}: it grows with the tokens that are already read.",
+      "cures": [
+        {"kind": "port", "patches": "scripts/llama-patches", "match": "0039-vulkan-dequantize-q4_0-K-V", "when": "q4_0", "what": "the patch of the launcher's llama.cpp that turns K/V in q4_0 into f16 once a node"},
+        {"kind": "arm", "knob": "short_ubatch", "value": "short_ubatch", "what": "read the prompt in larger steps while few cells of the context are in use, in the buffers that are there: the K/V are read once for more tokens"},
+        {"kind": "arm", "knob": "ub", "what": "read the prompt in larger micro-batches: the K/V are read once for more tokens"},
+        {"kind": "upstream", "about": "FLASH_ATTN_EXT", "what": "measure the merged changes of the engine's source that name FLASH_ATTN_EXT"}
+      ]
+    },
+    {
+      "id": "read-trial",
+      "part": "read prompt",
+      "rule": "read_trial",
+      "direction": "trial",
+      "min": null,
+      "says": "A prompt is read cold at {tok_s} tok/s ({source}{logged}): {chunk} tokens, the micro-batch, take {chunk_ms} ms. {where}",
+      "cures": [
+        {"kind": "arm", "knob": "short_ubatch", "value": "short_ubatch", "what": "read the prompt in larger steps while few cells of the context are in use, in the buffers that are there"},
+        {"kind": "arm", "knob": "ub", "what": "read the prompt in larger micro-batches"},
+        {"kind": "arm", "knob": "ub_moe", "value": "ub1024p2", "when": "cpu", "above": "ubatch", "what": "a larger micro-batch, with the experts of two layers more in RAM for its buffers"},
+        {"kind": "arm", "knob": "ub_cache", "value": "ub1024c2", "when": "cache", "above": "ubatch", "what": "a larger micro-batch, with a smaller expert cache for its buffers"},
+        {"kind": "upstream", "about": "{ops}", "when": "ops", "what": "measure the merged changes of the engine's source that name {ops}"}
+      ]
+    },
+    {
+      "id": "unused-switch",
+      "part": "any",
+      "rule": "unused_switch",
+      "direction": "trial",
+      "min": null,
+      "says": "{flags} is a switch of the engine that nothing in firemine passes, and its own help recommends {value}: \"{help}\"",
+      "cures": [
+        {"kind": "arm", "extra_args": ["{flag}", "{value}"], "exact": "rounding", "what": "try the value that the engine's help recommends"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,404 @@
+{
+ "improve-r2-profile": {
+  "step": {
+   "ms": 23.191,
+   "tokens": 2.521,
+   "drafts": 2.381,
+   "experts_card": 514.531,
+   "experts_cpu": 170.047,
+   "parts": {
+    "draft": 1.754,
+    "router_wait": 6.524,
+    "cpu_wait": 9.372,
+    "routing": 0.173,
+    "rest": 3.373,
+    "head": 1.816,
+    "end": 0.178
+   },
+   "windows": 74,
+   "steps": 4736,
+   "left_out": {
+    "prompt": 0,
+    "stall": 0
+   }
+  },
+  "kernels": [
+   {
+    "name": "k_kquant_gemv",
+    "ms": 5.879,
+    "launches": 155.8
+   },
+   {
+    "name": "k_router_step",
+    "ms": 1.25,
+    "launches": 29.96
+   },
+   {
+    "name": "k_wide_step_v4",
+    "ms": 1.053,
+    "launches": 73.0
+   },
+   {
+    "name": "k_mxfp4_w2_accum_grouped",
+    "ms": 1.002,
+    "launches": 15.99
+   },
+   {
+    "name": "k_kquant_gemv_then",
+    "ms": 0.82,
+    "launches": 33.96
+   },
+   {
+    "name": "k_mxfp4_w1_act_grouped",
+    "ms": 0.725,
+    "launches": 15.99
+   },
+   {
+    "name": "k_mqa_attn_mqa16",
+    "ms": 0.509,
+    "launches": 9.96
+   },
+   {
+    "name": "k_mxfp4_w2_accum_batched",
+    "ms": 0.411,
+    "launches": 13.97
+   },
+   {
+    "name": "k_gdp_step",
+    "ms": 0.385,
+    "launches": 32.0
+   },
+   {
+    "name": "k_mxfp4_w1_act_batched",
+    "ms": 0.299,
+    "launches": 13.97
+   },
+   {
+    "name": "k_rmsnorm_sum_and_clear",
+    "ms": 0.254,
+    "launches": 29.96
+   },
+   {
+    "name": "k_dsa_radix_topk",
+    "ms": 0.172,
+    "launches": 3.7
+   },
+   {
+    "name": "[CopyDeviceToDevice]",
+    "ms": 0.11,
+    "launches": 35.74
+   },
+   {
+    "name": "k_rmsnorm_tmpl",
+    "ms": 0.102,
+    "launches": 11.35
+   },
+   {
+    "name": "k_layernorm_bf16",
+    "ms": 0.076,
+    "launches": 13.69
+   },
+   {
+    "name": "k_mqa_attn_merge",
+    "ms": 0.072,
+    "launches": 6.59
+   },
+   {
+    "name": "k_dsa_indexer_scores_wmma",
+    "ms": 0.059,
+    "launches": 3.73
+   },
+   {
+    "name": "k_kv_cache_append_q4_0",
+    "ms": 0.042,
+    "launches": 9.96
+   },
+   {
+    "name": "k_quant_bf16_to_act_img",
+    "ms": 0.03,
+    "launches": 12.22
+   },
+   {
+    "name": "k_idx_k_cache_append",
+    "ms": 0.029,
+    "launches": 9.96
+   },
+   {
+    "name": "k_argmax_f32_p1",
+    "ms": 0.027,
+    "launches": 3.52
+   },
+   {
+    "name": "k_rollback_copy",
+    "ms": 0.018,
+    "launches": 0.3
+   },
+   {
+    "name": "k_add_bf16",
+    "ms": 0.013,
+    "launches": 5.89
+   },
+   {
+    "name": "k_split_5_bf16",
+    "ms": 0.012,
+    "launches": 4.57
+   },
+   {
+    "name": "[CopyDeviceToHost]",
+    "ms": 0.011,
+    "launches": 2.55
+   },
+   {
+    "name": "k_argmax_f32_p2",
+    "ms": 0.01,
+    "launches": 3.52
+   },
+   {
+    "name": "k_concat_bf16",
+    "ms": 0.005,
+    "launches": 1.96
+   },
+   {
+    "name": "k_embed_to_wide_streams",
+    "ms": 0.004,
+    "launches": 1.0
+   },
+   {
+    "name": "Cijk_Alik_Bljk_BBS_BH_MT64x64x32",
+    "ms": 0.003,
+    "launches": 0.01
+   },
+   {
+    "name": "k_dequant_q8_0",
+    "ms": 0.003,
+    "launches": 0.03
+   }
+  ],
+  "gaps": {
+   "under_10us": {
+    "ms": 2.204,
+    "count": 516.2
+   },
+   "10_to_50us": {
+    "ms": 0.424,
+    "count": 26.7
+   },
+   "over_50us": {
+    "ms": 2.491,
+    "count": 12.5
+   }
+  },
+  "card": {
+   "steps": 6144.5,
+   "window_s": 114.0,
+   "slots": 456,
+   "queue": 0,
+   "idle_s": 299.76,
+   "kernel_ms": 13.391,
+   "launches": 555.5,
+   "step_ms": 18.51,
+   "timers_ms": 23.959
+  }
+ },
+ "improve-r3-profile": {
+  "step": {
+   "ms": 19.198,
+   "tokens": 2.481,
+   "drafts": 2.256,
+   "experts_card": 532.936,
+   "experts_cpu": 101.866,
+   "parts": {
+    "draft": 1.939,
+    "router_wait": 9.264,
+    "cpu_wait": 5.254,
+    "routing": 0.14,
+    "rest": 0.665,
+    "head": 1.913,
+    "end": 0.025
+   },
+   "windows": 104,
+   "steps": 6656,
+   "left_out": {
+    "prompt": 0,
+    "stall": 0
+   }
+  },
+  "kernels": [
+   {
+    "name": "k_kquant_gemv",
+    "ms": 6.381,
+    "launches": 162.92
+   },
+   {
+    "name": "k_router_step",
+    "ms": 1.473,
+    "launches": 30.87
+   },
+   {
+    "name": "k_mxfp4_w2_accum_grouped",
+    "ms": 1.458,
+    "launches": 20.12
+   },
+   {
+    "name": "k_mxfp4_w1_act_grouped",
+    "ms": 1.075,
+    "launches": 20.12
+   },
+   {
+    "name": "k_wide_step_v4",
+    "ms": 1.057,
+    "launches": 73.0
+   },
+   {
+    "name": "k_kquant_gemv_then",
+    "ms": 0.861,
+    "launches": 34.87
+   },
+   {
+    "name": "k_mqa_attn_mqa16",
+    "ms": 0.59,
+    "launches": 10.87
+   },
+   {
+    "name": "k_gdp_step",
+    "ms": 0.454,
+    "launches": 32.0
+   },
+   {
+    "name": "k_mxfp4_w2_accum_batched",
+    "ms": 0.318,
+    "launches": 10.78
+   },
+   {
+    "name": "k_mxfp4_w1_act_batched",
+    "ms": 0.235,
+    "launches": 10.78
+   },
+   {
+    "name": "k_rmsnorm_sum_and_clear",
+    "ms": 0.224,
+    "launches": 30.87
+   },
+   {
+    "name": "k_dsa_radix_topk",
+    "ms": 0.219,
+    "launches": 4.77
+   },
+   {
+    "name": "k_rmsnorm_tmpl",
+    "ms": 0.152,
+    "launches": 17.27
+   },
+   {
+    "name": "[CopyDeviceToDevice]",
+    "ms": 0.122,
+    "launches": 38.69
+   },
+   {
+    "name": "k_layernorm_bf16",
+    "ms": 0.092,
+    "launches": 15.67
+   },
+   {
+    "name": "k_mqa_attn_merge",
+    "ms": 0.081,
+    "launches": 7.47
+   },
+   {
+    "name": "k_dsa_indexer_scores_wmma",
+    "ms": 0.077,
+    "launches": 4.85
+   },
+   {
+    "name": "k_kv_cache_append_q4_0",
+    "ms": 0.048,
+    "launches": 10.88
+   },
+   {
+    "name": "k_quant_bf16_to_act_img",
+    "ms": 0.034,
+    "launches": 14.41
+   },
+   {
+    "name": "k_dequant_q8_0",
+    "ms": 0.032,
+    "launches": 0.34
+   },
+   {
+    "name": "Cijk_Alik_Bljk_BBS_BH_MT128x128x16",
+    "ms": 0.032,
+    "launches": 0.05
+   },
+   {
+    "name": "k_idx_k_cache_append",
+    "ms": 0.03,
+    "launches": 10.88
+   },
+   {
+    "name": "k_argmax_f32_p1",
+    "ms": 0.03,
+    "launches": 2.96
+   },
+   {
+    "name": "[CopyDeviceToHost]",
+    "ms": 0.028,
+    "launches": 4.96
+   },
+   {
+    "name": "k_argmax_prob_p2",
+    "ms": 0.028,
+    "launches": 2.8
+   },
+   {
+    "name": "k_rollback_copy",
+    "ms": 0.022,
+    "launches": 0.37
+   },
+   {
+    "name": "Cijk_Alik_Bljk_BBS_BH_MT64x64x32",
+    "ms": 0.021,
+    "launches": 0.1
+   },
+   {
+    "name": "k_mxfp4_wmma_grouped",
+    "ms": 0.02,
+    "launches": 0.02
+   },
+   {
+    "name": "k_add_bf16",
+    "ms": 0.017,
+    "launches": 8.62
+   },
+   {
+    "name": "k_argmax_prob_p1",
+    "ms": 0.016,
+    "launches": 2.8
+   }
+  ],
+  "gaps": {
+   "under_10us": {
+    "ms": 2.461,
+    "count": 574.5
+   },
+   "10_to_50us": {
+    "ms": 0.353,
+    "count": 20.8
+   },
+   "over_50us": {
+    "ms": 1.478,
+    "count": 4.9
+   }
+  },
+  "card": {
+   "steps": 6871.1,
+   "window_s": 135.5,
+   "slots": 542,
+   "queue": 0,
+   "idle_s": 205.77,
+   "kernel_ms": 15.316,
+   "launches": 600.2,
+   "step_ms": 19.608,
+   "timers_ms": 19.477
+  }
+ }
+}

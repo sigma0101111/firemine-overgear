@@ -1,0 +1,25 @@
+# What overgear does by itself after each start of the PC and once a night: `overgear-continue.timer` starts it (docs/agent-guide.md, section 3, says how to install both).
+#
+# An upgrade is a job of hours, and a restart of the PC ends it: until 2026-12-22 it stood still from then on, and so did one that waited for a release of an engine or for a file that nobody had published, until
+# somebody typed its command. `upgrade --continue` goes on with the first and tries the second (overgear/docs/REFERENCE.md, "An upgrade that is there"); it starts a job at most, and ends in seconds.
+#
+# The lines that start with ExecStart run one after the other, and the `-` before a command lets the next one run whatever that one gave. Nothing here looks at the hour: what is for the night alone does so itself.
+#
+# `firemine-rescue` comes first: without the launcher nothing else here can work. `night --due` comes last, so that it sees an upgrade that the line before has just taken up: it lets overgear work alone through what waits,
+# in the hours that the user gave to overgear or from one to five, and writes the page of the morning (REFERENCE.md, "overgear night").
+#
+# The paths assume the checkout at ~/firemine: for another place, change WorkingDirectory and ExecStart.
+
+[Unit]
+Description=overgear: go on with what a restart cut, and try again what was waited for
+Documentation=file:%h/firemine/overgear/docs/REFERENCE.md
+After=firemine-serve.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/firemine
+ExecStartPre=-%h/firemine/scripts/firemine-rescue
+ExecStart=-%h/firemine/scripts/overgear upgrade --continue
+ExecStart=-%h/firemine/scripts/overgear night --due
+# The job that it starts goes on for hours after it has ended. A job has a scope of its own (`overgear.jobs.own_scope`); one that could not get it must outlive this service all the same.
+KillMode=process

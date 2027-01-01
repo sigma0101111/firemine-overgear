@@ -1,0 +1,20 @@
+The dispatch gives what the convolution gives and does not write the joined columns, which the store of the history
+reads: every step after the first convolves with what happened to be in memory.
+
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay.comp b/ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay.comp
+index 86261d9..9a2c081 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay.comp
+@@ -48,12 +48,4 @@ void main() {
+     float sum = dot(vec4(v[0], v[1], v[2], v[3]), vec4(kern[kb], kern[kb + 1], kern[kb + 2], kern[kb + 3]));
+     sum = sum / (1.0f + exp(-sum));
+     dst[t * nbd1 + c] = sum;
+-
+-    // the concat: this token's column, and the window by the first token
+-    cols[(3 + t) * nbc1 + c] = xin[t * nbx1 + c];
+-    if (t == 0) {
+-        [[unroll]] for (uint j = 0; j < 3; ++j) {
+-            cols[j * nbc1 + c] = win[j * nbw1 + c];
+-        }
+-    }
+ }

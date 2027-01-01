@@ -1,0 +1,439 @@
+{"knobs": [
+ {
+  "id": "ub",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The physical batch size, `-ub N` (start option `ubatch`): 128, 256 or 1024 in place of the matrix's choice.",
+  "cost": "Prompt reading speed (the width of a batch) and the VRAM of the compute buffers. A model with an indexer (qwen4exp) has compute buffers that grow with the context, so the matrix already gives it the largest ubatch that keeps the whole context on the card; a larger value spills into GTT without a word on Vulkan and crashes on HIP. `-ub` is clamped to `-b` (2048 by default). It acts at a filled context: it is the width of the batches that read a prompt, and every prompt of the screen's judges (u2, u5) is 75 to 100 tokens, where it cannot show; only w4 (about 89,500 tokens) or cc fill a context.",
+  "acts_at_fill": true,
+  "ladder": {"option": "ubatch", "default": 512, "beyond": [2048]},
+  "exact": "rounding",
+  "evidence": "Inferred, not measured: no run compares answers across `-ub` values (the lab's FUSE runs compare builds at equal flags). Decode does not depend on it, because a verification batch is 1 + n tokens; the batch width changes the order of summation in prompt processing.",
+  "numerics": "kl",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "ub128", "change": {"options": {"ubatch": 128}}},
+   {"name": "ub256", "change": {"options": {"ubatch": 256}}},
+   {"name": "ub1024", "change": {"options": {"ubatch": 1024}}}
+  ],
+  "history": "Gemma 4 E4B Q8_0, 131072, llama-vulkan, `-ub 256` against the matrix's 512: no difference measured on w2, u2, w5 and u5 (w2 -0.2 %), VRAM at ready 6.02 GiB against 6.15 to 6.16. Qwen4 Abliterated Q4_K_M, 131072, MTP 2, `-ub 128` against 512: the 4K prompt read at 1602 to 1616 tok/s against 2570 to 2715 (37 to 40 % slower), the 89K prompt at 878 and 875 against 1261 and 1338, decode equal, VRAM 23.68 GB against 24.15 GB. Qwen4 UD-IQ3_S heretic, 524288: 512 spills 2.1 GB into GTT (W4 85 tok/s), 256 fits at 23.9 GB, a 64K prompt read at 1138 to 1142 tok/s against 744 to 853 at 128. DFlash2 with a Q8_0 drafter, 524288, A-B-B-A of 256 against 512: decode equal, the 89,516-token prompt read 17 to 23 % faster at 512, VRAM 23.36 against 24.05 GB.",
+  "source": "docs/amd-rdna3.md; docs/multi-engine.md; ~/.cache/firemine/overgear/gemma-4-e4b-it-q8-0/PIANO.md and series/s1/RESULT.md; ~/.cache/firemine/qwen4-2026-12-04/runs/A-ub128-a and A-ub512-a (bench.json); llama.cpp src/llama-context.cpp:321 (`-ub` clamped to `-b`)."
+ },
+ {
+  "id": "short_ubatch",
+  "engines": [
+   "llama-vulkan",
+   "llama-hip"
+  ],
+  "what": "Reads a prompt in steps larger than `-ub` while few cells of the context are in use, start option `short_ubatch` (`LLAMA_UBATCH_SHORT`, llama.cpp patch 0048). The steps, and up to how many cells each fits, are those that `scripts/overgear steps` measured for this model, engine and context.",
+  "cost": "Prompt reading speed at a short context, with no memory taken from the context: the compute buffers are the ones that `-ub` reserves for the whole context, and the K/V cache grows by 64 MiB at the most. A decode has the same steps with and without it, and so has a prompt that finds more cells in use than the last step has. It acts at a filled context: the prompts of u2 and u5 (75 to 100 tokens) are one step either way, and only w4 and cc show it.",
+  "acts_at_fill": true,
+  "exact": "rounding",
+  "evidence": "Measured 2026-12-28 on DeepSeek-V4.1-Flash UD-IQ1_S: the same step gives the same answers to the byte (`-ub 2048 -c 131072` against `LLAMA_UBATCH_SHORT=2048:131072`, four prompts of 105 to 1,888 tokens). Another step than the base's groups the tokens in another way, as `-ub` does (`ub`).",
+  "numerics": "kl",
+  "requires": [
+   "steps_unused"
+  ],
+  "excludes": [],
+  "values": [
+   {
+    "name": "short_ubatch",
+    "change": {
+     "options": {
+      "short_ubatch": {
+       "row": "measured_steps"
+      }
+     }
+    }
+   }
+  ],
+  "history": "Muse Glimmer 1.5 Q4_K_M heretic, 1048576 tokens, llama-vulkan, DFlash2, `1024:425984,2048:114688` beside `-ub 512` (series short2 of muse-glimmer-1-5-q4-k-m-1m, 2026-12-29): the prompts of cc read at 854 and 853 tok/s against 798 and 800 (faster), those of w4 at 811 against 769 (faster), the decode of u2 and cc no difference measured, that of w4 at 87.1 against 90.1 (slower by its median, when the windows of `seriesresult.prompt_steps_alone` did not judge such a pair yet). A start that keeps experts in the RAM has the steps from the matrix, because each expert that a step uses is copied to the card once a step; this knob is for every other start.",
+  "source": "scripts/llama-patches/0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch; overgear/steps.py; docs/multi-engine.md ('Measured steps'); firemine/matrix.py (`llama_steps`)."
+ },
+ {
+  "id": "kv",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The target's K/V cache type, `config_patch` `llama.<engine>.kv_type`: f16 or q8_0 against the configured one (the user's is q4_0). The adapter then puts `-fa on -ctk T -ctv T` (and `-ctkd T -ctvd T` with the MTP drafter) on the command line once, and the matrix plans the memory for T, so a type that does not fit the context is refused with the matrix's reason. With f16, llama.cpp's own default, the adapter puts no K/V flag at all. A model whose heads are not whole blocks of 32 values has an f16 cache whatever is configured: the knob does not apply to it.",
+  "cost": "Decode attention reads at long context, and the VRAM of the K/V cache, hence the largest context. It acts at a filled context: the attention reads the K/V of every token, so it shows at a long context only (f16 was +4 % on prompts of 100 tokens and -7 % and -10 % on w4); only w4 or cc fill one.",
+  "acts_at_fill": true,
+  "exact": "changes",
+  "evidence": "Measured: the answers change with a quantized K/V cache (overgear/docs/PITFALLS.md, 'The launcher's K/V q4_0 costs decode speed on a small model'). No KL or perplexity of any llama.cpp K/V type is recorded on this machine.",
+  "numerics": "kl",
+  "requires": [],
+  "excludes": ["kv_f16_only"],
+  "values": [
+   {"name": "kvf16", "change": {"config_patch": {"llama": {"<engine>": {"kv_type": "f16"}}}}},
+   {"name": "kvq8", "change": {"config_patch": {"llama": {"<engine>": {"kv_type": "q8_0"}}}}}
+  ],
+  "history": "Gemma 4 E4B Q8_0, 131072, llama-vulkan, against the user's q4_0: f16 (series s2) was faster on w2, u2, w5 and u5 by 3.5 to 3.6 %, arm gaps at most 0.54 tok/s, VRAM at ready 7.60 GiB against 6.15 to 6.16; q8_0 (s3) no difference measured on all four (-0.04, +0.10, +0.21 and +0.19 tok/s), VRAM 6.62 against 6.11 to 6.13; the A/A (s4) no difference measured. Qwen3.6 35B, `-c 32768`, Vulkan whole, drafts of 2: f16 213.1 / 208.9 / 235.2 (quick, real, edit) and q8_0 203.5 / 205.7 / 235.5 against q4_0 214.4 to 215.2 / 204.4 to 205.4 / 229.7 to 230.1; after a 15K prompt f16 203.4 against 197.8 (+2.8 %); HIP with the experts of 4 layers on the CPU f16 130.7 against 139.1 (-6 %). Qwen4-35B-A3B UD-IQ3_S at 524288 holds 7,920 bytes of K/V and indexer cache per token at q4_0, 14,960 at q8_0 and 28,160 at f16 (3.87, 7.32 and 13.75 GiB) and already uses 23.9 GB of the card at q4_0: f16 and q8_0 do not fit it without experts in RAM.",
+  "source": "~/.cache/firemine/overgear/gemma-4-e4b-it-q8-0/series/s2/RESULT.md and s3; overgear/docs/PITFALLS.md; docs/amd-rdna3.md; docs/multi-engine.md (the cost per token)."
+ },
+ {
+  "id": "spec",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The most tokens a step drafts, option `spec` (`--spec-draft-n-max N` with every drafter): 0 (no drafts), 1, 2 or 3.",
+  "cost": "Tokens per verification pass against the acceptance and the cost of the draft step. `spec0` can be two changes in one: the matrix plans that arm without the drafter (its weights, its context and its layer of K/V) and gives what it held to the expert cache, the layers on the card, `-ub` or the context, so the verdict is of no drafts and of that room together. `moved` of RESULT.json lists it (\"Also moved\" in RESULT.md); a recipe does not keep it.",
+  "ladder": {"option": "spec", "beyond": [4, 5]},
+  "exact": "rounding",
+  "evidence": "Measured band: the logprob gap before the first divergence is 0.0004 to 0.001 nats at the median, 0.015 to 0.028 at the mean and 0.17 to 0.45 at the maximum (lab DFLASH.md); each token replayed was the target's first choice 95.6 % of the time with one MTP draft and 97.0 % with no drafts.",
+  "numerics": "KL does not apply: the target verifies every draft, so the knob changes which tokens are tried and the batches they share, not the distribution the answers are drawn from; no gate judges it, so the speed verdict decides and its class is recorded",
+  "requires": ["drafts"],
+  "excludes": [],
+  "values": [
+   {"name": "spec0", "change": {"options": {"spec": 0}}},
+   {"name": "spec1", "change": {"options": {"spec": 1}}},
+   {"name": "spec2", "change": {"options": {"spec": 2}}},
+   {"name": "spec3", "change": {"options": {"spec": 3}}}
+  ],
+  "history": "Qwen4 (the matrix's cost model): 1 draft beat 2 on Italian by 9 to 12 %; in English 2 was +6 % on Q3_K_XL and 1 +2 % on IQ3_S; 3 was slower than 2 by 13 % and 9 %. Qwen4 UD-IQ3_S heretic, 524288, `-ub 256`: 1 draft W1 176.9 to 180.5 and W2 141.7 to 155.3, 2 drafts 173.3 to 174.0 and 124.8 to 128.4. Qwen3.6 35B Vulkan whole (quick / real / edit): 2 drafts 214.4 to 215.2 / 204.4 to 205.4 / 229.7 to 230.1, 3 drafts 224.8 to 225.4 / 216.1 / 258.3 to 258.7, 4 drafts 231.1 to 231.2 / 213.1 to 213.4 / 271.9 to 272.7. DFlash2 (2 and 3; 4 and 7 lose), 524288: code +37 % at 3, calibration +3.9 %, Italian -25.6 %, the 89K prompt -6.6 %. R9700: 2 drafts 181.8, 3 drafts 178.6, 4 drafts 170.3 tok/s. A base that sets the option `drafter` is refused for `spec0` (llama.cpp's adapter: no drafts do not go with a drafter). The qwen3-5-4b-mtp-q8-0 screen (2026-12): `spec3` was the fastest on u5 (233.5 to 313.6 tok/s, +34.3 %) and the last value of this knob (tokens a step 1.88, 2.52 and 3.05 at 0, 2 and 3 drafts; the step took 8.02, 8.94 and 9.73 ms), which is why the knob has a ladder: the report names 4 and 5 after it. `spec1` was not a value until 2026-12-22, because the launcher's own start of an MTP head drafts one; its start of a DFlash2 drafter drafts three, and `improve` went down from it to 2 and then to none.",
+  "source": "docs/multi-engine.md; docs/amd-rdna3.md; docs/amd-rdna4.md; firemine/matrix.py:78-83; ~/.cache/firemine/qwen4-2026-12-04/DFLASH.md:205-206 and :430."
+ },
+ {
+  "id": "vocab_off",
+  "engines": ["llama-vulkan", "llama-hip"],
+  "what": "Turns the MTP head's draft vocabulary off: `LLAMA_MTP_DRAFT_VOCAB_FILE` is removed from the server's environment (an arm's `env` is applied after the adapter's, so the null removes the variable the adapter set from the row's list), and every draft step reads the whole LM head. The row's list (65,536 ids, from firemine/mtp_vocab) is the launcher's default.",
+  "cost": "The LM-head rows each draft step reads: 417 MB of Q6_K for the 35B, 1.04 GB for the 27B.",
+  "exact": "rounding",
+  "evidence": "Inferred: the target verifies every draft, so the text differs only through the batches the accepted tokens fall into; the port of the list read quick identical and Italian different.",
+  "numerics": "KL does not apply: the target verifies every draft, so the knob changes which tokens are tried and the batches they share, not the distribution the answers are drawn from; no gate judges it, so the speed verdict decides and its class is recorded",
+  "requires": ["draft_vocab", "drafts"],
+  "excludes": ["dflash2"],
+  "values": [
+   {"name": "vocab_off", "change": {"env": {"LLAMA_MTP_DRAFT_VOCAB_FILE": null}}}
+  ],
+  "history": "The list's own gain, from the A-B-B-A steps on Qwen3.6 35B (quick / real / novel text / novel edit): the pinned build 263.1 / 243.5 / 265.6 / 273.6 against 280.5 / 270.5 / 277.3 / 305.5 with the 65,536-id list (+6.6, +11, +4.4 and +11.7 %); the 27B 83.4 -> 105.1 tok/s (+26 %). The list's order matters (the first N ids lose Italian) and 32,768 or 80,000 ids gave nothing more. Qwen4 Q4_K_M, 131072, series M1: 3 drafts without the list 160.73 / 161.05 on W1, with it 143.27 / 172.14 (noisy: the first arm of each pair runs slow). The list costs 110 MB of VRAM (35B, Qwen4) or 275 MB (27B).",
+  "source": "docs/amd-rdna3.md; docs/multi-engine.md; firemine/engines/llama.py:108-111; firemine/mtp_vocab."
+ },
+ {
+  "id": "p_min",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The least probability a drafted token needs for the chain to go on, `--spec-draft-p-min` 0.5 or 0.7; and the pair that the single arms cannot show, 3 drafts with a floor of 0.6 (`spec` 3 and `--spec-draft-p-min 0.6`): long drafts only when sure. The launcher starts a DSpark drafter with a floor of 0.6 of its own, and a flag of the arm comes after it and wins.",
+  "cost": "Acceptance against wasted drafts. With experts on the CPU a drafted token that fails still costs a CPU read of its experts in each layer (10 of 512 experts, 33 MB a layer for Mistral 5 Nano), which the models of the history below, with their experts on the card, do not pay.",
+  "exact": "rounding",
+  "evidence": "Inferred: only the drafts change and the target verifies them.",
+  "numerics": "KL does not apply: the target verifies every draft, so the knob changes which tokens are tried and the batches they share, not the distribution the answers are drawn from; no gate judges it, so the speed verdict decides and its class is recorded",
+  "requires": ["drafts"],
+  "excludes": [],
+  "values": [
+   {"name": "pmin05", "change": {"extra_argv": ["--spec-draft-p-min", "0.5"]}},
+   {"name": "pmin07", "change": {"extra_argv": ["--spec-draft-p-min", "0.7"]}},
+   {"name": "s3pmin06", "change": {"options": {"spec": 3}, "extra_argv": ["--spec-draft-p-min", "0.6"]}}
+  ],
+  "history": "Lost on every measurement. Qwen3.6 35B, up to 5 drafts with p-min 0.5: 228.9 / 195.7 / 279.1 (prose 5 % slower). Qwen4 UD-IQ3_S heretic, 524288: 3 drafts at 0.5 and 4 at 0.7 gave W1 132.8 to 139.1 and W2 119.4 to 120.3 against 176.9 to 180.5 and 141.7 to 155.3 with 1 draft. DFlash2 before the tap fix (n = 7, one run each): p-min 0.3 / 0.5 / 0.7 gave W1 157.2 / 161.0 / 155.1 against 169.9 and W2 91.1 / 100.6 / 105.2 against 84.8, a little Italian for a lot of code speed. Never run with experts on the CPU and one draft, where a draft token costs about 1.5 % of a step in expert reads and not the 11 % of those models (assumed in the report of 2026-12-18, not measured): `pmin07` and `s3pmin06` test it. DSpark on DeepSeek-V4.1-Flash UD-IQ1_S, whose experts come from the disk (2026-12-31, one run of each start, so no verdict; Italian / code tok/s): 5 drafts at 0.6 10.81 / 14.30 and at 0.8 10.19 / 12.60, 3 drafts with no floor 9.21 / 13.31, at 0.6 10.75 / 13.15 and at 0.8 10.58 / 13.36, no drafts 10.62 / 10.08.",
+  "source": "docs/amd-rdna3.md; docs/multi-engine.md; ~/.cache/firemine/qwen4-2026-12-04/runs/B2-df7-*; ~/.cache/firemine/llama.cpp-next/common/arg.cpp:4366 (`--spec-draft-p-min`)."
+ },
+ {
+  "id": "draft_ub",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The draft context's own batch size, option `draft_ubatch` (`--spec-draft-n-ubatch 128`): a memory lever, not a speed switch.",
+  "cost": "The MTP draft context's compute buffer (it grows with the context like the target's, 2,150 bytes a token at `-ub 512`) and the batching of its prefill; a candidate that would let the target keep a larger `-ub` in the same VRAM. It acts at a filled context: its compute buffer grows with the context and the batching of its prefill shows on a long prompt, which only w4 or cc fill.",
+  "acts_at_fill": true,
+  "memory_lever": true,
+  "exact": "rounding",
+  "evidence": "Inferred: only the drafts change, and by the batch they are prefilled in. The start option `draft_ubatch` is planned: the matrix makes the row for it (`plan_request`), so what the smaller compute buffers free is placed (a larger cache, fewer layers on the host) and the arm records what moved.",
+  "numerics": "KL does not apply: the target verifies every draft, so the knob changes which tokens are tried and the batches they share, not the distribution the answers are drawn from; no gate judges it, so the speed verdict decides and its class is recorded",
+  "requires": ["mtp", "drafts"],
+  "excludes": ["dflash2"],
+  "values": [
+   {"name": "dub128", "change": {"options": {"draft_ubatch": 128}}}
+  ],
+  "history": "Five llama.cpp screens (2026-12), models whole on the card: `dub128` was the base against the base in 2 of 2 arms (the draft context's buffers shrink, 6.07 against 6.20 GiB on qwen3.5-4b, and nothing else moves). A smaller draft micro-batch can only help through the memory it frees: on a model whose draft context holds a large share of the card (nemochonk: the draft's compute buffers are about half of a 6246 MiB start at `-ub 512`, docs/multi-engine.md, \"The expert cache\") the matrix plans the freed VRAM as a larger cache or fewer layers on the host, which is why the knob is a `memory_lever`: the screen makes the arm only when the plan moves. What it costs the draft's prompt reading is not measured.",
+  "source": "docs/multi-engine.md and the expert cache section; firemine/engines/llama.py (`draft_ubatch`, `plan_request`); firemine/matrix.py (`_llama_draft_ubatch`, `_llama_hybrid_bytes`); ~/.cache/firemine/qwen4-2026-12-04/help-vk.txt:368-370 (llama-server --help of the stock Vulkan build of the pin)."
+ },
+ {
+  "id": "queue_off",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "Turns the Vulkan universal (graphics) queue off: `GGML_VK_ALLOW_GRAPHICS_QUEUE` is removed from the environment, where the launcher's configuration sets it. The arm is the base itself when the configured environment lacks it.",
+  "cost": "Which Vulkan queue computes: launch and barrier overhead per submission.",
+  "exact": "bitwise",
+  "evidence": "Measured: the token and draft counts of all 11 requests were identical and the answers the same (lab switches run, Qwen3.6 35B).",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token",
+  "requires": ["vulkan"],
+  "excludes": [],
+  "values": [
+   {"name": "queue_off", "change": {"env": {"GGML_VK_ALLOW_GRAPHICS_QUEUE": null}}}
+  ],
+  "history": "The variable's own gain on Qwen3.6 35B: +17.5 % (quick 230.3 to 231.4 -> 269.9 to 272.9, real 220.8 -> 259.5 to 262.2), the 27B -1 % (73.5 / 77.2 against 74.3 / 78.0), the experts of 4 layers on the CPU 148.6 / 136.0 -> 174.6 / 159.7. Adopted as the launcher's default env. With the monitor on this card the desktop would share the queue (not measured; today the monitor is on the integrated GPU). Never measured off on Qwen4 or Gemma.",
+  "source": "docs/amd-rdna3.md; ~/.cache/firemine/llama-bw-2026-10-29 (README.md line 37, runs/switches); firemine/config.py:86-90."
+ },
+ {
+  "id": "vk_nodes",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "How many graph nodes llama.cpp's Vulkan backend submits at once, `GGML_VK_MAX_NODES_PER_SUBMIT` (the default is 100): 50 or 200.",
+  "cost": "Submission granularity: the host gaps between passes (0.7 to 0.9 ms a pass) against the queue's idle time.",
+  "ladder": {"env": "GGML_VK_MAX_NODES_PER_SUBMIT", "default": 100, "below": [25], "beyond": [400]},
+  "exact": "bitwise",
+  "evidence": "Inferred: scheduling only, the same kernels in the same order.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token",
+  "requires": ["vulkan"],
+  "excludes": [],
+  "values": [
+   {"name": "nodes50", "change": {"env": {"GGML_VK_MAX_NODES_PER_SUBMIT": "50"}}},
+   {"name": "nodes200", "change": {"env": {"GGML_VK_MAX_NODES_PER_SUBMIT": "200"}}}
+  ],
+  "history": "None. The host gaps are measured (0.7 to 0.9 ms a pass); the variable never was.",
+  "source": "llama.cpp ggml/src/ggml-vulkan/ggml-vulkan.cpp:5176-5180 (the read of the variable); docs/amd-rdna3.md."
+ },
+ {
+  "id": "vk_mmvq",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "Which Vulkan mat-vec kernel family runs: `GGML_VK_DISABLE_MMVQ=1` (not the integer-dot kernels) or `GGML_VK_FORCE_MMVQ=1` (always them).",
+  "cost": "The mat-vec path of the decode step.",
+  "exact": "rounding",
+  "evidence": "Inferred: the switches change which kernel runs a mat-vec, so the sums are in another order.",
+  "numerics": "kl",
+  "requires": ["vulkan"],
+  "excludes": [],
+  "values": [
+   {"name": "mmvq_off", "change": {"env": {"GGML_VK_DISABLE_MMVQ": "1"}}},
+   {"name": "mmvq_force", "change": {"env": {"GGML_VK_FORCE_MMVQ": "1"}}}
+  ],
+  "history": "`GGML_VK_DISABLE_MMVQ` was slower on Qwen3.6; the other was never measured.",
+  "source": "docs/amd-rdna3.md; llama.cpp ggml/src/ggml-vulkan/ggml-vulkan.cpp:5944-5946."
+ },
+ {
+  "id": "threads",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The CPU threads of the server, option `threads` (`-t N`): 12, 14 or 15 (the default is 16: the 9950X has 16 cores and 32 threads). Only with experts on the CPU: a model that the card holds whole has no CPU work for them to speed up.",
+  "cost": "The CPU's share of a token: the experts that live in RAM. With 16 workers and the Vulkan submit thread on 16 cores, each of the 40 to 50 handoffs between the card and the CPU that a token makes (about 24 graphs of the card with a CPU part between) ends at a barrier that waits for a descheduled worker; 14 or 15 workers leave a core to the submit thread and the driver, and fewer workers read less of the RAM's bandwidth. It depends on the experts the host holds: the CPU work is theirs, so it is heard only for a campaign whose share of layers with their experts in RAM is close.",
+  "depends_on_ram": true,
+  "ladder": {"option": "threads", "default": 16, "below": [8, 10]},
+  "exact": "bitwise",
+  "evidence": "Inferred: the CPU operations are partitioned by rows, so the sums are the same; the probe decides.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token",
+  "requires": ["experts_on_cpu"],
+  "excludes": [],
+  "values": [
+   {"name": "t12", "change": {"options": {"threads": 12}}},
+   {"name": "t14", "change": {"options": {"threads": 14}}},
+   {"name": "t15", "change": {"options": {"threads": 15}}}
+  ],
+  "history": "Models wholly on the card, five llama.cpp screens (2026-12): `threads` 10 of 10 arms (`t8`, `t12`) were no difference measured, 9.9 of the 69.9 minutes of those screens; hence it is only for experts on the CPU now, and `t8` (half the cores, one CCD's bandwidth) is gone. With experts on the CPU never run: no screen ever had one. The only figure on this machine is `n_threads = 16` in the log.",
+  "source": "~/.cache/firemine/llama.cpp-next/common/arg.cpp:1508-1528 (`-t`, `-tb`: the batch threads take the generation's count unless given) and firemine/engines/llama.py (the option `threads`; the HIP cache plan already passes `-t 14`); the server log (`n_threads = 16`)."
+ },
+ {
+  "id": "moe_cpu",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "How many layers keep their experts in host RAM, option `cpu_moe_layers` (`--n-cpu-moe N`), one fewer or one more than the base row. For a base whose plan keeps layers on the host with no expert cache: with the cache the plan keeps every block of the trunk on the host and the cache is what varies (`moe_nocache`, `ub_cache`), and one layer more would move the MTP block's experts off the card.",
+  "cost": "VRAM (the experts of N layers in RAM) against decode speed (the host reads them). One more needs more RAM; one fewer than the matrix's count is the placement it computed not to fit (`--n-cpu-moe` is the fewest first layers whose real sizes make the weights and the context fit), so the matrix refuses `moe_less` on a base that has its own count (the gate `host_layers`, and the screen leaves the arm out) and it runs only for a base arm that asks for more layers. It depends on the experts the host holds: it moves the count that the share is made of.",
+  "depends_on_ram": true,
+  "exact": "rounding",
+  "evidence": "Inferred: the experts are multiplied on the CPU in place of the GPU, so the sums are in another order.",
+  "numerics": "kl",
+  "requires": ["experts_on_cpu"],
+  "excludes": ["cache"],
+  "values": [
+   {"name": "moe_less", "change": {"options": {"cpu_moe_layers": {"row_delta": -1}}}},
+   {"name": "moe_more", "change": {"options": {"cpu_moe_layers": {"row_delta": 1}}}}
+  ],
+  "history": "Qwen3.6 35B, the experts of 4 layers on the CPU against the whole model on the card: 148.6 / 136.0 against 230.3 / 220.8 on Vulkan, HIP 143.5 / 146.0. Qwen4 UD-IQ3_S at 1M with the experts in RAM: W1 86.5, W2 52.7 against 205.9 to 208.9 and 182 at 524288; the Q8: 40.7 / 25.3 at 524288, 35.3 / 28.2 at 1M.",
+  "source": "docs/amd-rdna3.md; docs/multi-engine.md (the matrix's placement)."
+ },
+ {
+  "id": "readahead_off",
+  "engines": ["llama-vulkan", "llama-hip"],
+  "what": "Turns the read-ahead of the experts off, option `expert_readahead` false: `GGML_CPU_MOE_WILLNEED` (llama.cpp patches 0037 and 0038) is not set, and the experts mapped from the disk are read by page faults only. The matrix gives a start whose host experts exceed the RAM (`disk_backed`) the option true; the arm is the same row without it.",
+  "cost": "The disk reads of the experts a token uses: with the hint the kernel queues all of them at once, without it each thread faults a few pages at a time. It depends on the experts the host holds: it reads them from the disk when they do not fit.",
+  "depends_on_ram": true,
+  "exact": "bitwise",
+  "evidence": "Measured: the x3 exactness probe of 2026-12-16 (the repository's build with the variable, the launcher's own start) answers token for token as the baseline, 6 of 6 prompts, 128 of 128 tokens each (campaign ds41-iq1s, `x3check/ra1` with patch 0037 and `x3check/rs1` with 0037 and 0038, against `baseline/llama-vulkan`). The hint changes when pages are read, not a value.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token; KL does not apply, because no value changes (the hint moves when the pages are read, not what is computed)",
+  "requires": ["readahead"],
+  "excludes": [],
+  "values": [
+   {"name": "readahead_off", "change": {"options": {"expert_readahead": false}}}
+  ],
+  "history": "DeepSeek-V4.1-Flash-1214 UD-IQ1_S, llama-vulkan, 524288, `--n-cpu-moe 36 -nr` (95.8 GiB of experts on the host by the file's header, of 107.3 GiB, against about 55 GiB of page cache), campaign ds41-iq1s series s1, A-B-B-A of 2026-12-16, ten unseen 256-token (u2) and ten unseen 512-token (u5) requests, medians base1/base2 -> wn1/wn2: u2 3.5/3.8 -> 5.5/5.0 tok/s (+1.60 tok/s, +43.7 %), u5 3.5/3.3 -> 5.2/4.7 (+1.54 tok/s, +45.3 %); worst runs base 1.4 (u2) and 2.4 (u5), willneed 4.0 (u2) and 3.5 (u5). Series s1 ran the hint as the arm against a base without it; with the option in the row, the base has it and this arm is the other side of the same pair. Series s2 (2026-12-16) added patch 0038, which hints the up, gate and down projections of a layer together: u2 +0.9 % (no difference measured), u5 +9.9 % (faster) over 0037 alone.",
+  "source": "scripts/llama-patches/0037-ggml-cpu-GGML_CPU_MOE_WILLNEED-1-asks-the-kernel-to-.patch, 0038-ggml-cpu-the-first-mul_mat_id-of-a-MoE-layer-reads-t.patch; docs/multi-engine.md ('Experts beyond the RAM'); firemine/engines/llama.py (the variable)."
+ },
+ {
+  "id": "readahead_on",
+  "engines": ["llama-vulkan", "llama-hip"],
+  "what": "Turns the read-ahead of the experts on, option `expert_readahead` true: `GGML_CPU_MOE_WILLNEED=1` (llama.cpp patches 0037 and 0038) makes the CPU matmul of the experts ask the kernel (`madvise` WILLNEED, 4 MiB steps) to read the slices of the experts a batch uses before the threads touch them. The matrix sets it for a `disk_backed` start only; this arm tries it where the experts on the host are in RAM or the row does not have it.",
+  "cost": "A syscall per 4 MiB of every used expert slice, a token, against the disk reads it queues: nothing is gained when the experts are in RAM already. It depends on the experts the host holds: it reads them from the disk when they do not fit.",
+  "depends_on_ram": true,
+  "exact": "bitwise",
+  "evidence": "Measured: the x3 exactness probe of 2026-12-16 (the repository's build with the variable, the launcher's own start) answers token for token as the baseline, 6 of 6 prompts, 128 of 128 tokens each (campaign ds41-iq1s, `x3check/ra1` with patch 0037 and `x3check/rs1` with 0037 and 0038, against `baseline/llama-vulkan`). The hint changes when pages are read, not a value.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token; KL does not apply, because no value changes (the hint moves when the pages are read, not what is computed)",
+  "requires": ["experts_on_cpu"],
+  "excludes": ["readahead"],
+  "values": [
+   {"name": "readahead_on", "change": {"options": {"expert_readahead": true}}}
+  ],
+  "history": "DeepSeek-V4.1-Flash-1214 UD-IQ1_S, llama-vulkan, 524288, `--n-cpu-moe 36 -nr`, experts beyond the RAM, campaign ds41-iq1s series s1, A-B-B-A of 2026-12-16 (ten unseen 256-token and ten unseen 512-token requests, medians): 3.5/3.8 -> 5.5/5.0 tok/s (u2, +43.7 %) and 3.5/3.3 -> 5.2/4.7 (u5, +45.3 %). Series s2 (2026-12-16) added patch 0038 (the three projections of a layer hinted together): u2 +0.9 % (no difference measured), u5 +9.9 % (faster) over 0037 alone. Never measured with the experts in RAM, where the hint should cost syscalls and gain nothing.",
+  "source": "scripts/llama-patches/0037-ggml-cpu-GGML_CPU_MOE_WILLNEED-1-asks-the-kernel-to-.patch, 0038-ggml-cpu-the-first-mul_mat_id-of-a-MoE-layer-reads-t.patch; docs/multi-engine.md ('Experts beyond the RAM'); firemine/engines/llama.py (the variable)."
+ },
+ {
+  "id": "short_ubatch_off",
+  "engines": ["llama-vulkan", "llama-hip"],
+  "what": "Turns the larger steps of a prompt off, option `short_ubatch` with an empty text: `LLAMA_UBATCH_SHORT` (llama.cpp patch 0048) is not set, and a prompt is read in steps of `-ub` tokens at any length. The matrix gives a start with experts on the host the steps whose compute buffers fit what `-ub` reserves for the whole context, while so few cells are in use; the arm is the same row without them.",
+  "cost": "Prompt reading speed where a step has a fixed cost, as the copy of the experts that it uses from the host; a decode has the same steps with and without it. It depends on the experts the host holds: with more tokens a step each expert is copied fewer times. It acts at a filled context: the prompts of u2 and u5 (75 to 100 tokens) are one step either way, and only w4 and cc show it.",
+  "acts_at_fill": true,
+  "depends_on_ram": true,
+  "exact": "rounding",
+  "evidence": "Measured 2026-12-29: the engine with `2048:131072` at `-ub 512` answers as the engine without the patch at `-ub 2048`, 4 of 4 prompts (`~/.cache/firemine/deepseek41-2026-12-15/quick`, x4-short against x-pinned): the same step gives the same bits. Another step than the base's groups the tokens in another way, as `-ub` does (`ubatch`).",
+  "numerics": "the gate reads every prompt of its set in one step with and without them, and reads a longer one only for an arm whose steps are wider than its base's: this arm's are narrower, so it would score the base's own numbers. What the larger steps do to the numbers is what `short_ubatch` measures with `kl`",
+  "requires": ["short_ubatch"],
+  "excludes": [],
+  "values": [
+   {"name": "short_ubatch_off", "change": {"options": {"short_ubatch": ""}}}
+  ],
+  "history": "Never measured as an arm of its own. With the steps on, and the reader of the experts that came with them (patches 0047 to 0052), DeepSeek-V4.1-Flash UD-IQ1_S at 524288 tokens on 2026-12-29: six turns of an agent session 185.0 and 183.2 s against 443.7 and 478.7 s without all of it; u2 (Italian prose) 10.7/10.8 -> 12.1/12.1 tok/s (+12.3 %, faster), u5 (code) 10.3/10.4 -> 11.8/11.7 (+13.5 %, faster); worst runs 9.9 and 9.9 before, 10.1 and 11.1 after (series s3 of ds41-iq1s).",
+  "source": "scripts/llama-patches/0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch; docs/multi-engine.md (start option `short_ubatch`); firemine/matrix.py (`llama_steps`); firemine/engines/llama.py (the variable)."
+ },
+ {
+  "id": "moe_cache",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "An expert cache in VRAM for a base that has none, option `moe_cache_mib` (`--moe-cache-mib 1024`): the matrix makes the row again for it (the experts of every trunk block stay in host RAM and the cache takes the VRAM asked for).",
+  "cost": "The share of the host-resident experts that is computed on the GPU, for VRAM: the cache replaces the layers that the plan kept on the card by a cache of experts. It depends on the experts the host holds: it caches those that live in RAM. A base that has a cache already (the matrix plans one when it is useful) is not tried with a smaller one (`moe_nocache` is its control), and an engine whose adapter has no `moe_cache` (the first pin's pair: its cache is the early one and nothing plans it) refuses the option, so the value is left out with the adapter's words.",
+  "depends_on_ram": true,
+  "exact": "rounding",
+  "evidence": "Inferred: with the default `--moe-cache-cpu-share 0` every expert of a cached layer is computed on the device (hits from the slots, misses uploaded and computed there; llama.cpp's src/llama-moe-cache.cpp:185-186 and :913-914), where the CPU computed it before: another unit and another order of the sums, the change `moe_cpu` makes for one layer, here for all the host layers. The KL gate judges it (`ref_tool` takes `--moe-cache-mib` and `--moe-cache-cpu-share`).",
+  "numerics": "kl",
+  "requires": ["experts_on_cpu"],
+  "excludes": ["cache"],
+  "values": [
+   {"name": "mcache1024", "change": {"options": {"moe_cache_mib": 1024}}}
+  ],
+  "history": "HIP, Qwen3.6 35B, the experts of 4 layers on the CPU, drafts of 2: quick 159.3 against 136.4 to 141.5, real 154.7 against 137.7 to 139.1, edit 175.3 against 156.6 (+12 %), VRAM 22585 against 21562 MiB; not adopted, because it takes the same VRAM as the whole model, which gives +47 %. Measured on HIP only: the cache is in libllama (src/llama-moe-cache.cpp), so it may work on Vulkan too. The pinned first build's cache is the early one and the launcher refuses the option on it; the second build's cache is planned by the matrix (docs/multi-engine.md, \"The expert cache\"): on Mistral 5 Nano with HIP the plan is the cache, the pinned load, a CPU share and 14 threads.",
+  "source": "docs/amd-rdna3.md; llama.cpp src/llama-moe-cache.cpp."
+ },
+ {
+  "id": "moe_nocache",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The base without its expert cache, option `moe_cache_mib` 0: the matrix makes the whole-layers row again (`--n-cpu-moe N` for the fewest first layers that fit) and the cache's VRAM is the layers' again.",
+  "cost": "The cache against whole layers on the card: what the cache buys, and the control of the arm that was planned. It depends on the experts the host holds: the cache serves those that live in RAM.",
+  "depends_on_ram": true,
+  "exact": "rounding",
+  "evidence": "Inferred: the experts that the cache computed on the device are computed on the CPU again (the sums of another unit, in another order). The KL gate judges it.",
+  "numerics": "kl",
+  "requires": ["cache"],
+  "excludes": [],
+  "values": [
+   {"name": "nocache", "change": {"options": {"moe_cache_mib": 0}}}
+  ],
+  "history": "Never run. The cache was explored on Mistral 5 Nano with llama-next-hip (+54 % decode over the whole-layers plan, `--moe-cache-mib 8000`, three prompts; docs/multi-engine.md, \"The expert cache\"): this arm is that comparison made by the screen, with the matrix's own plan on both sides.",
+  "source": "firemine/matrix.py (`_llama_plan`: a cache of 0 asked for is no cache, the whole-layers plan stands); firemine/engines/llama.py (`moe_cache_mib`, `plan_request`); docs/multi-engine.md, \"The expert cache\"."
+ },
+ {
+  "id": "cpu_pin",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "One worker on each physical core, none moved between the two CCDs or doubled on an SMT pair: `-Cr 0-15 --cpu-strict 1` (CPUs 0 to 15 are the first thread of each of the 9950X's 16 cores and 16 to 31 their SMT siblings, `lscpu -e`; the batch threads take the generation's mask and strictness unless given). Only with experts on the CPU.",
+  "cost": "The CPU's share of a token: the scheduler may move a worker between cores and CCDs, and two workers may share one core's two threads, so a barrier waits for the slower one. It depends on the experts the host holds: the workers it pins compute them, so it is heard only for a campaign whose share of layers with their experts in RAM is close.",
+  "depends_on_ram": true,
+  "exact": "bitwise",
+  "evidence": "Inferred: where a worker runs does not change what it computes.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token",
+  "requires": ["experts_on_cpu"],
+  "excludes": [],
+  "values": [
+   {"name": "pin16", "change": {"extra_argv": ["-Cr", "0-15", "--cpu-strict", "1"]}}
+  ],
+  "history": "Never run. The CPU numbering is this machine's (`lscpu -e`), so the arm is for this machine only.",
+  "source": "~/.cache/firemine/llama.cpp-next/common/arg.cpp:1540-1556 (`-Cr`, `--cpu-strict`) and common/common.cpp:309-331 (`postprocess_cpu_params`: the batch parameters copy the generation's)."
+ },
+ {
+  "id": "poll",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "How long a CPU worker spins before it sleeps while it waits for work, `--poll 0` (sleeps at once) or `--poll 100` (spins most of the time); the default is 50. Only with experts on the CPU.",
+  "cost": "The wake-up latency of the workers against the cores they hold busy: a CPU expert layer starts and ends 23 times a token with GPU work in between, so the spin length sets the cost of each start. It depends on the experts the host holds: the workers wake for each layer of them, so it is heard only for a campaign whose share of layers with their experts in RAM is close.",
+  "depends_on_ram": true,
+  "exact": "bitwise",
+  "evidence": "Inferred: it changes when a worker runs, not what it computes.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token",
+  "requires": ["experts_on_cpu"],
+  "excludes": [],
+  "values": [
+   {"name": "poll0", "change": {"extra_argv": ["--poll", "0"]}},
+   {"name": "poll100", "change": {"extra_argv": ["--poll", "100"]}}
+  ],
+  "history": "Never run on this machine. The default in the pin is 50.",
+  "source": "~/.cache/firemine/llama.cpp-next/common/arg.cpp:1567 (`--poll <0...100>`) and common/common.h:84 (`poll = 50`)."
+ },
+ {
+  "id": "ub_moe",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "A larger physical batch with the experts of more layers on the CPU to pay for it: `-ub 1024` and 2 layers more (`ub1024p2`), `-ub 2048` and 6 layers more (`ub2048p6`). Each arm is both changes: the plan for a larger `-ub` alone would choose the layers itself, and the arm names its own count so that what pays for the batch is the report's estimate, which the matrix refuses when it falls short. For a base whose plan has no expert cache: with the cache (the plan of Mistral 5 Nano since the cache is planned) the cache pays, and the knob is `ub_cache`.",
+  "cost": "Prompt reading against decode and VRAM. A prompt uploads the experts it uses once per ubatch, so a larger ubatch reads faster when the upload is the limit; the compute buffers grow with it, and the lightning indexer's scores are 4 bytes a cached token per ubatch row (2.0, 4.0 and 8.0 GiB at 512, 1024 and 2048 for 1,048,576 tokens), which the extra layers must make room for (about 1.2 GiB of experts a layer on average). Decode may lose a little (assumed -3 % and -9 %): the user decides, the screen only measures. It depends on the experts the host holds: it moves the count that the share is made of, and a prompt uploads them once per ubatch. It acts at a filled context: it is the width of the batches that read a prompt, and every prompt of the screen's judges (u2, u5) is 75 to 100 tokens, where it cannot show; only w4 (about 89,500 tokens) or cc fill a context. The matrix plans the `-ub` of an arm and the layers it asks for: an arm whose layers are fewer than its plan needs at that `-ub` is refused before it starts (the gate `host_layers`, with the plan's own count), so the two numbers of layers here are the report's estimate and the matrix is the judge of them.",
+  "depends_on_ram": true,
+  "acts_at_fill": true,
+  "exact": "rounding",
+  "evidence": "Inferred, not measured: the batch width changes the order of summation in prompt processing, and a layer's experts move from the card to the CPU.",
+  "numerics": "kl",
+  "requires": ["experts_on_cpu"],
+  "excludes": ["cache"],
+  "values": [
+   {"name": "ub1024p2", "change": {"options": {"ubatch": 1024, "cpu_moe_layers": {"row_delta": 2}}}},
+   {"name": "ub2048p6", "change": {"options": {"ubatch": 2048, "cpu_moe_layers": {"row_delta": 6}}}}
+  ],
+  "history": "Never run. Prompt reading with experts on the CPU, Qwen4 Q8 on llama-vulkan, 1,048,576 tokens, `-ub 128`: 92.1 tok/s (lab run `qwen4-2026-12-04/runs/E-q8h-1m-fit`), about the time of a PCIe 4.0 upload of the used experts for every ubatch of 32 tokens or more. The gains for Mistral 5 Nano are assumed in the report of 2026-12-18: 390 to about 790 tok/s at 1024 and about 1570 at 2048. The decode verdict does not see prompt reading: judge on the prompt-reading table of RESULT.md (`w4`).",
+  "source": "~/.cache/firemine/llama.cpp-next/docs/moe-cache.md (`once per ubatch, so a larger ubatch is faster`); docs/multi-engine.md (`Memory of nemochonk`); docs/amd-rdna3.md."
+ },
+ {
+  "id": "ub_cache",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "A larger physical batch paid for with the expert cache: `-ub 1024` and 2048 MiB less cache (`ub1024c2`), `-ub 2048` and 6144 MiB less (`ub2048c6`). Each arm is both changes: the plan for a larger `-ub` alone would take the cache it needs from the cache itself, and the arm names how much it gives up, which the matrix refuses when it is more than the card leaves (`expert_cache_tight`). For a base that has a cache.",
+  "cost": "Prompt reading against decode and cache. A prompt uploads the experts it uses once per ubatch, so a larger ubatch reads faster when the upload is the limit; the compute buffers grow with it, and the lightning indexer's scores are 4 bytes a cached token per ubatch row (2.0, 4.0 and 8.0 GiB at 512, 1024 and 2048 for 1,048,576 tokens, which is what the two numbers of MiB are made from: the plan counts 512), so the cache gives up the difference, 2 and 6 GiB at that context (half of it at 524288 tokens: the arm then gives up more than it needs). Decode may lose a little to the smaller cache: the user decides, the screen only measures. It depends on the experts the host holds: the cache serves them, and a prompt uploads them once per ubatch. It acts at a filled context: it is the width of the batches that read a prompt, and every prompt of the screen's judges (u2, u5) is 75 to 100 tokens, where it cannot show; only w4 (about 89,500 tokens) or cc fill a context.",
+  "depends_on_ram": true,
+  "acts_at_fill": true,
+  "exact": "rounding",
+  "evidence": "Inferred, not measured: the batch width changes the order of summation in prompt processing, and a smaller cache moves experts from the card to the CPU.",
+  "numerics": "kl",
+  "requires": ["cache"],
+  "excludes": [],
+  "values": [
+   {"name": "ub1024c2", "change": {"options": {"ubatch": 1024, "moe_cache_mib": {"row_delta": -2048}}}},
+   {"name": "ub2048c6", "change": {"options": {"ubatch": 2048, "moe_cache_mib": {"row_delta": -6144}}}}
+  ],
+  "history": "Never run. The sizes are the report of 2026-12-18's for Mistral 5 Nano (`ub_moe`): prompt reading assumed at 390 to about 790 tok/s at 1024 and about 1570 at 2048, from the upload of the used experts for every ubatch of 32 tokens or more (lab run `qwen4-2026-12-04/runs/E-q8h-1m-fit`: 92.1 tok/s at `-ub 128` with experts in RAM). The decode verdict does not see prompt reading: judge on the prompt-reading table of RESULT.md (`w4`).",
+  "source": "~/.cache/firemine/llama.cpp-next/docs/moe-cache.md (`once per ubatch, so a larger ubatch is faster`); docs/multi-engine.md (`Memory of nemochonk`, \"The expert cache\"); firemine/matrix.py (`_llama_cache_plan`: the cache is what is left of the VRAM)."
+ },
+ {
+  "id": "moe_cache_hip",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "The share of the cache's misses that the CPU computes on HIP, option `moe_cache_cpu_share` (`--moe-cache-cpu-share`): 0 (the card computes them all) and 0.5, in place of the matrix's 0.9. Only for a HIP build whose base has a cache and the pinned load.",
+  "cost": "The cache's misses: the card uploads the experts it needs and computes them, or the CPU reads them from the pinned RAM and computes them while the card uploads the others. It helps when the CPU reads the RAM faster than the link uploads; it needs threads that leave 2 CPUs free (the plan passes `-t 14`). It depends on the experts the host holds: it is the share of those that miss.",
+  "depends_on_ram": true,
+  "exact": "rounding",
+  "evidence": "Inferred: a missed expert is multiplied on the CPU or on the card, so the sums are those of another unit. The KL gate judges it (`ref_tool` takes `--moe-cache-cpu-share`).",
+  "numerics": "kl",
+  "requires": ["hip", "cache", "pinned"],
+  "excludes": [],
+  "values": [
+   {"name": "mc_cs0", "change": {"options": {"moe_cache_cpu_share": 0.0}}},
+   {"name": "mc_cs05", "change": {"options": {"moe_cache_cpu_share": 0.5}}}
+  ],
+  "history": "Never run on this machine with a share of the pinned experts. The matrix's 0.9 is upstream's: `scripts/moe-cache-tune.py` of the second llama.cpp measures the share in 6 starts. HIP, Qwen3.6 35B, the experts of 4 layers on the CPU, drafts of 2, `--moe-cache-mib 1024` only (no share): +12 % on edits.",
+  "source": "~/.cache/firemine/llama.cpp-next/docs/moe-cache.md; common/arg.cpp:2799-2820 (`--moe-cache-mib`, `--moe-cache-cpu-share`); firemine/matrix.py (`llama_cache_cpu_share`, `_llama_cache_plan`: the share is planned for HIP in the pinned load mode)."
+ },
+ {
+  "id": "hip_pinned_xfer",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "Stops ROCclr from locking the server's pageable copies in place on a HIP build: `GPU_PINNED_MIN_XFER_SIZE=1048576` (MiB). Unset, the runtime's own limit is 1 MiB, so every copy of 1 MiB or more between the card and an ordinary (not pinned) host buffer is locked in place, in 32 MiB pieces; at 1048576 nothing is locked and the runtime stages the copy. The Strata engines set it and the llama.cpp HIP builds do not. The arm is the base itself when the configured environment (`llama.<engine>.env`) already sets it, and the screen leaves it out then.",
+  "cost": "The copies of the conversation state between the card and ordinary host memory: the checkpoints of the speculative drafts and of the context, and the prompt cache's entries (164 to 175 MiB each on Mistral 5 Nano). Locked in place, each costs a KFD range for every 32 MiB and, when it is freed while still locked, a pause of the driver that evicts and restores every queue of the engine; staged, it costs a copy through the runtime's own buffer. Which of the two is faster for llama.cpp is not known.",
+  "exact": "bitwise",
+  "evidence": "Inferred: the same bytes are copied either way, locked in place or staged through the runtime's buffer, so no kernel and no order of summation changes.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token",
+  "requires": ["hip"],
+  "excludes": [],
+  "values": [{"name": "pinned_xfer", "change": {"env": {"GPU_PINNED_MIN_XFER_SIZE": "1048576"}}}],
+  "history": "Never run on llama.cpp: every HIP start that was measured there (Mistral 5 Nano on llama-next-hip, 42 to 54 tok/s in exploration) ran with the variable unset, and the launcher does not set it for a llama.cpp build, so no number for it exists on llama.cpp. Under Strata (gap workload of 46 to 49 requests an arm, the conversation cache's copies of 112 MiB): 55 to 57 queue evictions of 10 to 50 ms unset against 1 in 48 set, 27 of 28 requests with a driver pause against 0 of 28 on 2026-11-12, decode +1.0 % median paired (worst -6.9 %), request time -0.8 % (docs/amd-rdna3.md, \"KFD queue evictions under Strata\"). An arm of this knob shows what the variable does to speed only: `seriesresult.paused` counts a pause from a line of the engine's log, which llama.cpp does not print.",
+  "source": "ROCclr `rocclr/device/rocm/rocsettings.cpp:60-61` (unset means 1 MiB) and `rocblit.cpp:645` (the 32 MiB pieces), as read for docs/amd-rdna3.md, \"KFD queue evictions under Strata\"; docs/optimizations.md (the row of `GPU_PINNED_MIN_XFER_SIZE=1048576`: llama.cpp HIP was not tried); ~/.cache/firemine/llama.cpp-next `ggml/src/ggml-cuda/ggml-cuda.cu:1205-1211` (`get_tensor`: a plain `cudaMemcpyAsync` into the caller's buffer, a hipMemcpyAsync on HIP) and `:1189-1201` (`set_tensor`: staged by llama.cpp itself from 128 MiB up on HIP, a plain copy below), `tools/server/server-context.cpp:387` and `common/common.cpp:2931-2983` (the state that is copied out and in: the prompt cache's entries and the speculative checkpoints); firemine/engines/strata.py `ENV` (the Strata engines' setting)."
+ },
+ {
+  "id": "vk_xfer",
+  "engines": ["llama-vulkan", "llama-hip", "llama-next-vulkan", "llama-next-hip", "llama-fm-vulkan", "llama-fm-hip"],
+  "what": "Sends the Vulkan backend's asynchronous uploads to the transfer queue (SDMA) while the graphics queue stays on: `GGML_VK_ASYNC_USE_TRANSFER_QUEUE=1`. Run it last: it touches the SDMA path.",
+  "cost": "Where a prompt's uploads of the experts go, so that they do not wait behind compute. The pinned build sends async uploads to the transfer queue only when the graphics queue is off (`prefers_transfer_queue`); the variable asks for it with the graphics queue kept, which is worth +17.5 % of decode on Qwen3.6.",
+  "exact": "bitwise",
+  "evidence": "Inferred: the same data on another queue.",
+  "numerics": "not asked: a bitwise class is decided by the exactness probe (`overgear exact`), which compares the answers token for token",
+  "requires": ["vulkan"],
+  "excludes": [],
+  "values": [
+   {"name": "xfer", "change": {"env": {"GGML_VK_ASYNC_USE_TRANSFER_QUEUE": "1"}}}
+  ],
+  "history": "Never run on this machine. The SDMA path has aborted before (ROCr SDMA abort, the GPU stability notes of 2026-11-12): hence last, and judged on the prompt-reading table (`w4`).",
+  "source": "~/.cache/firemine/llama.cpp-next/ggml/src/ggml-vulkan/ggml-vulkan.cpp:6252-6266 (the variable is read by its presence: `getenv(...) != nullptr`)."
+ }
+]}

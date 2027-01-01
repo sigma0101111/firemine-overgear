@@ -1,0 +1,53 @@
+From 89fc20de1540a931ca44d73f9dcaa2737acf61b1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 19:53:01 +0100
+Subject: [PATCH 10/19] vulkan: graph_optimize keeps a UNARY next to the MUL
+ that consumes it
+
+The shared expert's gate is sigmoid(x) followed by a MUL with the shared expert's output.
+graph_optimize pulled the SIGMOID forward when the MUL's other operand (the down
+projection) was not scheduled yet, which separated the pair and left 40 SIGMOID and 40
+MUL dispatches per decode token instead of 40 SIGMOID_MUL ones. A UNARY directly followed
+by a MUL is now skipped as a candidate for the reorder, as upstream's open PR #33286 does
+(unary_mul_pattern next to the other fusion patterns). The order of the nodes changes,
+not any arithmetic.
+
+Exactness: only the schedule of independent nodes changes; the fused UNARY+MUL kernel
+computes op(x)*y with the same formulas as the two shaders.
+ - llama-server on Qwen4-35B-A3B UD-IQ3_S, MTP 1 draft, temperature 0, 512 tokens, quick
+   and italiano prompts: answers byte-identical to the unfused build (4/4)
+ - GGML_VK_PERF_LOGGER dispatches per token: 1997 -> 1956 (no drafts), 2268 -> 2257 (MTP
+   verification graph); SIGMOID 71 -> 30, MUL 43 -> 2, SIGMOID_MUL 41 -> 82 at T = 1
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h | 2 ++
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp     | 1 +
+ 2 files changed, 3 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index f48e1e8..48df1b9 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -605,6 +605,8 @@ static constexpr std::initializer_list<ggml_op> rms_norm_view_set_rows_pattern {
+ 
+ static constexpr std::initializer_list<ggml_op> rope_view_set_rows_pattern { GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS };
+ 
++static constexpr std::initializer_list<ggml_op> unary_mul_pattern { GGML_OP_UNARY, GGML_OP_MUL };
++
+ // scale_out*sigmoid(scale_in*x) as the hc_post weights (qwen4exp hc_combine)
+ static constexpr std::initializer_list<ggml_op> hc_post_gate_pattern { GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST };
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 9b436d6..8e1ef44 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -17385,6 +17385,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 match_pattern(rms_norm_mul_rope_view_set_rows_pattern, j) ||
+                 match_pattern(rms_norm_view_set_rows_pattern, j) ||
+                 match_pattern(rope_view_set_rows_pattern, j) ||
++                match_pattern(unary_mul_pattern, j) ||
+                 match_pattern(hc_post_gate_pattern, j) ||
+                 match_pattern(hc_post_sigmoid_gate_pattern, j)) {
+                 continue;
+-- 
+2.56.0
+

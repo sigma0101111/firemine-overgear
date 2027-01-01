@@ -1,0 +1,57 @@
+{
+ "sid": "baseline",
+ "kind": "sweep",
+ "arms": [
+  {
+   "name": "strata-nemochonk",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "w1",
+    "w2",
+    "w4",
+    "w5",
+    "u2",
+    "u5",
+    "ccn"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "llama-next-hip",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "llama-next-hip",
+   "options": {
+    "max_context": 1048576
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "w1",
+    "w2",
+    "w4",
+    "w5",
+    "u2",
+    "u5",
+    "ccn"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  }
+ ],
+ "order": [
+  "strata-nemochonk",
+  "llama-next-hip"
+ ],
+ "compare": []
+}

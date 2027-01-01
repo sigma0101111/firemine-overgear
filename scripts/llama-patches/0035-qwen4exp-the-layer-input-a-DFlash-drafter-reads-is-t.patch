@@ -1,0 +1,78 @@
+From 749c10084c89576402e5c890ad9ffd55823bd116 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 00:39:54 +0100
+Subject: [PATCH 35/36] qwen4exp: the layer input a DFlash drafter reads is the
+ hyper-connection read, not the mean of the streams
+
+The drafter taps (llama_set_embeddings_layer_inp, the gguf's target_layers = id + 1) took the mean of the four
+residual streams before layer il, the tensor the DeepSeek-V4 graph hands to its drafters. The RadixArk Qwen4
+DFlash2 checkpoint was trained on what the token mixer of layer id + 1 consumes: the streams after that layer's
+hyper-connection read (per-stream norm, gate, mean over the streams), [n_embd, T] (upstream Strata's block-input
+tap, docs/QWEN4_35B.md section 13: vLLM captures it at layer + 1). attn_mix.cur of layer il is exactly that tensor.
+
+Acceptance of the RadixArk drafter on Qwen4-35B-A3B IQ3_S (draft-dflash2, 7 drafts, -c 524288, same flags, 3 runs):
+  old tap (mean of the streams)   w1 AL 2.40  (accepted 0.205)   w2 AL 1.32  (0.046)
+  new tap                         w1 AL 3.26  (accepted 0.331)   w2 AL 1.55  (0.079)
+and the neighbouring layers read as the old or the new tap (layer id or id + 2, input mean or hc read, 4 variants)
+all stay at AL 2.0-2.6 (w1), so the layer and the tensor are the ones the checkpoint was trained on.
+---
+ src/models/qwen4exp.cpp | 29 +++++++++--------------------
+ 1 file changed, 9 insertions(+), 20 deletions(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 1d016d3..3208da8 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -341,20 +341,6 @@ std::unique_ptr<llm_graph_context> llama_model_qwen4exp::build_arch_graph(const
+     return std::make_unique<graph>(params);
+ }
+ 
+-// DFlash drafters read the layer inputs as [n_embd, T] rows, so collapse the streams
+-static ggml_tensor * hc_stream_mean(ggml_context * ctx, ggml_tensor * x) {
+-    const int64_t n_embd = x->ne[0];
+-    const int64_t hc     = x->ne[1];
+-    const int64_t nt     = x->ne[2];
+-
+-    ggml_tensor * acc = ggml_view_2d(ctx, x, n_embd, nt, x->nb[2], 0);
+-    for (int64_t s = 1; s < hc; ++s) {
+-        acc = ggml_add(ctx, acc, ggml_view_2d(ctx, x, n_embd, nt, x->nb[2], s*x->nb[1]));
+-    }
+-
+-    return ggml_scale(ctx, acc, 1.0f / (float) hc);
+-}
+-
+ // Hyper-connections keep hc parallel residual streams [n_embd, hc, T] in place of layer norms.
+ // build_hc_mix returns the mixed [n_embd, T] stream and the [hc, T] scatter weights.
+ llama_model_qwen4exp::graph::hc_mix
+@@ -505,12 +491,6 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     ggml_build_forward_expand(gf, res_hc);
+ 
+     for (int il = 0; il < n_layer; ++il) {
+-        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+-            res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+-            cb(res->t_layer_inp[il], "layer_inp", il);
+-            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+-        }
+-
+         if (hparams.is_ple(il)) {
+             res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
+         }
+@@ -526,6 +506,15 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+ 
+         ggml_build_forward_expand(gf, cur);
+ 
++        // The layer input a DFlash drafter reads is what this layer's token mixer consumes: the streams after the
++        // hyper-connection read (per-stream norm, gate, mean), [n_embd, T]. The RadixArk Qwen4 drafter was trained on
++        // that tensor at layer id + 1 (the gguf's target_layers already hold id + 1), not on the mean of the raw streams.
++        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
++            res->t_layer_inp[il] = cur;
++            cb(res->t_layer_inp[il], "layer_inp", il);
++            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
++        }
++
+         if (hparams.is_recr(il)) {
+             cur = build_layer_attn_linear(inp->get_recr(), cur, il);
+         } else {
+-- 
+2.56.0
+

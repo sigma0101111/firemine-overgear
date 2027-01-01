@@ -1,0 +1,145 @@
+From 10a243595ac7ee05807480517af7df78fcc2b5bf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 16:11:57 +0100
+Subject: [PATCH] fix(vocab): numbers in threes from the right are cut as the
+ rule says
+
+`\d{1,3}(?=(?:\d{3})*\b)`, the first rule of the `tiny_aya` names, was given to the function of another rule. That one leaves the text before a
+number in one chunk with its first digits, so the ten spaces of `          3` in a table became nine and one where the tokenizer has a token of ten;
+it cuts the digits of `1234a`, where no word ends and the rule finds nothing; and it takes fractions and circled numbers for digits.
+
+unicode_regex_split_custom_thousands() does what the rule says. `\d` is a decimal digit of any script and `\b` sees the words that Oniguruma sees:
+both lists were read out of the library (tokenizers 0.23.3) sign by sign. 290,433 texts, random ones and one for each sign up to U+1FFFF, are cut as
+the library cuts them, but those with one of 4,353 letters that are younger than the Unicode tables of this file.
+---
+ src/unicode.cpp        | 79 ++++++++++++++++++++++++++++++++++++++++--
+ tests/test-unicode.cpp | 16 +++++++++
+ 2 files changed, 93 insertions(+), 2 deletions(-)
+
+diff --git a/src/unicode.cpp b/src/unicode.cpp
+index 7f1507c..fe03bd8 100644
+--- a/src/unicode.cpp
++++ b/src/unicode.cpp
+@@ -1176,6 +1176,82 @@ static std::vector<size_t> unicode_regex_split_custom_afmoe(const std::string &
+     return bpe_offsets;
+ }
+ 
++// \d: a decimal digit of any script. The flags know \p{N} only, which has fractions, Roman numerals and circled numbers too.
++static bool unicode_cpt_is_decimal_digit(const uint32_t cpt) {
++    static const uint32_t zeros[] = { // each is followed by the other nine digits
++        0x00030, 0x00660, 0x006F0, 0x007C0, 0x00966, 0x009E6, 0x00A66, 0x00AE6, 0x00B66, 0x00BE6, 0x00C66, 0x00CE6,
++        0x00D66, 0x00DE6, 0x00E50, 0x00ED0, 0x00F20, 0x01040, 0x01090, 0x017E0, 0x01810, 0x01946, 0x019D0, 0x01A80,
++        0x01A90, 0x01B50, 0x01BB0, 0x01C40, 0x01C50, 0x0A620, 0x0A8D0, 0x0A900, 0x0A9D0, 0x0A9F0, 0x0AA50, 0x0ABF0,
++        0x0FF10, 0x104A0, 0x10D30, 0x10D40, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650,
++        0x116C0, 0x116D0, 0x116DA, 0x11730, 0x118E0, 0x11950, 0x11BF0, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16130,
++        0x16A60, 0x16AC0, 0x16B50, 0x16D70, 0x1CCF0, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0,
++        0x1E4F0, 0x1E5F1, 0x1E950, 0x1FBF0,
++    };
++    const auto * next = std::upper_bound(std::begin(zeros), std::end(zeros), cpt);
++    return next != std::begin(zeros) && cpt - *(next - 1) < 10;
++}
++
++// \w as the tokenizer's own library (Oniguruma) reads it, which is what \b depends on: letters, marks, decimal digits, and these
++static bool unicode_cpt_is_word(const uint32_t cpt) {
++    static const uint32_t others[][2] = { // connectors, letter numbers, circled letters, and six Latin-1 numbers
++        { 0x0005F, 0x0005F }, { 0x000B2, 0x000B3 }, { 0x000B9, 0x000B9 }, { 0x000BC, 0x000BE }, { 0x016EE, 0x016F0 },
++        { 0x0203F, 0x02040 }, { 0x02054, 0x02054 }, { 0x02160, 0x02182 }, { 0x02185, 0x02188 }, { 0x024B6, 0x024E9 },
++        { 0x03007, 0x03007 }, { 0x03021, 0x03029 }, { 0x03038, 0x0303A }, { 0x0A6E6, 0x0A6EF }, { 0x0FE33, 0x0FE34 },
++        { 0x0FE4D, 0x0FE4F }, { 0x0FF3F, 0x0FF3F }, { 0x10140, 0x10174 }, { 0x10341, 0x10341 }, { 0x1034A, 0x1034A },
++        { 0x103D1, 0x103D5 }, { 0x12400, 0x1246E }, { 0x1F130, 0x1F149 }, { 0x1F150, 0x1F169 }, { 0x1F170, 0x1F189 },
++    };
++    const auto flags = unicode_cpt_flags_from_cpt(cpt);
++    return flags.is_letter || flags.is_accent_mark || unicode_cpt_is_decimal_digit(cpt) ||
++        std::any_of(std::begin(others), std::end(others), [cpt] (const uint32_t (&range)[2]) { return range[0] <= cpt && cpt <= range[1]; });
++}
++
++// \d{1,3}(?=(?:\d{3})*\b): a run of digits in groups of 3 from the right, when a word ends with it; other text, and the digits of `12a`, stay one chunk
++static std::vector<size_t> unicode_regex_split_custom_thousands(const std::string & text, const std::vector<size_t> & offsets) {
++    std::vector<size_t> bpe_offsets;
++    bpe_offsets.reserve(offsets.size());
++
++    const auto cpts = unicode_cpts_from_utf8(text);
++
++    size_t start = 0;
++    for (auto offset : offsets) {
++        const size_t offset_ini = start;
++        const size_t offset_end = start + offset;
++        assert(offset_end <= cpts.size());
++        start = offset_end;
++
++        size_t prev_end = offset_ini;
++        auto _add_token = [&] (const size_t end) {
++            assert(prev_end <= end && end <= offset_end);
++            if (end > prev_end) {
++                bpe_offsets.push_back(end - prev_end);
++            }
++            prev_end = end;
++        };
++
++        size_t pos = offset_ini;
++        while (pos < offset_end) {
++            size_t end = pos;
++            while (end < offset_end && unicode_cpt_is_decimal_digit(cpts[end])) {
++                end++;
++            }
++            if (end == pos) {
++                pos++;
++                continue;
++            }
++            if (end == offset_end || !unicode_cpt_is_word(cpts[end])) {
++                _add_token(pos);
++                for (size_t cut = pos + ((end - pos) % 3 ? (end - pos) % 3 : 3); cut <= end; cut += 3) {
++                    _add_token(cut);
++                }
++            }
++            pos = end;
++        }
++        _add_token(offset_end);
++    }
++
++    return bpe_offsets;
++}
++
+ // \p{N}{1,3}: digit runs in groups of 3 from the left, other text stays one chunk
+ // shared by the flint, jais2, deepseek3, hunyuan-dense, joyai, hy-v4, spark2_5, gpt4o, minimax_m2, granite_emb_multi, tiny_aya, minicpm5 and zonos3 pre-tokenizers
+ static std::vector<size_t> unicode_regex_split_custom_digits(const std::string & text, const std::vector<size_t> & offsets) {
+@@ -1868,8 +1944,7 @@ static std::vector<size_t> unicode_regex_split_custom(const std::string & text,
+         // tiny_aya digit grouping pattern from tokenizer.json:
+         //   {"type": "Split", "pattern": {"Regex": "\\d{1,3}(?=(?:\\d{3})*\\b)"}, "behavior": "Isolated"}
+         // Splits digits into groups of 3 from the right (e.g., 1234567 -> 1, 234, 567)
+-        // TODO: Revisit this regex, in case there are any subtle tokenization differences with the original regex.
+-        bpe_offsets = unicode_regex_split_custom_afmoe(text, offsets);
++        bpe_offsets = unicode_regex_split_custom_thousands(text, offsets);
+     } else if (regex_expr == " ?[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+| ?(?:(?:(?![\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff])\\p{L})\\p{M}*)+(?: (?:(?:(?![\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff])\\p{L})\\p{M}*)+)*|\\p{N}{1,3}(?=(?:\\p{N}{3})*(?!\\p{N}))| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+") {
+         // Raon-1 mini: must match the LLAMA_VOCAB_PRE_TYPE_RAON regex in llama-vocab.cpp byte for byte
+         bpe_offsets = unicode_regex_split_custom_raon(text, offsets);
+diff --git a/tests/test-unicode.cpp b/tests/test-unicode.cpp
+index 1f69978..725386f 100644
+--- a/tests/test-unicode.cpp
++++ b/tests/test-unicode.cpp
+@@ -399,6 +399,22 @@ int main(int argc, char ** argv) {
+         { "don't123", { "don", "'t", "123" } },
+     });
+ 
++    // tiny_aya digits: groups of 3 from the right, only where a word ends with them, and the text before them is a piece of its own
++    const std::vector<std::string> thousands_exprs = {
++        "\\d{1,3}(?=(?:\\d{3})*\\b)",
++    };
++    check_splits("thousands", thousands_exprs, {
++        { "1234567",    { "1", "234", "567" } },
++        { "ab   12345", { "ab   ", "12", "345" } },     // the spaces do not go with the first digits
++        { "7 123,4",    { "7", " ", "123", ",", "4" } },
++        { "1234a 12",   { "1234a ", "12" } },           // no word ends after 1234
++        { "x1234",      { "x", "1", "234" } },
++        { "1234_",      { "1234_" } },
++        { "٣٤٥٦",       { "٣", "٤٥٦" } },
++        { "1234½ 1234⅓", { "1234½ ", "1", "234", "⅓" } },   // numbers that are no digits: the library has the first as a part of a word
++        { "①1234Ⅳ",     { "①1234Ⅳ" } },
++    });
++
+     if (argc > 1) {
+         success &= test_pre_tokenizers(argv[1], false);
+     }
+-- 
+2.56.0
+

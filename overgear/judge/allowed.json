@@ -1,0 +1,77 @@
+{
+ "about": [
+  "What the body of a part's one function may name (overgear.archbrain.refused). A name that does not stand here, that is no parameter of the function and that the body does not declare is refused, and nothing is compiled.",
+  "`names`: what a name gives, with its arguments when it is called: {\"<kind> <arguments>\": {\"<name>\": \"<what it is, when the name does not say it>\"}}. `members`: the same for what follows a `.` or a `->`, by the kind of what stands before it.",
+  "Kinds: tensor, number (true and false too), word (a constant with a name), context, sizes (four numbers), list (one number for each layer), layers and layer, and the four objects hparams, fm, model, fmodel.",
+  "An operation is here when it makes a new tensor and does nothing else. Not here, on purpose: all that writes into a tensor that is there (*_inplace, ggml_set*, ggml_acc, ggml_cpy, ggml_leaky_relu, whose last argument asks for it), that calls a function of the caller's (ggml_custom*, ggml_map_custom*), that reaches the graph, a backend or a device, and ggml_new_tensor*, whose numbers nobody has written.",
+  "The rope goes through build_rope and the product with a matrix of the file through build_lora_mm: they know the options of the file."
+ ],
+ "names": {
+  "context": {"ctx0": "the first argument of every ggml function"},
+  "number": {"n_embd": "width of the stream", "n_tokens": "tokens of this batch", "n_layer": "", "n_expert": ""},
+  "tensor": {"inp_pos": "the positions, for build_rope alone; null when no layer has a rope"},
+  "word": {"LLM_NORM_RMS": "", "LLM_NORM": "", "LLM_FFN_PAR": "", "LLM_FFN_SEQ": "", "GGML_TYPE_F32": "", "GGML_TYPE_I32": "", "GGML_SORT_ORDER_ASC": "", "GGML_SORT_ORDER_DESC": ""},
+  "hparams": {"hparams": "the sizes of the model"},
+  "fm": {"fm": "its options"},
+  "model": {"model": "its ordinary tensors"},
+  "fmodel": {"fmodel": "its own tensors"},
+  "tensor (ctx0, a)": {
+   "ggml_neg": "", "ggml_abs": "", "ggml_sgn": "", "ggml_sqr": "a*a", "ggml_sqrt": "", "ggml_exp": "", "ggml_expm1": "e^a - 1", "ggml_log": "", "ggml_sin": "", "ggml_cos": "", "ggml_floor": "", "ggml_ceil": "", "ggml_round": "", "ggml_trunc": "", "ggml_step": "1 where a > 0, else 0",
+   "ggml_sigmoid": "", "ggml_hardsigmoid": "", "ggml_hardswish": "", "ggml_softplus": "log(1 + e^a)", "ggml_tanh": "", "ggml_relu": "", "ggml_elu": "", "ggml_silu": "", "ggml_gelu": "with tanh", "ggml_gelu_erf": "exact", "ggml_gelu_quick": "",
+   "ggml_soft_max": "over ne[0]", "ggml_sum": "one number", "ggml_sum_rows": "over ne[0], which becomes 1", "ggml_mean": "over ne[0], which becomes 1", "ggml_cumsum": "along ne[0]", "ggml_argmax": "along ne[0]", "ggml_diag": "",
+   "ggml_cont": "the numbers in their order in memory", "ggml_transpose": "swaps ne[0] and ne[1]"
+  },
+  "tensor (ctx0, a, b)": {
+   "ggml_add": "", "ggml_sub": "a - b", "ggml_mul": "number by number", "ggml_div": "a / b", "ggml_mul_mat": "a: k x n, b: k x m, gives n x m", "ggml_out_prod": "", "ggml_repeat": "a repeated to the size of b", "ggml_reshape": "a with the sizes of b", "ggml_get_rows": "the rows of a whose numbers are in b",
+   "ggml_swiglu_split": "silu(a) * b", "ggml_geglu_split": "gelu(a) * b", "ggml_geglu_erf_split": "", "ggml_geglu_quick_split": "", "ggml_reglu_split": "relu(a) * b"
+  },
+  "tensor (ctx0, as, b, ids)": {"ggml_mul_mat_id": "for each row of b the matrices of `as` that ids names"},
+  "tensor (ctx0, a, s)": {"ggml_scale": "a * s"},
+  "tensor (ctx0, a, s, b)": {"ggml_scale_bias": "a * s + b, both numbers"},
+  "tensor (ctx0, a, c)": {"ggml_fill": "the size of a, each number c"},
+  "tensor (ctx0, a, eps)": {"ggml_norm": "mean 0 and variance 1 over ne[0]", "ggml_rms_norm": "over ne[0]", "ggml_l2_norm": "over ne[0]"},
+  "tensor (ctx0, a, min, max)": {"ggml_clamp": ""},
+  "tensor (ctx0, a, mask, scale, max_bias)": {"ggml_soft_max_ext": "softmax(a * scale + mask); mask may be nullptr, max_bias is 0.0f"},
+  "tensor (ctx0, a, b, dim)": {"ggml_concat": ""},
+  "tensor (ctx0, a, ne0)": {"ggml_reshape_1d": "", "ggml_cont_1d": ""},
+  "tensor (ctx0, a, ne0, ne1)": {"ggml_reshape_2d": "", "ggml_cont_2d": ""},
+  "tensor (ctx0, a, ne0, ne1, ne2)": {"ggml_reshape_3d": "", "ggml_cont_3d": ""},
+  "tensor (ctx0, a, ne0, ne1, ne2, ne3)": {"ggml_reshape_4d": "", "ggml_cont_4d": "", "ggml_repeat_4d": ""},
+  "tensor (ctx0, a, ne0, offset)": {"ggml_view_1d": "offsets and strides are bytes"},
+  "tensor (ctx0, a, ne0, ne1, nb1, offset)": {"ggml_view_2d": "half of each row: ne0 = a->ne[0]/2, nb1 = a->nb[1], offset 0 or a->nb[1]/2"},
+  "tensor (ctx0, a, ne0, ne1, ne2, nb1, nb2, offset)": {"ggml_view_3d": ""},
+  "tensor (ctx0, a, ne0, ne1, ne2, ne3, nb1, nb2, nb3, offset)": {"ggml_view_4d": ""},
+  "tensor (ctx0, a, axis0, axis1, axis2, axis3)": {"ggml_permute": "axis i of a becomes axis axis_i"},
+  "tensor (ctx0, a, p0, p1, p2, p3)": {"ggml_pad": "zeros behind each axis"},
+  "tensor (ctx0, a, shift0, shift1, shift2, shift3)": {"ggml_roll": ""},
+  "tensor (ctx0, start, stop, step)": {"ggml_arange": ""},
+  "tensor (ctx0, a, order)": {"ggml_argsort": "along ne[0]"},
+  "tensor (ctx0, a, k)": {"ggml_argsort_top_k": "the places of the k largest, the best first", "ggml_top_k": "the same in any order"},
+  "tensor (ctx0, a, type)": {"ggml_cast": ""},
+  "tensor (matrix, x)": {"build_lora_mm": "the product of x with a matrix of the file"},
+  "tensor (x, weight, bias, type, il)": {"build_norm": "with the file's epsilon; weight and bias may be nullptr; type LLM_NORM_RMS or LLM_NORM"},
+  "tensor (x, inp_pos, il)": {"build_rope": "x: head size x heads x tokens, turned as the options say"},
+  "tensor (x, up, up_bias, gate, gate_bias, down, down_bias, nullptr, fm.ffn_op, fm.ffn_gate ? LLM_FFN_PAR : LLM_FFN_SEQ, il)": {"build_ffn": "a feed-forward part; nullptr for what is not there"},
+  "tensor (...)": {
+   "llama_model_fm_composed::graph::block_embedding": "", "llama_model_fm_composed::graph::block_norm": "", "llama_model_fm_composed::graph::block_attention": "", "llama_model_fm_composed::graph::block_query": "", "llama_model_fm_composed::graph::block_attention_gate": "",
+   "llama_model_fm_composed::graph::block_ffn": "", "llama_model_fm_composed::graph::block_experts": "", "llama_model_fm_composed::graph::block_shared_experts": "", "llama_model_fm_composed::graph::block_residual": "", "llama_model_fm_composed::graph::block_head": ""
+  },
+  "nothing (x, \"name\", il)": {"cb": "gives a step a name"},
+  "number (a)": {"ggml_element_size": "bytes of a number", "ggml_nelements": "how many numbers"},
+  "number (type, n)": {"ggml_row_size": "bytes of n numbers"},
+  "number (x)": {"std::sqrt": "", "std::exp": "", "std::log": "", "std::abs": "", "std::floor": "", "std::ceil": "", "std::tanh": "", "sqrtf": "", "expf": "", "logf": "", "fabsf": "", "tanhf": ""},
+  "number (x, y)": {"std::pow": "", "powf": "", "std::max": "", "std::min": ""}
+ },
+ "members": {
+  "tensor": {"sizes": {"ne": "ne[0] columns, ne[1] rows, ne[2], ne[3]", "nb": "the same steps in bytes"}, "word": {"type": ""}},
+  "hparams": {
+   "number": {"n_embd": "", "n_expert": "", "f_norm_rms_eps": "", "f_norm_eps": ""},
+   "number ()": {"n_layer": ""},
+   "number (il)": {"n_head": "", "n_head_kv": "", "n_embd_head_k": "the head size", "n_ff": "", "n_ff_exp": "", "n_expert_used": ""}
+  },
+  "fm": {"word": {"ffn_op": "", "norm_type": ""}, "number": {"ffn_gate": ""}, "list": {"rope_size": "", "expert_layers": ""}},
+  "model": {"layers": {"layers": "layers[il]"}, "tensor": {"tok_embd": "", "output_norm": "", "output": ""}},
+  "layer": {"tensor": {"wq": "", "wk": "", "wv": "", "wo": "", "attn_norm": "", "attn_q_norm": "", "attn_k_norm": "", "ffn_norm": "", "ffn_gate": "", "ffn_up": "", "ffn_down": "", "ffn_gate_inp": "", "ffn_gate_exps": "", "ffn_up_exps": "", "ffn_down_exps": "", "ffn_exp_probs_b": "", "ffn_gate_shexp": "", "ffn_up_shexp": "", "ffn_down_shexp": ""}},
+  "fmodel": {"tensor (\"name\", il)": {"own": ""}}
+ }
+}

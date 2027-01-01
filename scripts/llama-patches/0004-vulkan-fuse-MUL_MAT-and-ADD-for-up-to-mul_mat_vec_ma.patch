@@ -1,0 +1,40 @@
+From e5f6898acd1d9a6ed26cb3f939e0735ceaaac0dc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 17:33:13 +0100
+Subject: [PATCH 4/8] vulkan: fuse MUL_MAT and ADD for up to
+ mul_mat_vec_max_cols columns
+
+MUL_MAT+ADD (and +ADD+ADD) fused only for one row, so the residual ADD after a
+projection stayed a separate dispatch and barrier in an MTP verification of 4
+tokens. The mat-vec shader adds column j of the bias where it stores column j of
+the result, so the fusion now applies whenever ggml_vk_mul_mat takes the mat-vec
+path: one row, or up to mul_mat_vec_max_cols columns of a single batch.
+
+Ported to 1579b025: the column limit is ggml_vk_mul_mat_vec_max_cols(device), which
+upstream made 4 on coopmat2 devices (mul_mat_vec_max_cols, 8, elsewhere), so the
+fusion matches the dispatch ggml_vk_mul_mat picks.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 2c2ce79..28975d5 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -15866,8 +15866,11 @@ bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgr
+     auto const &mm_add_ok = [&](const ggml_tensor *mul, const ggml_tensor *add) {
+         const ggml_tensor *bias = add->src[0] == mul ? add->src[1] : add->src[0];
+ 
+-        // mat-vec only
+-        if (ggml_nrows(mul) != 1) {
++        // mat-vec only: one row, or up to ggml_vk_mul_mat_vec_max_cols columns of one batch, as ggml_vk_mul_mat picks
++        // it; the shader adds column j of the bias where it stores column j of the result
++        if (ggml_nrows(mul) != 1 &&
++            !(mul->ne[1] <= ggml_vk_mul_mat_vec_max_cols(ctx->device) && mul->ne[2] * mul->ne[3] == 1 &&
++              mul->src[1] && mul->src[1]->ne[2] * mul->src[1]->ne[3] == 1)) {
+             return false;
+         }
+         // shaders assume the types match
+-- 
+2.56.0
+

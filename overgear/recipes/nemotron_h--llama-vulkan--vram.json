@@ -1,0 +1,348 @@
+{
+  "schema": 2,
+  "key": {
+    "arch": "nemotron_h",
+    "engine": "llama-vulkan",
+    "memory": "vram"
+  },
+  "entries": [
+    {
+      "campaign": "nvidia-nemotron-3-nano-4b-q8-0",
+      "measured": "2026-12-09T00:12:45+01:00",
+      "values_measured": "2026-12-09T00:01:44+01:00",
+      "patches_measured": null,
+      "cures_measured": "2026-12-09T00:12:45+01:00",
+      "model": "Nvidia-Nemotron-3-Nano-4B",
+      "traits": null,
+      "weights_bytes": 4225792256,
+      "format": "Q8_0",
+      "context": 131072,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": null,
+      "base": {
+        "drafter": null,
+        "spec": null,
+        "kv_type": "q4_0",
+        "env": {
+          "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"
+        },
+        "flags": [
+          "--jinja",
+          "--offline",
+          "-ctk q4_0",
+          "-ctv q4_0",
+          "-fa on",
+          "-np 1"
+        ],
+        "ram_share": 0.0
+      },
+      "base_gap_pct": {
+        "u2": 0.04,
+        "u5": 0.01
+      },
+      "values": [
+        {
+          "name": "ub128",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 128
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.01,
+            "u5": 0.0
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub256",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 256
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.02,
+            "u5": 0.09
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub1024",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 1024
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.09,
+            "u5": 0.09
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "kvf16",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "f16"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -1.23,
+            "u5": -2.55
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "kvq8",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "q8_0"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.04,
+            "u5": 0.0
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "queue_off",
+          "knob": "queue_off",
+          "change": {
+            "env": {
+              "GGML_VK_ALLOW_GRAPHICS_QUEUE": null
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.98,
+            "u5": 0.93
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "nodes50",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "50"
+            }
+          },
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 7.05,
+            "u5": 7.09
+          },
+          "outcome": "faster"
+        },
+        {
+          "name": "nodes200",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "200"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.16,
+            "u5": -0.08
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "mmvq_off",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_DISABLE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.08,
+            "u5": 0.02
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "mmvq_force",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_FORCE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.3,
+            "u5": -0.18
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "t8",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "8"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.12,
+            "u5": -0.1
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "t12",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "12"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.11,
+            "u5": -0.05
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "lazy_off",
+          "knob": "lazy_off",
+          "change": {
+            "extra_argv": [
+              "-lzm",
+              "off"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.08,
+            "u5": -0.05
+          },
+          "outcome": "none"
+        }
+      ],
+      "patches": [],
+      "cures": [
+        {
+          "cure": "GGML_VK_MAX_NODES_PER_SUBMIT=50",
+          "key": "arm GGML_VK_MAX_NODES_PER_SUBMIT",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "50"
+            }
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "c1-nodes50",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster",
+            "w4": "faster"
+          },
+          "change_pct": {
+            "u2": 7.06,
+            "u5": 7.07,
+            "w4": 5.93
+          },
+          "outcome": "faster"
+        }
+      ],
+      "tried": [],
+      "baseline": {
+        "llama-vulkan": {
+          "w1": 159.557,
+          "w2": 159.197,
+          "w5": 159.047,
+          "w4": 129.421,
+          "u2": 159.227,
+          "u5": 159.115
+        },
+        "llama-hip": {
+          "w1": 146.913,
+          "w2": 146.439,
+          "w5": 146.3,
+          "w4": 116.402,
+          "u2": 146.465,
+          "u5": 146.34
+        }
+      },
+      "adopted": null,
+      "phase_minutes": {
+        "baseline": 4.7,
+        "profile": 0.5,
+        "screen": 16.9,
+        "confirm": 6.4
+      }
+    }
+  ]
+}

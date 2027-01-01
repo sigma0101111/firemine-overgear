@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 01:27:26 +0100
+Subject: [PATCH] vulkan: an allocation waits for the memory freed just before
+ it
+
+A compute buffer that grows is freed and made again. amdgpu gives the memory of a freed buffer back only once it is unmapped and wiped, 12 to
+23 ms after vkFreeMemory returns here, and an allocation made in that moment that finds no place in what is left of the card succeeds in system
+memory (GTT), where the buffer then stays: each shader that reads it crosses the bus.
+
+DeepSeek-V4.1-Flash UD-IQ1_S at 524288 tokens on a Radeon RX 7900 XTX: the first prompt after a start makes the compute buffer again, for its
+steps of 2,048 tokens, with 755 MiB of the card free. The chunk of 912 MiB that holds the copies of the experts went to GTT and a step took 28 s
+in place of 10; the same happened, or not, at every later change of the graph's size.
+
+The device now notes when it last freed device-local memory. An allocation of device-local memory in the 200 ms after that waits until
+VK_EXT_memory_budget reports as many bytes free. An allocation with no free before it asks nothing.
+
+As many bytes free are not yet a place. The kernel makes a large buffer of blocks of 256 KiB or more, and what lies in smaller pieces counts as
+free too. Muse-Glimmer-1.5-30B-Heretic Q4_K_M at 1048576 tokens, with steps of 2,048 tokens: a chunk of 997.1 MiB asked for with 1,001 MiB
+reported free went to GTT, while the 989 MiB that had just been freed were still on their way back. In 8 starts the four chunks that went there
+had 0 to 4 MiB to spare, and none with 10 or more did. Nothing tells how much is lost in pieces. So the free bytes are read again after the
+allocation: a buffer that did not take its bytes from the card is given back and made again, until the 200 ms are over. If it is in system
+memory then, the log says so.
+
+A first prompt of 8,766 tokens on DeepSeek-V4.1-Flash UD-IQ1_S: 113.7 s without the wait, 51.3 and 52.6 s with it. A first prompt of 20,538
+tokens on Muse-Glimmer-1.5-30B-Heretic Q4_K_M, with the card kept so full that each larger chunk had 1.5 MiB to spare: 36.1, 39.1 and 41.8 s
+with the wait alone, 22.5, 22.5 and 22.6 s with the second look, and the answer after it at 85 to 88 and 106 to 107 tok/s; the same answers.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp | 53 +++++++++++++++++++-
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h     |  4 ++
+ 2 files changed, 56 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+index b75b254..608a257 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+@@ -58,6 +58,55 @@ static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDe
+     return indices;
+ }
+ 
++// firemine: the bytes of the device that are free, as VK_EXT_memory_budget reports them
++static vk::DeviceSize ggml_vk_device_bytes_free(const vk_device& device) {
++    vk::PhysicalDeviceMemoryBudgetPropertiesEXT budget;
++    vk::PhysicalDeviceMemoryProperties2 props;
++    props.pNext = &budget;
++    device->physical_device.getMemoryProperties2(&props);
++
++    vk::DeviceSize res = 0;
++    for (uint32_t i = 0; i < props.memoryProperties.memoryHeapCount; ++i) {
++        if ((props.memoryProperties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) && budget.heapBudget[i] > budget.heapUsage[i]) {
++            res = std::max(res, budget.heapBudget[i] - budget.heapUsage[i]);
++        }
++    }
++    return res;
++}
++
++// firemine: a kernel gives freed device memory back a moment after vkFreeMemory returns (amdgpu: once it is unmapped and wiped), and an
++// allocation made in that moment that finds no place in what is left succeeds in system memory, where the buffer then stays: every shader
++// that reads it crosses the bus. So an allocation that follows a free waits, for a moment, until as many bytes are free, and then looks at
++// where it went: free bytes in pieces smaller than the blocks that the kernel makes a buffer of have no place for it, and nothing tells how
++// many those are. A buffer that did not take its bytes from the device is given back and made again.
++static vk::DeviceMemory ggml_vk_allocate_device_memory(const vk_device& device, const vk::MemoryAllocateInfo& info) {
++    constexpr int64_t window_us = 200 * 1000;
++
++    const int64_t freed_us = device->local_memory_freed_us;
++    if (freed_us == 0 || ggml_time_us() - freed_us >= window_us || device->uma || !vk_instance.device_supports_membudget[device->idx]) {
++        return device->device.allocateMemory(info);
++    }
++
++    while (true) {
++        const bool           last   = ggml_time_us() - freed_us >= window_us;
++        const vk::DeviceSize before = ggml_vk_device_bytes_free(device);
++
++        if (before >= info.allocationSize || last) {
++            const vk::DeviceMemory memory = device->device.allocateMemory(info);
++            const bool on_device = ggml_vk_device_bytes_free(device) + info.allocationSize / 2 <= before;
++            if (!on_device && last) {
++                GGML_LOG_WARN("ggml_vulkan: no place on the device for a buffer of %.1f MiB, with %.1f MiB free: it is in system memory\n",
++                              info.allocationSize / 1048576.0, before / 1048576.0);
++            }
++            if (on_device || last) {
++                return memory;
++            }
++            device->device.freeMemory(memory);
++        }
++        std::this_thread::sleep_for(std::chrono::microseconds(500));
++    }
++}
++
+ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std::initializer_list<vk::MemoryPropertyFlags> & req_flags_list,
+                                        void *import_ptr = nullptr) {
+     VK_LOG_DEBUG("ggml_vk_create_buffer(" << device->name << ", " << size << ", " << to_string(req_flags_list.begin()[0]) << ", " << to_string(req_flags_list.begin()[req_flags_list.size()-1]) << ")");
+@@ -165,8 +214,10 @@ static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std
+ 
+             for (auto mtype_it = memory_type_indices.begin(); mtype_it != memory_type_indices.end(); mtype_it++) {
+                 try {
+-                    buf->device_memory = device->device.allocateMemory({ mem_req.size, *mtype_it, &mem_flags_info });
++                    const vk::MemoryAllocateInfo alloc_info { mem_req.size, *mtype_it, &mem_flags_info };
+                     buf->memory_property_flags = mem_props.memoryTypes[*mtype_it].propertyFlags;
++                    buf->device_memory = (buf->memory_property_flags & vk::MemoryPropertyFlagBits::eDeviceLocal) ?
++                        ggml_vk_allocate_device_memory(device, alloc_info) : device->device.allocateMemory(alloc_info);
+                     done = true;
+                     break;
+                 } catch (const vk::SystemError& e) {
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 3fa4020..49d1c87 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1175,6 +1175,7 @@ struct vk_device_struct {
+     std::map<std::string, uint64_t> fusion_counts;
+     bool disable_descriptor_reuse;
+     std::atomic<uint64_t> buffer_destroy_count {};
++    std::atomic<int64_t> local_memory_freed_us {}; // firemine: when device-local memory was last given back, see ggml_vk_allocate_device_memory()
+     bool disable_stream_k;
+     bool force_stream_k;
+     bool disable_host_visible_vidmem;
+@@ -1225,6 +1226,9 @@ struct vk_buffer_struct {
+         device->buffer_destroy_count.fetch_add(1, std::memory_order_release);
+         device->device.freeMemory(device_memory);
+         device->device.destroyBuffer(buffer);
++        if (memory_property_flags & vk::MemoryPropertyFlagBits::eDeviceLocal) {
++            device->local_memory_freed_us = ggml_time_us();
++        }
+     }
+ };
+ 

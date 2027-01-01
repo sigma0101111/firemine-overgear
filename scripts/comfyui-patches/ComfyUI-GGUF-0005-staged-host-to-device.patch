@@ -1,0 +1,385 @@
+diff --git a/loader.py b/loader.py
+index 7af447a..09c36f5 100644
+--- a/loader.py
++++ b/loader.py
+@@ -5,8 +5,9 @@ import torch
+ import gguf
+ import re
+ import os
++import weakref
+ 
+-from .ops import GGMLTensor
++from .ops import GGMLTensor, register_mapping
+ from .dequant import is_quantized, dequantize_tensor
+ 
+ IMG_ARCH_LIST = {"flux", "sd1", "sdxl", "sd3", "aura", "hidream", "cosmos", "ltxv", "hyvid", "wan", "lumina2", "qwen_image", "qwen_image21"}
+@@ -71,7 +72,19 @@ def gguf_sd_loader(path, handle_prefix="model.diffusion_model.", is_text_model=F
+     """
+     Read state dict as fake tensors
+     """
+-    reader = gguf.GGUFReader(path)
++    # firemine: the file is opened first and mapped through that descriptor (/proc/self/fd), so the mapping and the
++    # descriptor are the same file even if the name is replaced meanwhile; ops.Stager and ops.PinnedArena read big
++    # tensors through it. It closes when the mapping goes (it lives while any tensor views it); a file replaced under
++    # the same name later is read by its own load
++    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
++    try:
++        reader = gguf.GGUFReader(f"/proc/self/fd/{fd}")
++    except BaseException:
++        os.close(fd)
++        raise
++    weakref.finalize(reader.data, os.close, fd)
++    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
++    register_mapping(path, reader.data, fd) # ops.Tripwire, ops.file_span
+ 
+     # filter and strip prefix
+     has_prefix = False
+@@ -136,7 +149,9 @@ def gguf_sd_loader(path, handle_prefix="model.diffusion_model.", is_text_model=F
+         # add to state dict
+         if tensor.tensor_type in {gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16}:
+             torch_tensor = torch_tensor.view(*shape)
+-        # firemine: the file view stays the weight's CPU home (ops.GGMLTensor)
++        # firemine: the file view stays the weight's CPU home (ops.GGMLTensor); where its bytes are in the file, for
++        # reads of big tensors straight from the file (ops.Stager)
++        torch_tensor.gguf_file = (path, tensor.data_offset, tensor_name, fd)
+         state_dict[sd_key] = GGMLTensor(torch_tensor, tensor_type=tensor.tensor_type, tensor_shape=shape, home=torch_tensor)
+ 
+         # 1D tensors shouldn't be quantized, this is a fix for BF16
+@@ -515,6 +530,7 @@ def gemma4_comfy_tensors(sd):
+             sd[key] = tensor.as_subclass(torch.Tensor).view(torch.uint8)
+         elif qtype == gguf.GGMLQuantizationType.BF16:
+             view = tensor.as_subclass(torch.Tensor).view(torch.bfloat16).reshape(tensor.tensor_shape)
++            view.gguf_file = tensor.home.gguf_file
+             sd[key] = GGMLTensor(view, tensor_type=None, tensor_shape=view.shape, home=view)
+         elif qtype is None and tensor.dtype == torch.float32:
+             sd[key] = tensor.to(torch.bfloat16)
+diff --git a/nodes.py b/nodes.py
+index 8ccbb9b..66c56f6 100644
+--- a/nodes.py
++++ b/nodes.py
+@@ -13,7 +13,7 @@ import comfy.model_patcher
+ import comfy.model_management
+ import folder_paths
+ 
+-from .ops import GGMLOps, move_patch_to_device, on_home
++from .ops import GGMLOps, move_patch_to_device, on_home, STAGER
+ from .loader import gguf_sd_loader, gguf_clip_loader
+ from .dequant import is_quantized, is_torch_compatible
+ 
+@@ -35,9 +35,21 @@ update_folder_names_and_paths("clip_gguf", ["text_encoders", "clip"])
+ class GGUFModelPatcher(comfy.model_patcher.ModelPatcher):
+     patch_on_device = False
+ 
++    def writable(self, key):
++        # firemine: `key` is about to be written in place. A weight on its read-only file view gets an anonymous copy first
++        # (a write there would be a SIGSEGV), and any weight loses its file view (`home`): its bytes are about to differ
++        # from the file's, so the next move to the CPU must keep them
++        weight = comfy.utils.get_attr(self.model, key)
++        if on_home(weight):
++            comfy.utils.set_attr_param(self.model, key, weight.to(weight.device, copy=True))
++        elif getattr(weight, "home", None) is not None:
++            weight.home = None
++
+     def patch_weight_to_device(self, key, device_to=None, inplace_update=False):
+         if key not in self.patches:
+             return
++        if inplace_update or self.weight_inplace_update:
++            self.writable(key)
+         weight = comfy.utils.get_attr(self.model, key)
+ 
+         patches = self.patches[key]
+@@ -78,19 +90,33 @@ class GGUFModelPatcher(comfy.model_patcher.ModelPatcher):
+         return super().unpatch_model(device_to=device_to, unpatch_weights=unpatch_weights)
+ 
+ 
++    def patch_hook_weight_to_device(self, hooks, combined_patches, key, original_weights, memory_counter):
++        if key in combined_patches:
++            self.writable(key)
++        return super().patch_hook_weight_to_device(hooks, combined_patches, key, original_weights, memory_counter)
++
++    def patch_cached_hook_weights(self, cached_weights, key, memory_counter):
++        self.writable(key)
++        return super().patch_cached_hook_weights(cached_weights, key, memory_counter)
++
++    def unpatch_hooks(self, whitelist_keys_set=None):
++        for key in list(self.hook_backup.keys()):
++            if not whitelist_keys_set or key in whitelist_keys_set:
++                self.writable(key)
++        return super().unpatch_hooks(whitelist_keys_set)
++
+     def pin_weight_to_device(self, key):
+-        # firemine: a weight on its GGUF file view (ops.GGMLTensor.home) is never registered with the GPU: the view is a
+-        # read-only shared mapping of the file. ComfyUI's pin_memory refuses GGMLTensor by type name today; this keeps
+-        # it so whatever that list becomes
+-        weight, _, _ = comfy.model_patcher.get_key_weight(self.model, key)
+-        if on_home(weight):
+-            return
+-        super().pin_weight_to_device(key)
++        # firemine: nothing of a GGUF model is registered with the GPU. GGUF weights reach the card through the Stager's own
++        # pinned buffers (ops.py) and must never be registered (the file view is a read-only shared mapping); the few plain
++        # parameters (norms) of offloaded modules were registered and unregistered at every partial unload: KFD userptr
++        # churn, the path of rocm-systems #16406, for kilobyte copies
++        return
+ 
+     def load(self, *args, force_patch_weights=False, **kwargs):
+         # always call `patch_weight_to_device` even for lowvram
+         # firemine: the weights left on the CPU stay on their file views (ops.GGMLTensor.home), with no copy
+         super().load(*args, force_patch_weights=True, **kwargs)
++        logging.info(STAGER.summary())
+ 
+     def clone(self, *args, **kwargs):
+         src_cls = self.__class__
+diff --git a/ops.py b/ops.py
+index d6a8654..28ef099 100644
+--- a/ops.py
++++ b/ops.py
+@@ -2,6 +2,9 @@
+ import gguf
+ import torch
+ import logging
++import os
++import threading
++import weakref
+ 
+ import comfy.ops
+ import comfy.lora
+@@ -56,6 +59,172 @@ def on_home(tensor):
+     home = getattr(tensor, "home", None)
+     return home is not None and tensor.device.type == "cpu" and tensor.data_ptr() == home.data_ptr()
+ 
++class StagingSlot:
++    """One pinned staging buffer and the event of the last device copy that read it."""
++    def __init__(self, nbytes):
++        self.buffer = torch.empty(nbytes, dtype=torch.uint8, pin_memory=True)
++        self.event = torch.cuda.Event()
++
++    def wait(self):
++        self.event.synchronize()
++
++    def record(self, device):
++        self.event.record(torch.cuda.current_stream(device))
++
++GGUF_MAPPINGS = []
++
++def register_mapping(path, data, fd):
++    """loader: [start, end) of a GGUF file's read-only mapping (gguf.GGUFReader.data) and the descriptor of the same file
++    it was mapped from, for as long as the mapping lives."""
++    GGUF_MAPPINGS.append((data.ctypes.data, data.ctypes.data + data.nbytes, path, weakref.ref(data), fd))
++
++def gguf_mapping(ptr):
++    """(path, offset, fd) when the host address lies inside a live GGUF mapping, else None."""
++    for i in reversed(range(len(GGUF_MAPPINGS))):
++        start, end, path, data, fd = GGUF_MAPPINGS[i]
++        if data() is None:
++            del GGUF_MAPPINGS[i]
++        elif start <= ptr < end:
++            return path, ptr - start, fd
++    return None
++
++class FilePagesError(RuntimeError):
++    """A GGUF file view was about to be copied to a device unstaged (Tripwire, FIREMINE_GGUF_STRICT=1) or written."""
++
++class Tripwire:
++    """
++    firemine: catches a host-to-device copy of GGUF file pages that did not go through the Stager (GGMLTensor's own .to()
++    and copy_ stage everything; this sees Tensor.to, .cuda and copy_ reached any other way with a GGMLTensor involved).
++    It counts them and logs the first one by tensor name; FIREMINE_GGUF_STRICT=1 raises instead, so an escaped path fails
++    at once rather than as a stalled load.
++    """
++    strict = os.environ.get("FIREMINE_GGUF_STRICT") == "1"
++
++    def __init__(self):
++        self.count = 0
++
++    def check(self, src, what):
++        with torch._C.DisableTorchFunctionSubclass():
++            if not isinstance(src, torch.Tensor) or src.device.type != "cpu":
++                return
++            hit = gguf_mapping(src.data_ptr())
++        if hit is None:
++            return
++        span = file_span(src) if isinstance(src, GGMLTensor) else None
++        name = span[2] if span is not None else "%s at offset %d" % (os.path.basename(hit[0]), hit[1])
++        self.count += 1
++        message = f"gguf stager: {what} of {name} straight from the GGUF file pages ({hit[0]})"
++        if self.strict:
++            raise FilePagesError(message)
++        if self.count == 1:
++            logging.warning(message)
++
++TRIPWIRE = Tripwire()
++
++def file_span(tensor):
++    """(path, offset, name, fd) of the tensor's bytes in its GGUF file when the tensor sits on its file view, else None.
++    Only a tensor whose bytes lie inside a live registered mapping qualifies, with that mapping's own descriptor (opened
++    with the mapping, closed with it: loader.gguf_sd_loader). A copy that carries the attributes but not the mapping
++    (copy.deepcopy of a weight) gets None and is copied from its own bytes, never read through a descriptor number that
++    may belong to another file by then."""
++    if not on_home(tensor):
++        return None
++    span = getattr(tensor.home, "gguf_file", None)
++    with torch._C.DisableTorchFunctionSubclass():
++        hit = gguf_mapping(tensor.data_ptr())
++    if span is None or hit is None or (hit[1], hit[2]) != (span[1], span[3]):
++        return None
++    return span
++
++def read_exact(fd, buffer, offset):
++    """pread() the bytes of a host uint8 tensor from the file at offset."""
++    view = memoryview(buffer.numpy())
++    while len(view):
++        n = os.preadv(fd, [view], offset)
++        if n <= 0:
++            raise OSError(f"short read at offset {offset}")
++        view = view[n:]
++        offset += n
++
++class Stager:
++    """
++    firemine: every host-to-device copy of a GGUF weight goes through two reused, pinned staging buffers: one buffer is
++    filled on the host while the GPU copies the other. The GPU never reads the GGUF file pages, nor any other pageable
++    host memory of a weight: HIP pins pageable sources on the fly as KFD userptr memory, and on file pages under memory
++    pressure the invalidation and restore of that userptr livelocked LTX-2.5's first DiT load on this machine
++    (2026-12-22: svm_range_restore_work; rocm-systems #14258, #16406). A tensor of read_min_bytes or more that sits on
++    its file view is read from the file with large pread() calls straight into the buffer (with the next chunk advised
++    WILLNEED), so a model whose pages are not in the page cache comes back at the disk's sequential speed instead of
++    4 KiB mmap faults; smaller ones, and host copies, are copied by the CPU from where they are (a dtype change is done
++    there too, as PyTorch's own host-to-device copy does). Same bytes either way.
++    """
++    chunk_bytes = 64 * 1024 * 1024
++    read_min_bytes = 1024 * 1024
++    slot_count = 2
++
++    def __init__(self):
++        self.slots = {}
++        self.lock = threading.Lock()
++        self.read_bytes = self.copied_bytes = self.copies = 0
++        self.reported = (0, 0, 0)
++
++    def new_slot(self, device):
++        return StagingSlot(self.chunk_bytes)
++
++    def copy_(self, dst, src, span=None):
++        """dst (device memory) <- src (host memory) through the staging buffers; `span` = file_span(src). Returns dst."""
++        out = dst.as_subclass(torch.Tensor)
++        target = out if out.is_contiguous() else torch.empty_like(out, memory_format=torch.contiguous_format)
++        src = src.as_subclass(torch.Tensor)
++        esize = target.element_size()
++        if span is not None and (src.dtype != target.dtype or src.shape != target.shape or not src.is_contiguous()
++                                 or src.numel() * esize < self.read_min_bytes):
++            span = None
++        if src.shape != target.shape:
++            src = src.expand_as(target)
++        src = src.reshape(-1)
++        flat = target.view(-1)
++        step = max(1, self.chunk_bytes // esize)
++        with self.lock:
++            slots = self.slots.get(target.device)
++            if slots is None:
++                slots = self.slots[target.device] = [self.new_slot(target.device) for _ in range(self.slot_count)]
++            fd = span[3] if span is not None else None
++            self.copies += 1
++            for i, start in enumerate(range(0, flat.numel(), step)):
++                slot = slots[i % len(slots)]
++                n = min(step, flat.numel() - start)
++                staged = slot.buffer[:n * esize]
++                if fd is not None and start + n < flat.numel():
++                    os.posix_fadvise(fd, span[1] + (start + n) * esize, min(step, flat.numel() - start - n) * esize, os.POSIX_FADV_WILLNEED)
++                slot.wait()
++                if fd is not None:
++                    read_exact(fd, staged, span[1] + start * esize)
++                    self.read_bytes += n * esize
++                else:
++                    staged.view(target.dtype).copy_(src[start:start + n])
++                    self.copied_bytes += n * esize
++                flat[start:start + n].copy_(staged.view(target.dtype), non_blocking=True)
++                slot.record(target.device)
++        if target is not out:
++            out.copy_(target)
++        return dst
++
++    def summary(self):
++        """One log line: what the Stager moved since the previous line, and the Tripwire's count since the start."""
++        copies, read, copied = self.copies - self.reported[0], self.read_bytes - self.reported[1], self.copied_bytes - self.reported[2]
++        self.reported = (self.copies, self.read_bytes, self.copied_bytes)
++        gib = 1024 ** 3
++        return (f"gguf stager: {copies} copies, {(read + copied) / gib:.2f} GiB staged (pread {read / gib:.2f}, memcpy {copied / gib:.2f})"
++                f" since the last line; {TRIPWIRE.count} from file pages since the start")
++
++STAGER = Stager()
++
++def to_device(tensor, device, dtype=None):
++    """A new device tensor holding the host tensor's values (as `dtype`), copied through STAGER."""
++    plain = tensor.as_subclass(torch.Tensor)
++    return STAGER.copy_(torch.empty(plain.size(), dtype=dtype or plain.dtype, device=device), plain, file_span(tensor))
++
+ class GGMLTensor(torch.Tensor):
+     """
+     Main tensor-like class for storing quantized weights
+@@ -78,21 +247,48 @@ class GGMLTensor(torch.Tensor):
+ 
+     def to(self, *args, **kwargs):
+         home = getattr(self, "home", None)
+-        if home is not None:
+-            device, dtype, copy = parse_to(args, kwargs)
+-            same_dtype = dtype is None or dtype == self.dtype
+-            if device is not None and device.type == "cpu" and same_dtype and not copy and not on_home(self):
+-                return GGMLTensor(home, tensor_type=getattr(self, "tensor_type", None), tensor_shape=getattr(self, "tensor_shape", home.shape),
+-                                  patches=getattr(self, "patches", []).copy(), home=home)
+-            if not same_dtype or copy:
+-                home = None
+-        new = super().to(*args, **kwargs)
++        device, dtype, copy = parse_to(args, kwargs)
++        same_dtype = dtype is None or dtype == self.dtype
++        if home is not None and device is not None and device.type == "cpu" and same_dtype and not copy and not on_home(self):
++            return GGMLTensor(home, tensor_type=getattr(self, "tensor_type", None), tensor_shape=getattr(self, "tensor_shape", home.shape),
++                              patches=getattr(self, "patches", []).copy(), home=home)
++        if not same_dtype or copy:
++            home = None
++        if device is not None and device.type != "cpu" and self.device.type == "cpu":
++            # firemine: host to device through the pinned staging buffers (Stager)
++            new = GGMLTensor(to_device(self, device, dtype), tensor_type=None, tensor_shape=None)
++        else:
++            new = super().to(*args, **kwargs)
+         new.tensor_type = getattr(self, "tensor_type", None)
+         new.tensor_shape = getattr(self, "tensor_shape", new.data.shape)
+         new.patches = getattr(self, "patches", []).copy()
+         new.home = home
+         return new
+ 
++    @classmethod
++    def __torch_function__(cls, func, types, args=(), kwargs=None):
++        # firemine: a host GGUF tensor copied into device memory (ComfyUI's cast_to: r.copy_(weight)) goes through the
++        # pinned staging buffers too (Stager); any other move of GGUF file pages to a device trips the Tripwire
++        if func is torch.Tensor.copy_: # torch passes torch.Tensor's attribute as it is at call time
++            keywords = kwargs or {}
++            dst, src = args[0], args[1] if len(args) > 1 else keywords.get("other", keywords.get("src"))
++            if isinstance(src, GGMLTensor) and src.device.type == "cpu" and dst.device.type != "cpu":
++                return STAGER.copy_(dst, src, file_span(src))
++            if dst.device.type != "cpu":
++                TRIPWIRE.check(src, "copy_")
++            else:
++                with torch._C.DisableTorchFunctionSubclass():
++                    hit = gguf_mapping(dst.data_ptr())
++                if hit is not None: # a write into the read-only mapping would be a SIGSEGV
++                    raise FilePagesError(f"copy_ into the read-only GGUF file view ({hit[0]} at offset {hit[1]})")
++        elif func is torch.Tensor.to:
++            device = parse_to(args[1:], kwargs or {})[0]
++            if device is not None and device.type != "cpu":
++                TRIPWIRE.check(args[0], "to")
++        elif func is torch.Tensor.cuda:
++            TRIPWIRE.check(args[0], "cuda")
++        return super().__torch_function__(func, types, args, kwargs)
++
+     def clone(self, *args, **kwargs):
+         return self
+ 
+@@ -105,6 +301,8 @@ class GGMLTensor(torch.Tensor):
+             out = super().copy_(*args, **kwargs)
+             self.home = None # firemine: new bytes, the file view no longer holds them
+             return out
++        except (FilePagesError, OSError): # firemine: the Tripwire, the write guard and the Stager's reads are not to be ignored
++            raise
+         except Exception as e:
+             logging.warning(f"ignoring 'copy_' on tensor: {e}")
+ 

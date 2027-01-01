@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Take back overgear's last repairs of the launcher when it does not start with them.
+
+`scripts/overgear clues land` commits a repair that passed every check, but no check starts the launcher with the user's configuration, registry and engines: its next start is the first that does. When that one
+fails, the page is gone with every button on it, and no command of overgear runs either, because each one imports `firemine/`. So this program imports nothing of the repository. It asks the address that
+`scripts/firemine-open` opens, and asks systemd about the launcher's service:
+
+- The launcher answers, and it is the service's: `answered.json` gets the time at which its process was started. What was committed before that time has been started once.
+- Nobody answers, and systemd has given up (`failed`): the service is started once more, because what stopped it may have passed. When that fails too, the repairs since that time are taken back, the newest first
+  and one at a time, with a start of the service after each, until it answers. With no repair to take back the user reads that a person is needed.
+- Anything else (it was started without the service, somebody stopped it, it runs and is silent, the service is not there or runs the launcher of another folder): nothing.
+
+A commit of a person is never touched, and neither is an operation that git has under way for one. The user reads in one sentence what was done, and the exit code is always 0: `firemine-open` opens the page
+after this. What it cannot mend is in docs/multi-engine.md, "Limits".
+"""
+from __future__ import annotations
+
+import fcntl
+import http.client
+import json
+import os
+import re
+import subprocess
+import time
+import traceback
+from datetime import datetime
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "firemine")
+ANSWERED = os.path.join(STATE, "answered.json")
+UNIT = "firemine-serve.service"
+
+# The longest that a launcher which is starting is waited for (the five tries of the service take about twenty seconds), and the time between two looks.
+WAIT_S = 60
+POLL_S = 0.5
+
+# Nothing of the user's settings changes the commit: no signature that asks for a passphrase, no hook, and its message has the whole name of what it takes back.
+GIT = ("git", "-C", REPO, "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "-c", "revert.reference=false")
+# The author of every commit of overgear's. The repository is the one that this file lies in: no `GIT_*` of the caller names another, and none that lies around the folder is taken for it.
+ENVIRONMENT = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")} | {
+    "GIT_AUTHOR_NAME": "overgear", "GIT_AUTHOR_EMAIL": "overgear@localhost", "GIT_COMMITTER_NAME": "overgear", "GIT_COMMITTER_EMAIL": "overgear@localhost",
+    "GIT_CEILING_DIRECTORIES": os.path.dirname(REPO)}
+REPAIR = re.compile(r"fix\((launcher|overgear)\): close clue \S+(\n|\Z)")
+TAKES_BACK = re.compile(r"This reverts commit ([0-9a-f]{40})")
+# What git leaves in its folder while it has something under way.
+UNDER_WAY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")
+
+ONE = "Una mia riparazione non lasciava partire firemine: l'ho tolta."
+MORE = "Le mie ultime riparazioni non lasciavano partire firemine: le ho tolte."
+NOT_ENOUGH = "firemine non parte: ho tolto le mie ultime riparazioni e non è bastato. Serve una persona."
+A_PERSON = "firemine non parte, e da solo non riesco a rimediare: serve una persona."
+
+
+def ask(*argv: str) -> str:
+    """What a program says. Its errors go where those of this one go."""
+    return subprocess.run(argv, env=ENVIRONMENT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, encoding="utf-8", errors="replace", check=False).stdout
+
+
+def do(*argv: str, limit_s: float | None = None) -> int:
+    """The exit code of a program. All that it says goes where the words of this one go."""
+    return subprocess.run(argv, env=ENVIRONMENT, stdin=subprocess.DEVNULL, timeout=limit_s, check=False).returncode
+
+
+def write(path: str, data: dict) -> None:
+    """Replace the file `path` whole, on the disk before this returns: this PC goes off by itself. Whoever calls it holds a lock."""
+    with open(path + ".new", "w", encoding="utf-8") as stream:
+        json.dump(data, stream, indent=1, sort_keys=True)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(path + ".new", path)
+
+
+def service() -> tuple[str, int]:
+    """The state of the launcher's service, "" when it is not there or runs the launcher of another folder, and the Unix second in which its process was started."""
+    said = ask("systemctl", "--user", "show", UNIT, "--timestamp=unix", "-p", "LoadState", "-p", "ActiveState", "-p", "ExecMainStartTimestamp", "-p", "WorkingDirectory")
+    found = dict(line.split("=", 1) for line in said.splitlines() if "=" in line)
+    ours = found.get("LoadState") == "loaded" and os.path.realpath(found.get("WorkingDirectory") or REPO) == REPO
+    return found["ActiveState"] if ours else "", int(found.get("ExecMainStartTimestamp", "").lstrip("@") or 0)
+
+
+def answers() -> bool:
+    """Whether somebody answers at the address that `firemine-open` opens: any answer is one, as for its `curl`."""
+    asked = http.client.HTTPConnection("127.0.0.1", int(os.environ.get("FIREMINE_PORT") or 8080), timeout=5)
+    try:
+        asked.request("GET", "/")
+        asked.getresponse()
+        return True
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        asked.close()
+
+
+def look() -> str:
+    """The state of the service while nobody answers, else "answers". A launcher that is starting is looked at again, for `WAIT_S` at most. When the service answers, the time at which its process was started is
+    noted, and never `HEAD`: the process has not read what was committed since."""
+    end = time.monotonic() + WAIT_S
+    while True:
+        state, started = service()  # before the address: when the service starts again between the two, the older time is noted, which proves less
+        if answers():
+            if state == "active":
+                write(ANSWERED, {"schema": 1, "started": started})
+            return "answers"
+        # systemd says "active" from the first moment of each try: only a process that has been there for a while is a silent one
+        starting = state in ("activating", "deactivating") or (state == "active" and time.time() - started < WAIT_S)
+        if not starting or time.monotonic() >= end:
+            return state
+        time.sleep(POLL_S)
+
+
+def repairs() -> list[str]:
+    """The repairs that no start has proved, the newest first: the commits of `overgear clues land` that touch `firemine/`, whose date is not before the start that answered last, and that no commit has taken back.
+    None while no start was ever seen to answer."""
+    try:
+        with open(ANSWERED, encoding="utf-8") as stream:
+            started = int(json.load(stream)["started"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    log = ask(*GIT, "log", "--date-order", "-z", "--format=%H%n%ct%n%B", "--", "firemine/")
+    taken_back = set(TAKES_BACK.findall(log))
+    commits = [commit.split("\n", 2) for commit in log.split("\0") if commit]
+    return [sha for sha, made, message in commits if REPAIR.match(message) and sha not in taken_back and int(made) >= started]
+
+
+def take_back(sha: str) -> bool:
+    """Revert one commit. When that cannot be done it is False, and the repository is as it was: git has something under way for somebody (a revert would be mixed with it, or end it), a file has changes that are
+    not committed, later commits changed the same lines, or somebody has undone the change by hand."""
+    marks = ask(*GIT, "rev-parse", *(word for mark in UNDER_WAY for word in ("--git-path", mark))).splitlines()
+    if not marks or any(os.path.exists(os.path.join(REPO, mark)) for mark in marks):
+        return False
+    ended = do(*GIT, "revert", "--no-edit", sha)
+    if ended == 1:  # it began, and stopped at the lines or with nothing to commit; beside changes that are not committed it does not begin (128)
+        do(*GIT, "revert", "--abort" if ask(*GIT, "rev-parse", "--verify", "--quiet", "REVERT_HEAD") else "--quit")
+    return ended == 0
+
+
+def start() -> str:
+    """Start the service again: what `look` finds then."""
+    do("systemctl", "--user", "reset-failed", UNIT)  # after five tries that failed systemd refuses another start
+    do("systemctl", "--user", "start", UNIT)
+    return look()
+
+
+def rescue() -> str | None:
+    """Start the service once more, because what stopped it may have passed (a card that was not ready, a port that another process held), then take back one repair after the other until the launcher answers. The
+    sentence that the user reads, None when the first start was enough."""
+    found = start()
+    if found == "answers":
+        return None
+    left = repairs()
+    for number, sha in enumerate(left, 1):
+        if found != "failed" or not take_back(sha):  # when it runs and is silent, nothing says that the next repair is at fault
+            return A_PERSON
+        found = start()
+        if found == "answers":
+            return ONE if number == 1 else MORE
+    return NOT_ENOUGH if left else A_PERSON
+
+
+def tell(text: str) -> None:
+    """One notice on the user's desktop. While none listens (the services start before he logs in) it is kept in `notices.json` as `firemine.notice.tell` keeps it, and the launcher shows it later."""
+    print("firemine-rescue: " + text, flush=True)
+    if os.environ.get("FIREMINE_NOTICES") == "off":
+        return
+    try:
+        if do("notify-send", "--app-name=firemine", "--", "firemine", text, limit_s=5) == 0:
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    path = os.path.join(STATE, "notices.json")
+    with open(path + ".lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        kept = []
+        try:
+            with open(path, encoding="utf-8") as stream:
+                data = json.load(stream)
+            if data["schema_version"] != 1:
+                raise ValueError(data["schema_version"])
+            kept = data["notices"]
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError):
+            os.replace(path, path + ".bad")
+        write(path, {"schema_version": 1, "notices": [*kept, {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "title": "firemine", "text": text}][-20:]})
+
+
+def main() -> None:
+    os.makedirs(STATE, exist_ok=True)
+    with open(__file__, encoding="utf-8") as own:
+        fcntl.flock(own, fcntl.LOCK_EX)  # the daily service and the icon may run this together: the second one looks when the first has ended
+        if look() == "failed" and (text := rescue()):
+            tell(text)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()

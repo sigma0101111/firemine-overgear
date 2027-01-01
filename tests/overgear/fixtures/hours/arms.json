@@ -1,0 +1,100 @@
+{
+ "qwen3-5-2b-heretic-bf16": {
+  "files": {
+   "explore/improve-r1-e1/arm.json": {"name": "improve-r1-e1", "started": "2026-12-24T02:56:10+01:00", "failed": null, "stopped": null},
+   "intake.json": {"model": {"arch": "qwen35", "moe": false, "mtp": false}},
+   "screen/CANDIDATES.json": {"base": {"model_id": "qwen3-5-2b-heretic-bf16-2c6275", "engine": "llama-vulkan", "options": {"max_context": 262144}, "extra_argv": [], "env": {}, "sampled": false, "draft_route": null, "config_patch": null, "variant": null}, "row": {"max_context": 262144, "kv_type": "q4_0", "kv_f16_only": false}, "by_recipe": [], "without": ["ub", "ub_moe", "ub_cache"]},
+   "series/baseline/SERIES.json": {"arms": [{"name": "llama-vulkan", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}, {"name": "llama-hip", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}]},
+   "series/baseline/arms/llama-hip/arm.json": {"name": "llama-hip", "started": "2026-12-24T02:40:23+01:00", "failed": null, "stopped": null},
+   "series/baseline/arms/llama-vulkan/arm.json": {"name": "llama-vulkan", "started": "2026-12-24T02:38:16+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-pair/SERIES.json": {"arms": [{"name": "base1", "workloads": ["u2", "u5", "cc"]}, {"name": "base2", "workloads": ["u2", "u5", "cc"]}]},
+   "series/improve-r1-pair/arms/base1/arm.json": {"name": "base1", "started": "2026-12-24T02:49:51+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-pair/arms/base2/arm.json": {"name": "base2", "started": "2026-12-24T02:53:00+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-profile/SERIES.json": {"arms": [{"name": "base-perf", "workloads": ["u2", "u5", "cc"]}, {"name": "base-conc", "workloads": ["u2", "u5", "cc"]}]},
+   "series/improve-r1-profile/arms/base-conc/arm.json": {"name": "base-conc", "started": "2026-12-24T02:46:15+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-profile/arms/base-perf/arm.json": {"name": "base-perf", "started": "2026-12-24T02:42:49+01:00", "failed": null, "stopped": null},
+   "series/screen/SERIES.json": {"arms": [{"name": "base1", "workloads": ["x3", "u2", "u5", "w4"]}, {"name": "kvf16", "workloads": ["x3", "u2", "u5", "w4"]}, {"name": "kvq8", "workloads": ["x3", "u2", "u5", "w4"]}, {"name": "queue_off", "workloads": ["x3", "u2", "u5"]}, {"name": "nodes50", "workloads": ["x3", "u2", "u5"]}, {"name": "nodes200", "workloads": ["x3", "u2", "u5"]}, {"name": "mmvq_off", "workloads": ["x3", "u2", "u5"]}, {"name": "mmvq_force", "workloads": ["x3", "u2", "u5"]}, {"name": "xfer", "workloads": ["x3", "u2", "u5"]}, {"name": "base2", "workloads": ["x3", "u2", "u5", "w4"]}]},
+   "series/screen/arms/base1/arm.json": {"name": "base1", "started": "2026-12-24T03:02:40+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/base2/arm.json": {"name": "base2", "started": "2026-12-24T03:15:00+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/kvf16/arm.json": {"name": "kvf16", "started": "2026-12-24T03:04:17+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/kvq8/arm.json": {"name": "kvq8", "started": "2026-12-24T03:05:55+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/mmvq_force/arm.json": {"name": "mmvq_force", "started": "2026-12-24T03:12:32+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/mmvq_off/arm.json": {"name": "mmvq_off", "started": "2026-12-24T03:11:17+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/nodes200/arm.json": {"name": "nodes200", "started": "2026-12-24T03:10:01+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/nodes50/arm.json": {"name": "nodes50", "started": "2026-12-24T03:08:49+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/queue_off/arm.json": {"name": "queue_off", "started": "2026-12-24T03:07:33+01:00", "failed": null, "stopped": null},
+   "series/screen/arms/xfer/arm.json": {"name": "xfer", "started": "2026-12-24T03:13:46+01:00", "failed": null, "stopped": null}
+  },
+  "hours": [
+   {"started": "2026-12-24T02:00:28+01:00", "minutes": 37.421, "phase": "quality", "part": "-", "step": "overgear refusals-run qwen3-5-2b-heretic-bf16", "job": "j1", "cut": false},
+   {"started": "2026-12-24T02:38:11+01:00", "minutes": 2.13, "phase": "baseline", "part": "-", "step": "series baseline of qwen3-5-2b-heretic-bf16", "job": "j2", "cut": false},
+   {"started": "2026-12-24T02:40:19+01:00", "minutes": 2.327, "phase": "baseline", "part": "-", "step": "series baseline of qwen3-5-2b-heretic-bf16", "job": "j2", "cut": false},
+   {"started": "2026-12-24T02:42:41+01:00", "minutes": 3.473, "phase": "improve", "part": "profile", "step": "series improve-r1-profile of qwen3-5-2b-heretic-bf16", "job": "j3", "cut": false},
+   {"started": "2026-12-24T02:46:10+01:00", "minutes": 3.493, "phase": "improve", "part": "profile", "step": "series improve-r1-profile of qwen3-5-2b-heretic-bf16", "job": "j3", "cut": false},
+   {"started": "2026-12-24T02:49:45+01:00", "minutes": 0.022, "phase": "improve", "part": "planning", "step": "overgear improve of qwen3-5-2b-heretic-bf16: which series ran this start", "job": "j3", "cut": false},
+   {"started": "2026-12-24T02:49:46+01:00", "minutes": 3.157, "phase": "improve", "part": "pair", "step": "series improve-r1-pair of qwen3-5-2b-heretic-bf16", "job": "j3", "cut": false},
+   {"started": "2026-12-24T02:52:56+01:00", "minutes": 3.159, "phase": "improve", "part": "pair", "step": "series improve-r1-pair of qwen3-5-2b-heretic-bf16", "job": "j3", "cut": false},
+   {"started": "2026-12-24T02:56:06+01:00", "minutes": 3.174, "phase": "improve", "part": "explorations", "step": "overgear explore improve-r1-e1 of qwen3-5-2b-heretic-bf16", "job": "j3", "cut": false},
+   {"started": "2026-12-24T03:02:29+01:00", "minutes": 1.727, "phase": "screen", "part": "-", "step": "series screen of qwen3-5-2b-heretic-bf16", "job": "j4", "cut": false},
+   {"started": "2026-12-24T03:04:13+01:00", "minutes": 12.34, "phase": "screen", "part": "-", "step": "series screen of qwen3-5-2b-heretic-bf16", "job": "j4", "cut": false},
+   {"started": "2026-12-24T03:16:36+01:00", "minutes": 0.101, "phase": "adopt", "part": "-", "step": "overgear adopt qwen3-5-2b-heretic-bf16 --arm <campaign>/arms-input/base.json", "job": null, "cut": false}
+  ]
+ },
+ "muse-glimmer-1-5-30b-heretic-q4-k-m": {
+  "files": {
+   "explore/improve-r1-e1/arm.json": {"name": "improve-r1-e1", "started": "2026-12-21T16:55:11+01:00", "failed": null, "stopped": null},
+   "explore/improve-r1-e2/arm.json": {"name": "improve-r1-e2", "started": "2026-12-21T17:05:49+01:00", "failed": null, "stopped": null},
+   "explore/improve-r1-e3/arm.json": {"name": "improve-r1-e3", "started": "2026-12-21T17:16:10+01:00", "failed": null, "stopped": null},
+   "explore/improve-r1-e4/arm.json": {"name": "improve-r1-e4", "started": "2026-12-21T17:27:07+01:00", "failed": null, "stopped": null},
+   "explore/improve-r1-e5/arm.json": {"name": "improve-r1-e5", "started": "2026-12-21T17:38:27+01:00", "failed": null, "stopped": null},
+   "explore/improve-r1-e6/arm.json": {"name": "improve-r1-e6", "started": "2026-12-21T17:48:59+01:00", "failed": null, "stopped": null},
+   "series/baseline/SERIES.json": {"arms": [{"name": "llama-vulkan", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}, {"name": "llama-hip", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}]},
+   "series/baseline/arms/llama-hip/arm.json": {"name": "llama-hip", "started": "2026-12-21T15:31:18+01:00", "failed": null, "stopped": null},
+   "series/baseline/arms/llama-vulkan/arm.json": {"name": "llama-vulkan", "started": "2026-12-21T15:22:45+01:00", "failed": null, "stopped": null},
+   "series/drafter/SERIES.json": {"arms": [{"name": "mvbase1", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}, {"name": "mvdf31", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}, {"name": "mvdf32", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}, {"name": "mvbase2", "workloads": ["w1", "w2", "w5", "w4", "u2", "u5"]}]},
+   "series/drafter/arms/mvbase1/arm.json": {"name": "mvbase1", "started": "2026-12-21T15:40:23+01:00", "failed": null, "stopped": null},
+   "series/drafter/arms/mvbase2/arm.json": {"name": "mvbase2", "started": "2026-12-21T16:00:06+01:00", "failed": null, "stopped": null},
+   "series/drafter/arms/mvdf31/arm.json": {"name": "mvdf31", "started": "2026-12-21T15:49:01+01:00", "failed": null, "stopped": null},
+   "series/drafter/arms/mvdf32/arm.json": {"name": "mvdf32", "started": "2026-12-21T15:54:33+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-bundle/SERIES.json": {"arms": [{"name": "base1", "workloads": ["u2", "u5", "cc", "w4"]}, {"name": "improve-r1-bundle1", "workloads": ["u2", "u5", "cc", "w4"]}, {"name": "improve-r1-bundle2", "workloads": ["u2", "u5", "cc", "w4"]}, {"name": "base2", "workloads": ["u2", "u5", "cc", "w4"]}]},
+   "series/improve-r1-bundle/arms/base1/arm.json": {"name": "base1", "started": "2026-12-21T17:59:32+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-bundle/arms/base2/arm.json": {"name": "base2", "started": "2026-12-21T18:37:53+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-bundle/arms/improve-r1-bundle1/arm.json": {"name": "improve-r1-bundle1", "started": "2026-12-21T18:12:41+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-bundle/arms/improve-r1-bundle2/arm.json": {"name": "improve-r1-bundle2", "started": "2026-12-21T18:25:18+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-pair/SERIES.json": {"arms": [{"name": "base1", "workloads": ["u2", "u5", "cc"]}, {"name": "base2", "workloads": ["u2", "u5", "cc"]}]},
+   "series/improve-r1-pair/arms/base1/arm.json": {"name": "base1", "started": "2026-12-21T16:33:27+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-pair/arms/base2/arm.json": {"name": "base2", "started": "2026-12-21T16:44:19+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-profile/SERIES.json": {"arms": [{"name": "base-perf", "workloads": ["u2", "u5", "cc"]}, {"name": "base-conc", "workloads": ["u2", "u5", "cc"]}]},
+   "series/improve-r1-profile/arms/base-conc/arm.json": {"name": "base-conc", "started": "2026-12-21T16:22:17+01:00", "failed": null, "stopped": null},
+   "series/improve-r1-profile/arms/base-perf/arm.json": {"name": "base-perf", "started": "2026-12-21T16:11:00+01:00", "failed": null, "stopped": null},
+   "series/probes/arms/pbase/arm.json": {"name": "pbase", "started": "2026-12-21T16:09:07+01:00", "failed": null, "stopped": null},
+   "series/probes/arms/pdf3/arm.json": {"name": "pdf3", "started": "2026-12-21T16:09:38+01:00", "failed": null, "stopped": null}
+  }
+ },
+ "muse-glimmer-1-5-q4-k-m-1m": {
+  "files": {
+   "explore/improve-r4-e1/arm.json": {"name": "improve-r4-e1", "started": "2026-12-29T19:18:35+01:00", "failed": null, "stopped": "u2 is 6.5 % under the base's lowest arm (79.25 tok/s against 84.78), more than 6 %: the exploration can no longer be better"},
+   "explore/improve-r4-e2/arm.json": {"name": "improve-r4-e2", "started": "2026-12-29T19:19:29+01:00", "failed": null, "stopped": "u2 is 44.6 % under the base's lowest arm (46.98 tok/s against 84.78), more than 6 %: the exploration can no longer be better"},
+   "series/improve-r4-pair/SERIES.json": {"arms": [{"name": "base1", "workloads": ["u2", "u5", "cc"]}, {"name": "base2", "workloads": ["u2", "u5", "cc"]}]},
+   "series/improve-r4-pair/arms/base1/arm.json": {"name": "base1", "started": "2026-12-29T19:00:25+01:00", "failed": null, "stopped": null},
+   "series/improve-r4-pair/arms/base2/arm.json": {"name": "base2", "started": "2026-12-29T19:09:29+01:00", "failed": null, "stopped": null},
+   "series/improve-r4-profile/SERIES.json": {"arms": [{"name": "base-perf", "workloads": ["u2", "u5", "cc"]}, {"name": "base-conc", "workloads": ["u2"]}]},
+   "series/improve-r4-profile/arms/base-conc/arm.json": {"name": "base-conc", "started": "2026-12-29T18:59:24+01:00", "failed": null, "stopped": null},
+   "series/improve-r4-profile/arms/base-perf/arm.json": {"name": "base-perf", "started": "2026-12-29T18:50:03+01:00", "failed": null, "stopped": null},
+   "series/short1/SERIES.json": {"arms": [{"name": "steps5121", "workloads": ["u2", "cc", "w4"]}, {"name": "steps20481", "workloads": ["u2", "cc", "w4"]}, {"name": "steps20482", "workloads": ["u2", "cc", "w4"]}, {"name": "steps5122", "workloads": ["u2", "cc", "w4"]}]},
+   "series/short1/arms/steps20481/arm.json": {"name": "steps20481", "started": null, "failed": "refused before the engine started: not run: arm steps5121 failed, so no comparison of arm steps20481 can be judged", "stopped": null},
+   "series/short1/arms/steps20482/arm.json": {"name": "steps20482", "started": null, "failed": "refused before the engine started: not run: arm steps5121 failed, so no comparison of arm steps20482 can be judged", "stopped": null},
+   "series/short1/arms/steps5121/arm.json": {"name": "steps5121", "started": null, "failed": "refused before the engine started: llama-vulkan cannot run muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3: max_context 1048576 does not fit: the context does not fit the card at -ub 512: 966656 tokens at most", "stopped": null},
+   "series/short1/arms/steps5122/arm.json": {"name": "steps5122", "started": null, "failed": "refused before the engine started: not run: arm steps5121 failed, so no comparison of arm steps5122 can be judged", "stopped": null}
+  },
+  "hours": [
+   {"started": "2026-12-29T02:51:50+01:00", "minutes": 0.045, "phase": "confirm", "part": "short1", "step": "series short1 of muse-glimmer-1-5-q4-k-m-1m", "job": "j7", "cut": false},
+   {"started": "2026-12-29T18:49:55+01:00", "minutes": 9.353, "phase": "improve", "part": "profile", "step": "series improve-r4-profile of muse-glimmer-1-5-q4-k-m-1m", "job": "j13", "cut": false},
+   {"started": "2026-12-29T18:59:17+01:00", "minutes": 0.889, "phase": "improve", "part": "profile", "step": "series improve-r4-profile of muse-glimmer-1-5-q4-k-m-1m", "job": "j13", "cut": false},
+   {"started": "2026-12-29T19:00:18+01:00", "minutes": 9.086, "phase": "improve", "part": "pair", "step": "series improve-r4-pair of muse-glimmer-1-5-q4-k-m-1m", "job": "j13", "cut": false},
+   {"started": "2026-12-29T19:09:23+01:00", "minutes": 9.069, "phase": "improve", "part": "pair", "step": "series improve-r4-pair of muse-glimmer-1-5-q4-k-m-1m", "job": "j13", "cut": false},
+   {"started": "2026-12-29T19:18:28+01:00", "minutes": 0.887, "phase": "improve", "part": "explorations", "step": "overgear explore improve-r4-e1 of muse-glimmer-1-5-q4-k-m-1m", "job": "j13", "cut": false},
+   {"started": "2026-12-29T19:19:22+01:00", "minutes": 1.303, "phase": "improve", "part": "explorations", "step": "overgear explore improve-r4-e2 of muse-glimmer-1-5-q4-k-m-1m", "job": "j13", "cut": false}
+  ]
+ }
+}

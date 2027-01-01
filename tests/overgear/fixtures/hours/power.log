@@ -1,0 +1,39 @@
+# boot {"at": "2026-12-20T23:40:37+01:00", "boot_id": "b0070001-0000-4000-8000-000000000000", "kernel": "7.2.9-2-cachyos"}
+# begin {"at": "2026-12-21T13:37:58+01:00", "campaign": null, "gpu": true, "job": "<campaign>/jobs/j1.json", "pid": 604648, "state": {}, "step": "overgear refusals-run muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T15:20:26+01:00", "pid": 604648}
+# begin {"at": "2026-12-21T15:22:38+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j2.json", "pid": 614726, "state": {}, "step": "series baseline of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T15:31:12+01:00", "pid": 614726}
+# begin {"at": "2026-12-21T15:31:12+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j2.json", "pid": 614726, "state": {}, "step": "series baseline of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T15:39:19+01:00", "pid": 614726}
+# begin {"at": "2026-12-21T15:40:18+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j3.json", "pid": 615888, "state": {}, "step": "series drafter of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T16:08:32+01:00", "pid": 615888}
+# begin {"at": "2026-12-21T16:09:02+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j4.json", "pid": 617676, "state": {}, "step": "overgear probe pbase of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T16:09:32+01:00", "pid": 617676}
+# begin {"at": "2026-12-21T16:09:33+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j5.json", "pid": 617794, "state": {}, "step": "overgear probe pdf3 of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T16:09:54+01:00", "pid": 617794}
+# begin {"at": "2026-12-21T16:10:55+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "series improve-r1-profile of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T16:22:12+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T16:22:12+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "series improve-r1-profile of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T16:33:18+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T16:33:22+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "overgear improve of muse-glimmer-1-5-30b-heretic-q4-k-m: which series ran this start"}
+# end {"at": "2026-12-21T16:33:22+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T16:33:22+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "series improve-r1-pair of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T16:44:13+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T16:44:13+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "series improve-r1-pair of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T16:55:05+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T16:55:06+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "overgear explore improve-r1-e1 of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T17:05:44+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T17:05:44+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "overgear explore improve-r1-e2 of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T17:16:04+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T17:16:04+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "overgear explore improve-r1-e3 of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T17:27:02+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T17:27:02+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "overgear explore improve-r1-e4 of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T17:38:21+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T17:38:22+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "overgear explore improve-r1-e5 of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T17:48:53+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T17:48:54+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "overgear explore improve-r1-e6 of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T17:59:27+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T17:59:27+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": true, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "series improve-r1-bundle of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T18:50:54+01:00", "pid": 617975}
+# begin {"at": "2026-12-21T18:50:55+01:00", "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m", "gpu": false, "job": "<campaign>/jobs/j6.json", "pid": 617975, "state": {}, "step": "numerics reference of muse-glimmer-1-5-30b-heretic-q4-k-m"}
+# end {"at": "2026-12-21T18:51:53+01:00", "pid": 617975}

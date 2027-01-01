@@ -1,0 +1,1270 @@
+{
+  "schema": 1,
+  "lessons": [
+    {
+      "id": "owner-rules-d08723",
+      "kind": "owner-rules",
+      "key": "no-drafts:llama-hip",
+      "says": "1 arm of llama-hip answered with no drafts though the campaign found a DFlash2 drafter on disk: drafts are on for every model that has a drafter (the user's rule)",
+      "italian": "1 prova di Muse-Glimmer-1.5-30B-Heretic con llama-hip è andata senza le bozze (le parole proposte in anticipo, che fanno rispondere più in fretta), benché sul disco ci sia il modello che le scrive. Le velocità misurate così sono più basse di quelle vere: si trova il perché e si misura di nuovo con le bozze.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m",
+        "at": "2026-12-22T03:35:47+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-30b-heretic-q4-k-m": "2026-12-22T03:35:47+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-30b-heretic-q4-k-m/drafters/DRAFTERS.json",
+          "where": "dflash2.drafter",
+          "numbers": {}
+        },
+        {
+          "file": "muse-glimmer-1-5-30b-heretic-q4-k-m/series/baseline/arms/llama-hip/arm.json",
+          "where": "drafter_active",
+          "numbers": {
+            "drafter_active": null,
+            "timed_requests": 38
+          }
+        }
+      ],
+      "closed": {
+        "commit": "04e437b535e05cb68c8f1e17c5ce896b85121bde",
+        "at": "2026-12-22T03:35:53+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "owner-rules-a828bc",
+      "kind": "owner-rules",
+      "key": "no-drafts:llama-vulkan",
+      "says": "3 arms of llama-vulkan answered with no drafts though the campaign found a DFlash2 drafter on disk: drafts are on for every model that has a drafter (the user's rule)",
+      "italian": "3 prove di Muse-Glimmer-1.5-30B-Heretic con llama-vulkan sono andate senza le bozze (le parole proposte in anticipo, che fanno rispondere più in fretta), benché sul disco ci sia il modello che le scrive. Le velocità misurate così sono più basse di quelle vere: si trova il perché e si misura di nuovo con le bozze.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m",
+        "at": "2026-12-22T03:35:47+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-30b-heretic-q4-k-m": "2026-12-22T03:35:47+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-30b-heretic-q4-k-m/drafters/DRAFTERS.json",
+          "where": "dflash2.drafter",
+          "numbers": {}
+        },
+        {
+          "file": "muse-glimmer-1-5-30b-heretic-q4-k-m/series/baseline/arms/llama-vulkan/arm.json",
+          "where": "drafter_active",
+          "numbers": {
+            "drafter_active": null,
+            "timed_requests": 38
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-30b-heretic-q4-k-m/series/drafter/arms/mvbase1/arm.json",
+          "where": "drafter_active",
+          "numbers": {
+            "drafter_active": null,
+            "timed_requests": 38
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-30b-heretic-q4-k-m/series/drafter/arms/mvbase2/arm.json",
+          "where": "drafter_active",
+          "numbers": {
+            "drafter_active": null,
+            "timed_requests": 38
+          }
+        }
+      ],
+      "closed": {
+        "commit": "04e437b535e05cb68c8f1e17c5ce896b85121bde",
+        "at": "2026-12-22T03:35:53+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "header-keys-25dfb9",
+      "kind": "header-keys",
+      "key": "deepseek41",
+      "says": "the header of deepseek41 has 36 keys that the launcher neither reads nor lists in overgear/clues/known-keys.json: attention.compress_rope_freq_base, attention.indexer.candidate_block_size, attention.indexer.candidate_source_layer, attention.indexer.candidate_top_k_blocks, attention.indexer.source_layers, attention.output_group_count and 30 more",
+      "italian": "Il file di DeepSeek-V4.1-Flash-1214 (famiglia deepseek41) scrive di sé 36 cose che il launcher non legge: `attention.compress_rope_freq_base`, `attention.indexer.candidate_block_size`, `attention.indexer.candidate_source_layer` e 33 altre. Se una di queste cambia la memoria che serve, il contesto che il launcher concede è sbagliato: vanno guardate una per una, e quelle innocue segnate come tali.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "ds41-iq1s",
+        "at": "2026-12-22T03:35:50+01:00"
+      },
+      "seen": {
+        "ds41-iq1s": "2026-12-28T21:03:02+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.compress_rope_freq_base",
+          "numbers": {
+            "key": "attention.compress_rope_freq_base"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.indexer.candidate_block_size",
+          "numbers": {
+            "key": "attention.indexer.candidate_block_size"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.indexer.candidate_source_layer",
+          "numbers": {
+            "key": "attention.indexer.candidate_source_layer"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.indexer.candidate_top_k_blocks",
+          "numbers": {
+            "key": "attention.indexer.candidate_top_k_blocks"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.indexer.source_layers",
+          "numbers": {
+            "key": "attention.indexer.source_layers"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.output_group_count",
+          "numbers": {
+            "key": "attention.output_group_count"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.output_lora_rank",
+          "numbers": {
+            "key": "attention.output_lora_rank"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.attention.q_lora_rank",
+          "numbers": {
+            "key": "attention.q_lora_rank"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.dspark.block_size",
+          "numbers": {
+            "key": "dspark.block_size"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.dspark.expert_count",
+          "numbers": {
+            "key": "dspark.expert_count"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.dspark.expert_used_count",
+          "numbers": {
+            "key": "dspark.expert_used_count"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.dspark.markov_rank",
+          "numbers": {
+            "key": "dspark.markov_rank"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.dspark.noise_token_id",
+          "numbers": {
+            "key": "dspark.noise_token_id"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.dspark.target_layers",
+          "numbers": {
+            "key": "dspark.target_layers"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.embedding_length_out",
+          "numbers": {
+            "key": "embedding_length_out"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.embedding_length_per_layer_input",
+          "numbers": {
+            "key": "embedding_length_per_layer_input"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.engram.compressed_vocab_size",
+          "numbers": {
+            "key": "engram.compressed_vocab_size"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.engram.pad_token_id",
+          "numbers": {
+            "key": "engram.pad_token_id"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.engram.token_map",
+          "numbers": {
+            "key": "engram.token_map"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.engram.vocab_size",
+          "numbers": {
+            "key": "engram.vocab_size"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.hash_layer_count",
+          "numbers": {
+            "key": "hash_layer_count"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.hyper_connection.epsilon",
+          "numbers": {
+            "key": "hyper_connection.epsilon"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.hyper_connection.sinkhorn_iterations",
+          "numbers": {
+            "key": "hyper_connection.sinkhorn_iterations"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.ple.head_offsets",
+          "numbers": {
+            "key": "ple.head_offsets"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.ple.head_vocab_sizes",
+          "numbers": {
+            "key": "ple.head_vocab_sizes"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.ple.heads_per_ngram",
+          "numbers": {
+            "key": "ple.heads_per_ngram"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.ple.layer_multipliers",
+          "numbers": {
+            "key": "ple.layer_multipliers"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.ple.layers",
+          "numbers": {
+            "key": "ple.layers"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.ple.ngram_size",
+          "numbers": {
+            "key": "ple.ngram_size"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.rope.scaling.factor",
+          "numbers": {
+            "key": "rope.scaling.factor"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.rope.scaling.original_context_length",
+          "numbers": {
+            "key": "rope.scaling.original_context_length"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.rope.scaling.type",
+          "numbers": {
+            "key": "rope.scaling.type"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.rope.scaling.yarn_beta_fast",
+          "numbers": {
+            "key": "rope.scaling.yarn_beta_fast"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.rope.scaling.yarn_beta_slow",
+          "numbers": {
+            "key": "rope.scaling.yarn_beta_slow"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.swiglu_clamp_exp",
+          "numbers": {
+            "key": "swiglu_clamp_exp"
+          }
+        },
+        {
+          "file": "ds41-iq1s/intake.json",
+          "where": "the model's header, deepseek41.swiglu_clamp_shexp",
+          "numbers": {
+            "key": "swiglu_clamp_shexp"
+          }
+        }
+      ],
+      "closed": {
+        "commit": "15582b65235a4512eb11058575dc0798130fa050",
+        "at": "2026-12-28T21:03:44+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "memory-prediction-c62efe",
+      "kind": "memory-prediction",
+      "key": "under:llama-vulkan:muse-glimmer",
+      "says": "the launcher counts 22.44 GiB of VRAM for a start of llama-vulkan that held 22.72 GiB: 0.28 GiB under (the most of 2 arms of muse-glimmer), so a start may spill",
+      "italian": "Muse-Glimmer-1.5-30B-Heretic con llama-vulkan: il launcher conta 22,44 GiB di memoria della scheda e il motore ne ha occupati 22,72 GiB, cioè 0,28 GiB di più. Un avvio può non starci, e allora diventa molto lento: va corretto il conto del launcher.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-23T15:47:19+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-28T20:51:32+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/mvmost-on-steps/arms/most1/arm.json",
+          "where": "vram_ready and vram_peak less vram_before",
+          "numbers": {
+            "predicted_bytes": 24091029227,
+            "measured_bytes": 24391172096,
+            "max_context": 1048576,
+            "ubatch": null
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/mvmost-on-steps/arms/most2/arm.json",
+          "where": "vram_ready and vram_peak less vram_before",
+          "numbers": {
+            "predicted_bytes": 24091029227,
+            "measured_bytes": 24391172096,
+            "max_context": 1048576,
+            "ubatch": null
+          }
+        }
+      ],
+      "closed": {
+        "commit": "3d63948d0532a70e330caacffe21da8831304169",
+        "at": "2026-12-28T21:03:45+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "context-left-bb8b1e",
+      "kind": "context-left",
+      "key": "muse-glimmer-1-5-30b-heretic-q4-k-m",
+      "says": "a context of 1048576 tokens fits the card with the weights where they are: the campaign's is 262144 and the model was trained to 1048576",
+      "italian": "Con Muse-Glimmer-1.5-30B-Heretic sulla scheda ci sta un contesto di 1.048.576 token, e questa campagna ne usa 262.144. Decidi tu: se lo vuoi più lungo dillo, è una nuova campagna; se ti basta questo, di' che va bene così.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-30b-heretic-q4-k-m",
+        "at": "2026-12-22T03:35:47+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-30b-heretic-q4-k-m": "2026-12-22T03:35:47+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-30b-heretic-q4-k-m/intake.json",
+          "where": "model.trained_context",
+          "numbers": {
+            "context": 262144,
+            "trained_context": 1048576,
+            "fits": 1048576,
+            "vram_bytes": 21373926123,
+            "room_bytes": 25177370624
+          }
+        }
+      ],
+      "closed": {
+        "commit": "6a67dd52dcedcf525c01428f3015526daed90b54",
+        "at": "2026-12-28T21:30:12+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "engine-log-60a6e3",
+      "kind": "engine-log",
+      "key": "compute-buffer-size:llama-vulkan",
+      "says": "llama-vulkan logs `~llama_context: Vulkan0 compute buffer size of 1999.6156 MiB, does not match expectation of 4169.2559 MiB`: the engine's compute buffers ended at another size than the one it reserved at the start: the memory plan may count the wrong one",
+      "italian": "13 prove di DeepSeek-V4.1-Flash-1214 con llama-vulkan: il motore ha finito con una memoria di lavoro diversa da quella che aveva prenotato all'avvio: il conto che il launcher fa di quanto ci sta può essere sbagliato. Va ricontrollato, non devi fare niente.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "ds41-iq1s",
+        "at": "2026-12-22T03:35:50+01:00"
+      },
+      "seen": {
+        "ds41-iq1s": "2026-12-28T21:03:02+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "ds41-iq1s/series/baseline/arms/llama-vulkan/engine.log",
+          "where": "line 773",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/nv1/arms/nvme1/engine.log",
+          "where": "line 426",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s1/arms/base1/engine.log",
+          "where": "line 709",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s1/arms/base2/engine.log",
+          "where": "line 704",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s1/arms/wn1/engine.log",
+          "where": "line 553",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s1/arms/wn2/engine.log",
+          "where": "line 561",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s2/arms/ra1/engine.log",
+          "where": "line 577",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s2/arms/ra2/engine.log",
+          "where": "line 593",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s2/arms/sib1/engine.log",
+          "where": "line 561",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s2/arms/sib2/engine.log",
+          "where": "line 549",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/x3check/arms/ra1/engine.log",
+          "where": "line 84",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/x3check/arms/rs1/engine.log",
+          "where": "line 79",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/x3check/arms/sib1/engine.log",
+          "where": "line 80",
+          "numbers": {
+            "engine": "llama-vulkan",
+            "lines": 1
+          }
+        }
+      ],
+      "closed": {
+        "commit": "028f503fc04077a18fe98e27a06a5d9562441839",
+        "at": "2026-12-28T21:33:23+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "unexplained-room-c8d841",
+      "kind": "unexplained-room",
+      "key": "strata-nemochonk:nemochonk:trunk",
+      "says": "the part `trunk` of a decode step of strata-nemochonk takes longer than the least that this machine could do it in (its floor): by 44.4 % of the step at the most, and the rules cpu-isa and cpu-experts looked at it and let it pass",
+      "italian": "Mentre NemoChonk-Nano-95B-A7B-Heretic risponde con strata-nemochonk, una parte del calcolo (`trunk`) è più lenta del meglio che questa scheda può fare: vale fino al 44,4 % del tempo di ogni passo, e le regole che la guardano (cpu-isa, cpu-experts) non hanno trovato niente da dire. Può esserci velocità da guadagnare: non devi fare niente, è da capire.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe",
+        "at": "2026-12-22T03:35:49+01:00"
+      },
+      "seen": {
+        "nemochonk-nano-95b-a7b-heretic-mxfp4-moe": "2026-12-22T03:35:49+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/improve/IMPROVE.json",
+          "where": "round 3, part trunk",
+          "numbers": {
+            "room_share": 0.4438,
+            "room_ms": 8.52,
+            "ms": 15.323,
+            "floor_ms": 6.803
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/improve/IMPROVE.json",
+          "where": "round 4, part trunk",
+          "numbers": {
+            "room_share": 0.434,
+            "room_ms": 7.72,
+            "ms": 14.26,
+            "floor_ms": 6.54
+          }
+        }
+      ],
+      "closed": {
+        "commit": "c69525c272606f7fb1294c560fd06be95cd788f8",
+        "at": "2026-12-29T04:15:08+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "unexplained-room-001947",
+      "kind": "unexplained-room",
+      "key": "strata-nemochonk:nemochonk:head",
+      "says": "the part `head` of a decode step of strata-nemochonk takes longer than the least that this machine could do it in (its floor): by 4.5 % of the step at the most, and no rule of the engine's table of findings looks at it",
+      "italian": "Mentre NemoChonk-Nano-95B-A7B-Heretic risponde con strata-nemochonk, una parte del calcolo (`head`) è più lenta del meglio che questa scheda può fare: vale fino al 4,5 % del tempo di ogni passo, e nessuna regola la guarda. Può esserci velocità da guadagnare: non devi fare niente, è da capire.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe",
+        "at": "2026-12-22T03:35:49+01:00"
+      },
+      "seen": {
+        "nemochonk-nano-95b-a7b-heretic-mxfp4-moe": "2026-12-22T03:35:49+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/improve/IMPROVE.json",
+          "where": "round 2, part head",
+          "numbers": {
+            "room_share": 0.0328,
+            "room_ms": 0.761,
+            "ms": 1.816,
+            "floor_ms": 1.055
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/improve/IMPROVE.json",
+          "where": "round 3, part head",
+          "numbers": {
+            "room_share": 0.0447,
+            "room_ms": 0.858,
+            "ms": 1.913,
+            "floor_ms": 1.055
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/improve/IMPROVE.json",
+          "where": "round 4, part head",
+          "numbers": {
+            "room_share": 0.0444,
+            "room_ms": 0.789,
+            "ms": 1.844,
+            "floor_ms": 1.055
+          }
+        }
+      ],
+      "closed": {
+        "commit": "c69525c272606f7fb1294c560fd06be95cd788f8",
+        "at": "2026-12-29T04:15:08+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "unexplained-room-e761b3",
+      "kind": "unexplained-room",
+      "key": "strata-nemochonk:nemochonk:read experts",
+      "says": "the part `read experts` of the reading of a prompt of strata-nemochonk takes longer than the least that this machine could do it in (its floor): by 10.7 % of the chunk at the most, and the rule read-card-arithmetic looked at it and let it pass",
+      "italian": "Mentre NemoChonk-Nano-95B-A7B-Heretic legge un prompt con strata-nemochonk, una parte del calcolo (`read experts`) è più lenta del meglio che questa scheda può fare: vale fino al 10,7 % del tempo di lettura, e la regola che la guarda (read-card-arithmetic) non ha trovato niente da dire. Può esserci velocità da guadagnare: non devi fare niente, è da capire.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe",
+        "at": "2026-12-22T03:35:49+01:00"
+      },
+      "seen": {
+        "nemochonk-nano-95b-a7b-heretic-mxfp4-moe": "2026-12-22T03:35:49+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/improve/IMPROVE.json",
+          "where": "round 3, part read experts",
+          "numbers": {
+            "room_share": 0.1074,
+            "room_ms": 53.923,
+            "ms": 76.425,
+            "floor_ms": 22.502
+          }
+        }
+      ],
+      "closed": {
+        "commit": "c69525c272606f7fb1294c560fd06be95cd788f8",
+        "at": "2026-12-29T04:15:08+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "unexplained-room-514465",
+      "kind": "unexplained-room",
+      "key": "llama-vulkan:muse-glimmer:matrix products",
+      "says": "the part `matrix products` of a decode step of llama-vulkan takes longer than the least that this machine could do it in (its floor): by 11.5 % of the step at the most, and the rule matrix-products looked at it and let it pass",
+      "italian": "Mentre Muse-Glimmer-1.5-30B-Heretic risponde con llama-vulkan, una parte del calcolo (`matrix products`) è più lenta del meglio che questa scheda può fare: vale fino al 11,5 % del tempo di ogni passo, e la regola che la guarda (matrix-products) non ha trovato niente da dire. Può esserci velocità da guadagnare: non devi fare niente, è da capire.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-22T03:35:48+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-29T02:51:53+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/improve/IMPROVE.json",
+          "where": "round 2, part matrix products",
+          "numbers": {
+            "room_share": 0.1145,
+            "room_ms": 4.285,
+            "ms": 24.218,
+            "floor_ms": 19.933
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/improve/IMPROVE.json",
+          "where": "round 3, part matrix products",
+          "numbers": {
+            "room_share": 0.1145,
+            "room_ms": 4.285,
+            "ms": 24.218,
+            "floor_ms": 19.933
+          }
+        }
+      ],
+      "closed": {
+        "commit": "af4553924389d478829299f78e4971857232b9a2",
+        "at": "2026-12-29T04:15:09+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "unexplained-room-0a6f62",
+      "kind": "unexplained-room",
+      "key": "llama-vulkan:muse-glimmer:drafts",
+      "says": "the part `drafts` of a decode step of llama-vulkan takes longer than the least that this machine could do it in (its floor): by 11.1 % of the step at the most, and the cures that few-accepted names were tried and gave nothing",
+      "italian": "Mentre Muse-Glimmer-1.5-30B-Heretic risponde con llama-vulkan, una parte del calcolo (`drafts`) è più lenta del meglio che questa scheda può fare: vale fino al 11,1 % del tempo di ogni passo, e le correzioni che la regola few-accepted propone sono state provate e non hanno dato niente. Può esserci velocità da guadagnare: non devi fare niente, è da capire.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-28T20:51:32+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-29T02:51:53+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/improve/IMPROVE.json",
+          "where": "round 3, part drafts",
+          "numbers": {
+            "room_share": 0.1107,
+            "room_ms": 4.143,
+            "ms": 6.037,
+            "floor_ms": 1.894
+          }
+        }
+      ],
+      "closed": {
+        "commit": "957c73e93bae498af1b7d2fffc7658aebcd5d0a8",
+        "at": "2026-12-29T04:15:09+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "engine-counter-dad6c3",
+      "kind": "engine-counter",
+      "key": "graph-reuse:llama-vulkan",
+      "says": "the counter `graph-reuse` of llama-vulkan is 0.35 a step on u2 and should be at least 0.8 (the worst of 1 arm outside the bound: 1211 steps of 34.7 ms): a step that decodes a batch of the size of the one before runs the graph that is there; for one of another size the CPU builds, splits and allocates the graph again while the card waits. A draft cutoff makes such batches. 0.8, by the raw logs of the 264 llama.cpp arms on disk on 2026-12-22 that print it and have timed requests (overgear reads the 39 that have log_spans and no Vulkan logger): the 261 with no cutoff reuse 0.914 to 1 of a graph a step, but for w4 at -ub 128 (36 arms), which reads 2.42 to 2.49. The three with --spec-draft-p-min 0.5 reuse 0.35 (u2), 0.55 (u5) and 0.66 (cc) in the two of one model, and 0.51 (u2) and 0.83 (u5) in the other; on u2 a step of those two takes 34.6 ms at 1.57 drafts, where one of --spec-draft-n-max 2 takes 31.8 at 1.97. The micro-batches of a prompt count too, and with an -ub under 256 many of them run the graph of the one before: a long prompt can then read over 1 and hide what the decode built again",
+      "italian": "1 prova di Muse-Glimmer-1.5-30B-Heretic con llama-vulkan: a molti passi il motore prepara da capo un calcolo che di solito riusa, e intanto la scheda aspetta. Risponde un po' più piano di quanto potrebbe (`graph-reuse`: 0,35 a passo, e dovrebbe essere almeno 0,8). Non devi fare niente: si cerca una correzione del motore, o se ne scrive una.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-22T17:14:26+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-29T02:51:53+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/explore/improve-r1-e2/engine.log",
+          "where": "the timed requests of u2",
+          "numbers": {
+            "value": 0.35,
+            "min": 0.8,
+            "steps": 1211,
+            "step_ms": 34.7
+          }
+        }
+      ],
+      "closed": {
+        "commit": "c51093b0446601eb1e7956648145ac579a500021",
+        "at": "2026-12-29T04:15:09+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "unexplained-room-501aad",
+      "kind": "unexplained-room",
+      "key": "llama-vulkan:muse-glimmer:read prompt",
+      "says": "the part `read prompt` of the reading of a prompt of llama-vulkan takes longer than the least that this machine could do it in (its floor): by 47.5 % of the chunk at the most, and none of the cures that read-trial names could run: arm ubatch=1024/2048 (llama-vulkan cannot run muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3: max_context 1048576 does not fit: the context does not fit the card at -ub 1024: 825344 tokens at most)",
+      "italian": "Mentre Muse-Glimmer-1.5-30B-Heretic legge un prompt con llama-vulkan, una parte del calcolo (`read prompt`) è più lenta del meglio che questa scheda può fare: vale fino al 47,5 % del tempo di lettura, e nessuna delle correzioni che la regola read-trial propone poteva partire. Può esserci velocità da guadagnare: non devi fare niente, è da capire.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-28T20:51:32+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-29T11:46:50+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/improve/IMPROVE.json",
+          "where": "round 3, part read prompt",
+          "numbers": {
+            "room_share": 0.4751,
+            "room_ms": 359.364,
+            "ms": 756.4,
+            "floor_ms": 397.036
+          }
+        }
+      ],
+      "closed": {
+        "commit": "957c73e93bae498af1b7d2fffc7658aebcd5d0a8",
+        "at": "2026-12-29T15:33:34+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "card-held-f1fd41",
+      "kind": "card-held",
+      "key": "cosmic-monitor",
+      "says": "0.44 GiB of the card were in use before short2/steps5122 started, and 0.03 GiB before mvsteps-with-0046/installed1 (4 arms with over 0.25 GiB more than the least until then): the most is held by cosmic-monitor 588 MiB, cosmic-comp 230 MiB, cosmic-panel 32 MiB. A start that fitted then may be refused now, or have less context",
+      "italian": "Prima di 4 prove di Muse-Glimmer-1.5-30B-Heretic altri programmi occupavano la scheda video (0,44 GiB nell'ultima, 0,03 GiB in quelle di prima): il più grande è cosmic-monitor. Il modello può non entrarci più, o avere meno contesto. Chi guida la campagna guarda chi la occupa; se è il desktop, va spostato sull'altra scheda.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-29T05:00:01+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-29T05:00:01+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short2/arms/steps5122/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 473231360
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short2/arms/steps20482/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 473231360
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short2/arms/steps20481/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 473350144
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short2/arms/steps5121/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 448421888
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/mvsteps-with-0046/arms/installed1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 28037120
+          }
+        }
+      ],
+      "closed": {
+        "commit": "24b2e9aeda886739317815a05139004f26472ee1",
+        "at": "2026-12-29T15:33:34+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "off-card-b0178a",
+      "kind": "off-card",
+      "key": "room:llama-vulkan",
+      "says": "1.00 GiB of the 22.55 GiB that llama-vulkan asked of the card were in the PC's memory, with 2.00 GiB of the card free (the worst of 4 arms, 8 of its 116 samples): the card had room for it: it was allocated before the driver had given back what was freed, and stays there",
+      "italian": "4 prove di Muse-Glimmer-1.5-30B-Heretic con llama-vulkan: 1,00 GiB della memoria del modello erano nella RAM invece che sulla scheda, eppure sulla scheda c'era posto, e così il modello va più piano. Non devi fare niente: chi guida la campagna corregge l'avvio e rifà queste prove.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-29T05:00:01+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-29T17:41:54+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short2/arms/steps20481/arm.json",
+          "where": "engine_memory",
+          "numbers": {
+            "short_bytes": 1073741824,
+            "requested_bytes": 24211124224,
+            "vram_bytes": 23137382400,
+            "free_bytes": 2142294016,
+            "samples_off": 8,
+            "samples": 116
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short2/arms/steps20482/arm.json",
+          "where": "engine_memory",
+          "numbers": {
+            "short_bytes": 1073741824,
+            "requested_bytes": 24211124224,
+            "vram_bytes": 23137382400,
+            "free_bytes": 2142412800,
+            "samples_off": 8,
+            "samples": 116
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short3/arms/steps20481/arm.json",
+          "where": "engine_memory",
+          "numbers": {
+            "short_bytes": 1071230976,
+            "requested_bytes": 24125730816,
+            "vram_bytes": 23054499840,
+            "free_bytes": 2135973888,
+            "samples_off": 82,
+            "samples": 155
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short3/arms/steps20482/arm.json",
+          "where": "engine_memory",
+          "numbers": {
+            "short_bytes": 1071230976,
+            "requested_bytes": 24125730816,
+            "vram_bytes": 23054499840,
+            "free_bytes": 2135977984,
+            "samples_off": 82,
+            "samples": 155
+          }
+        }
+      ],
+      "closed": {
+        "commit": "50afc2cd986d0fa3a70fd936850e4c79ce30c352",
+        "at": "2026-12-29T17:59:59+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "memory-prediction-c62efe",
+      "kind": "memory-prediction",
+      "key": "under:llama-vulkan:muse-glimmer",
+      "says": "the launcher counts 23.04 GiB of VRAM for a start of llama-vulkan that held 23.35 GiB: 0.32 GiB under (the most of 4 arms of muse-glimmer), so a start may spill",
+      "italian": "Muse-Glimmer-1.5-30B-Heretic con llama-vulkan: il launcher conta 23,04 GiB di memoria della scheda e il motore ne ha occupati 23,35 GiB, cioè 0,32 GiB di più. Un avvio può non starci, e allora diventa molto lento: va corretto il conto del launcher.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-23T15:47:19+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-30T14:45:59+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/attn54b/arms/attn1/arm.json",
+          "where": "vram_ready and vram_peak less vram_before",
+          "numbers": {
+            "predicted_bytes": 24742194923,
+            "measured_bytes": 25077231616,
+            "max_context": 1048576,
+            "ubatch": null
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/attn54b/arms/attn2/arm.json",
+          "where": "vram_ready and vram_peak less vram_before",
+          "numbers": {
+            "predicted_bytes": 24733806315,
+            "measured_bytes": 25075425280,
+            "max_context": 1048576,
+            "ubatch": null
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/exact53/arms/exact2/arm.json",
+          "where": "vram_ready and vram_peak less vram_before",
+          "numbers": {
+            "predicted_bytes": 24877461227,
+            "measured_bytes": 25160548352,
+            "max_context": 1048576,
+            "ubatch": null
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/pair53/arms/pair2/arm.json",
+          "where": "vram_ready and vram_peak less vram_before",
+          "numbers": {
+            "predicted_bytes": 24884801259,
+            "measured_bytes": 25207734272,
+            "max_context": 1048576,
+            "ubatch": null
+          }
+        }
+      ],
+      "closed": {
+        "commit": "0105f27fe7465385b7387b9a2eddbe962887a977",
+        "at": "2026-12-31T00:08:26+01:00",
+        "reason": null
+      },
+      "reopened": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-30T11:30:06+01:00",
+        "why": "today's code still raises it after 3d63948d0532"
+      }
+    },
+    {
+      "id": "same-start-ba7f35",
+      "kind": "same-start",
+      "key": "llama-vulkan:muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+      "says": "llama-vulkan made a step of cc in 43.55 ms in short3/steps20481 and in 39.11 ms in short2/steps20481, 11 % longer with the same binary and the same start (1 series so: short3). What else differs: card power W 221.5 and 284.0, MiB of the card held by others 536 and 451",
+      "italian": "Lo stesso motore, avviato allo stesso modo con Muse-Glimmer-1.5-30B-Heretic, un'altra volta è andato più piano: 11 % di tempo in più per ogni passo. Non è cambiato il motore, è cambiato il computer. Non devi fare niente: chi guida la campagna cerca che cosa, e non confronta quelle due misure tra loro.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-30T12:14:30+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-30T14:45:59+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short3/arms/steps20481/arm.json",
+          "where": "cc",
+          "numbers": {
+            "step_ms": 43.55
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short3/arms/steps20482/arm.json",
+          "where": "cc",
+          "numbers": {
+            "step_ms": 43.64
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/short2/arms/steps20481/arm.json",
+          "where": "cc",
+          "numbers": {
+            "step_ms": 39.11
+          }
+        }
+      ],
+      "closed": {
+        "commit": "6e993ab54aecf67fd1f99c2e2210f4fd8272672a",
+        "at": "2026-12-31T00:23:16+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "off-card-c55787",
+      "kind": "off-card",
+      "key": "room:strata-nemochonk",
+      "says": "0.20 GiB of the 23.59 GiB that strata-nemochonk asked of the card were in the PC's memory, with 0.21 GiB of the card free (the worst of 2 arms, 1 of its 74 samples): the card had room for it: it was allocated before the driver had given back what was freed, and stays there",
+      "italian": "2 prove di NemoChonk-Nano-95B-A7B-Heretic con strata-nemochonk: 0,20 GiB della memoria del modello erano nella RAM invece che sulla scheda, eppure sulla scheda c'era posto, e così il modello va più piano. Non devi fare niente: chi guida la campagna corregge l'avvio e rifà queste prove.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe",
+        "at": "2026-12-30T07:05:41+01:00"
+      },
+      "seen": {
+        "nemochonk-nano-95b-a7b-heretic-mxfp4-moe": "2026-12-30T07:05:41+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/prefix1/arms/ncseven1/arm.json",
+          "where": "engine_memory",
+          "numbers": {
+            "short_bytes": 216006656,
+            "requested_bytes": 25332858880,
+            "vram_bytes": 25116852224,
+            "free_bytes": 229879808,
+            "samples_off": 1,
+            "samples": 74
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/prefix1/arms/nceight2/arm.json",
+          "where": "engine_memory",
+          "numbers": {
+            "short_bytes": 75497472,
+            "requested_bytes": 25332703232,
+            "vram_bytes": 25257205760,
+            "free_bytes": 110555136,
+            "samples_off": 1,
+            "samples": 71
+          }
+        }
+      ],
+      "closed": {
+        "commit": "39ba902f2d7a4784475466e0abc43508237ca93c",
+        "at": "2026-12-31T00:23:16+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "job-error-c8e900",
+      "kind": "job-error",
+      "key": "AttributeError overgear/improve.py return list(cure[\"ladder\"][\"values\"]) if cure.get(\"ladder\") else [None]",
+      "says": "the job j41 (improve-run nemochonk-nano-95b-a7b-heretic-mxfp4-moe --budget-minutes 480) ended with an error of the program, AttributeError: 'NoneType' object has no attribute 'get', in overgear/improve.py at return list(cure[\"ladder\"][\"values\"]) if cure.get(\"ladder\") else [None]",
+      "italian": "Un lavoro di overgear è finito per un errore del programma (AttributeError in overgear/improve.py). Non devi fare niente: lo corregge overgear di notte, se può.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe",
+        "at": "2026-12-31T01:02:29+01:00"
+      },
+      "seen": {
+        "nemochonk-nano-95b-a7b-heretic-mxfp4-moe": "2026-12-31T01:02:29+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/jobs/j41.json",
+          "where": "the error that ended it",
+          "numbers": {
+            "traceback": [
+              "  File \"overgear/improve.py\", line 786, in _plan",
+              "    kept = [entry for entry in entries.values() if self._untried(round_, entry)]",
+              "                                                   ~~~~~~~~~~~~~^^^^^^^^^^^^^^^",
+              "  File \"overgear/improve.py\", line 1014, in _untried",
+              "    given = _values(entry[\"change\"]) + given + [value for before in unseen if before[\"change\"] == entry[\"change\"] for value in _given(before)]  # what an earlier search ranked comes after the last one's",
+              "            ~~~~~~~^^^^^^^^^^^^^^^^^",
+              "  File \"overgear/improve.py\", line 365, in _values",
+              "    return list(cure[\"ladder\"][\"values\"]) if cure.get(\"ladder\") else [None]",
+              "                                             ^^^^^^^^",
+              "AttributeError: 'NoneType' object has no attribute 'get'"
+            ]
+          }
+        }
+      ],
+      "closed": {
+        "commit": "db6c6a828507540ab380d3f4c86d43993a1faaa4",
+        "at": "2026-12-31T01:06:19+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "job-error-8ff82d",
+      "kind": "job-error",
+      "key": "check brain-start of firemine",
+      "says": "the check brain-start fails on firemine as it is (exited 1, expected 0), so no change of it can pass: the code job c64 was refused",
+      "italian": "Il controllo brain-start di firemine non passa nemmeno sul programma com'è adesso, senza modifiche: finché è così overgear non può provare a migliorarlo. Da solo non lo può correggere: serve una persona.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "lab",
+        "at": "2026-12-31T07:13:28+01:00"
+      },
+      "seen": {
+        "lab": "2026-12-31T07:13:47+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "lab/code/c64/precheck/brain-start.log",
+          "where": "the run on the unchanged base",
+          "numbers": {
+            "exit": 1
+          }
+        }
+      ],
+      "closed": {
+        "commit": "1bd8321f48cfc2818d30189671478967a67af7d8",
+        "at": "2026-12-31T07:18:33+01:00",
+        "reason": null
+      },
+      "reopened": null
+    },
+    {
+      "id": "unexplained-room-737968",
+      "kind": "unexplained-room",
+      "key": "llama-vulkan:qwen35:matrix products",
+      "says": "the part `matrix products` of a decode step of llama-vulkan takes longer than the least that this machine could do it in (its floor): by 12.7 % of the step at the most, and the rules matrix-products and product-entry looked at it and let it pass",
+      "italian": "Mentre Huihui Qwen3.5 4B Abliterated risponde con llama-vulkan, una parte del calcolo (`matrix products`) è più lenta del meglio che questa scheda può fare: vale fino al 12,7 % del tempo di ogni passo, e le regole che la guardano (matrix-products, product-entry) non hanno trovato niente da dire. Può esserci velocità da guadagnare: non devi fare niente, è da capire.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "huihui-qwen3-5-4b-abliterated-q8-0",
+        "at": "2026-12-31T04:51:52+01:00"
+      },
+      "seen": {
+        "huihui-qwen3-5-4b-abliterated-q8-0": "2026-12-31T04:51:52+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "huihui-qwen3-5-4b-abliterated-q8-0/improve/IMPROVE.json",
+          "where": "round 3, part matrix products",
+          "numbers": {
+            "room_share": 0.1273,
+            "room_ms": 0.882,
+            "ms": 5.745,
+            "floor_ms": 4.863
+          }
+        },
+        {
+          "file": "huihui-qwen3-5-4b-abliterated-q8-0/improve/IMPROVE.json",
+          "where": "round 4, part matrix products",
+          "numbers": {
+            "room_share": 0.1273,
+            "room_ms": 0.882,
+            "ms": 5.745,
+            "floor_ms": 4.863
+          }
+        }
+      ],
+      "closed": {
+        "commit": "b2238acb8cb52a5aa79367bfdda261700aa6ecf3",
+        "at": "2026-12-31T08:08:08+01:00",
+        "reason": null
+      },
+      "reopened": null,
+      "fix": {
+        "code": "c66",
+        "at": "2026-12-31T07:48:29+01:00",
+        "batch": "b22"
+      }
+    }
+  ]
+}

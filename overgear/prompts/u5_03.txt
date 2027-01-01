@@ -1,0 +1,1 @@
+Write a JavaScript (Node.js, CommonJS) function `debounce(fn, waitMs, {leading = false, trailing = true} = {})` that returns a debounced function with a `.cancel()` method, and a test file using the built-in `node:test` and `node:assert` modules with fake timing done by short real timeouts. Cover trailing call, leading call, cancel, and that the last arguments win.

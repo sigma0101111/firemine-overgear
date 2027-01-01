@@ -1,0 +1,47 @@
+# Build
+build/
+# The builds of the engines, and the links that lead to them (scripts/build-place.sh): a pattern that ends with a slash matches no link.
+/build-*
+.cache/
+
+# Python tooling
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Weight artifacts (large; produced by offline tooling)
+*.bin
+*.safetensors
+*.gguf
+/models/
+out/
+# Strata's own data blobs are source files
+!/engines/strata/data/*.bin
+
+# Local workspace and transient runtime output
+/.local/
+/temp/
+/temp-*/
+/tmp/
+/tmp-*/
+/AGENTS.override.md
+/logs/
+*.log
+!/tests/overgear/fixtures/**/*.log
+*.tmp
+/core
+/core.*
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+profiles/
+.chatgpt/
+
+# Claude Code personal/local settings (may contain API tokens)
+.claude/settings.local.json

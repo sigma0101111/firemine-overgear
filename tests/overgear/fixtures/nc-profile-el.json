@@ -1,0 +1,289 @@
+{
+ "isa": {
+  "mxfp4": "avx512-bf16",
+  "sk": "avx2"
+ },
+ "threads": 12,
+ "chunk": 1024,
+ "kv": "q4_0",
+ "mtp": true,
+ "promote": 8,
+ "heat": 128,
+ "blocks": {
+  "total": 40,
+  "gdp": 32,
+  "dsa": 8,
+  "moe": 28,
+  "dense": 4,
+  "hidden": 3072
+ },
+ "start": {
+  "ctx": 1048576,
+  "elastic": true,
+  "kv_init": 32768,
+  "draft_rows": {
+   "rows": 32768,
+   "vocab": 262144,
+   "mib": 102.0
+  },
+  "flags": {
+   "--serve": true,
+   "--model": "/home/user/firemine/models/NemoChonk-Nano-95B-A7B-Heretic-GGUF/MXFP4_MOE/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf",
+   "--ctx": "1048576",
+   "--kv": "q4_0",
+   "--cpu-threads": "12",
+   "--expert-profile": "off",
+   "--chunk": "1024",
+   "--vram-reserve-gb": "0.3750",
+   "--mtp": "1",
+   "--mtp-depth": "3",
+   "--promote": "8",
+   "--step-times": "64",
+   "--draft-vocab": "/home/user/.cache/firemine/overgear/lab/work/vocab/tekken-32768.txt",
+   "--expert-heat": "128",
+   "--elastic": "1",
+   "--kv-init": "32768"
+  }
+ },
+ "step": {
+  "ms": 21.851,
+  "tokens": 2.677,
+  "drafts": 2.519,
+  "experts_card": 596.615,
+  "experts_cpu": 109.654,
+  "parts": {
+   "draft": 1.769,
+   "router_wait": 10.306,
+   "cpu_wait": 5.862,
+   "routing": 0.164,
+   "rest": 1.674,
+   "head": 1.899,
+   "end": 0.175
+  },
+  "windows": 26,
+  "steps": 1664,
+  "left_out": {
+   "prompt": 0,
+   "stall": 4
+  }
+ },
+ "workloads": {
+  "u5": {
+   "ms": 21.851,
+   "tokens": 2.677,
+   "drafts": 2.519,
+   "experts_card": 596.615,
+   "experts_cpu": 109.654,
+   "parts": {
+    "draft": 1.769,
+    "router_wait": 10.306,
+    "cpu_wait": 5.862,
+    "routing": 0.164,
+    "rest": 1.674,
+    "head": 1.899,
+    "end": 0.175
+   },
+   "windows": 26,
+   "steps": 1664,
+   "left_out": {
+    "prompt": 0,
+    "stall": 4
+   }
+  }
+ },
+ "read": null,
+ "prompts": {
+  "u5": {
+   "max": 118,
+   "requests": 11
+  }
+ },
+ "vram": {
+  "dense": 5.0,
+  "context": 0.15,
+  "context_tokens": 32768,
+  "elastic": true,
+  "scratch": 0.57,
+  "experts": 17.51,
+  "slots": 194,
+  "slots_total": 512
+ },
+ "kernels": [
+  {
+   "name": "k_kquant_gemv",
+   "ms": 7.471,
+   "launches": 223.7
+  },
+  {
+   "name": "k_mxfp4_w2_accum_grouped",
+   "ms": 2.371,
+   "launches": 26.63
+  },
+  {
+   "name": "k_mxfp4_w1_act_grouped",
+   "ms": 1.735,
+   "launches": 26.63
+  },
+  {
+   "name": "k_wide_read_rmsnorm_v4",
+   "ms": 0.685,
+   "launches": 101.0
+  },
+  {
+   "name": "k_f32_gemv_vec",
+   "ms": 0.549,
+   "launches": 30.9
+  },
+  {
+   "name": "k_mqa_attn_mqa16",
+   "ms": 0.494,
+   "launches": 10.94
+  },
+  {
+   "name": "k_gdp_recurrence_warp128x8",
+   "ms": 0.389,
+   "launches": 32.0
+  },
+  {
+   "name": "k_moe_router_topk_par",
+   "ms": 0.322,
+   "launches": 30.94
+  },
+  {
+   "name": "[CopyDeviceToDevice]",
+   "ms": 0.267,
+   "launches": 94.33
+  },
+  {
+   "name": "k_wide_write_v4",
+   "ms": 0.262,
+   "launches": 72.0
+  },
+  {
+   "name": "k_rmsnorm_tmpl",
+   "ms": 0.26,
+   "launches": 48.51
+  },
+  {
+   "name": "k_gdp_conv1d_silu_qkv",
+   "ms": 0.122,
+   "launches": 32.0
+  },
+  {
+   "name": "k_mxfp4_w2_accum_batched",
+   "ms": 0.121,
+   "launches": 4.31
+  },
+  {
+   "name": "[FillBuffer]",
+   "ms": 0.102,
+   "launches": 30.94
+  },
+  {
+   "name": "k_gdp_o_norm_gated",
+   "ms": 0.096,
+   "launches": 31.96
+  },
+  {
+   "name": "k_mxfp4_w1_act_batched",
+   "ms": 0.094,
+   "launches": 4.31
+  },
+  {
+   "name": "k_clamped_relu2_inplace",
+   "ms": 0.089,
+   "launches": 34.94
+  },
+  {
+   "name": "k_split_6_bf16",
+   "ms": 0.065,
+   "launches": 30.43
+  },
+  {
+   "name": "k_bf16_to_f32",
+   "ms": 0.06,
+   "launches": 30.94
+  },
+  {
+   "name": "k_quant_bf16_to_act_img",
+   "ms": 0.049,
+   "launches": 24.56
+  },
+  {
+   "name": "k_add_f32",
+   "ms": 0.045,
+   "launches": 24.96
+  },
+  {
+   "name": "k_kv_cache_append_q4_0",
+   "ms": 0.04,
+   "launches": 10.94
+  },
+  {
+   "name": "k_argmax_f32_p1",
+   "ms": 0.038,
+   "launches": 5.75
+  },
+  {
+   "name": "k_layernorm_bf16",
+   "ms": 0.036,
+   "launches": 10.94
+  },
+  {
+   "name": "k_mqa_attn_merge",
+   "ms": 0.034,
+   "launches": 7.36
+  },
+  {
+   "name": "k_rollback_copy",
+   "ms": 0.026,
+   "launches": 0.44
+  },
+  {
+   "name": "k_idx_k_cache_append",
+   "ms": 0.024,
+   "launches": 10.94
+  },
+  {
+   "name": "[CopyDeviceToHost]",
+   "ms": 0.024,
+   "launches": 4.49
+  },
+  {
+   "name": "Cijk_Alik_Bljk_BBS_BH_MT64x64x32",
+   "ms": 0.023,
+   "launches": 0.18
+  },
+  {
+   "name": "k_dequant_q8_0",
+   "ms": 0.02,
+   "launches": 0.24
+  }
+ ],
+ "gaps": {
+  "under_10us": {
+   "ms": 3.967,
+   "count": 1005.4
+  },
+  "10_to_50us": {
+   "ms": 0.275,
+   "count": 14.6
+  },
+  "over_50us": {
+   "ms": 1.81,
+   "count": 5.3
+  }
+ },
+ "card": {
+  "steps": 2137.5,
+  "window_s": 48.0,
+  "slots": 192,
+  "queue": 0,
+  "idle_s": 18.87,
+  "kernel_ms": 15.975,
+  "launches": 1025.4,
+  "step_ms": 22.027,
+  "timers_ms": 21.851
+ },
+ "read_card": null
+}

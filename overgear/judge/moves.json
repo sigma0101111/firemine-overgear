@@ -1,0 +1,41 @@
+{
+ "about": "What search.py knows beside options.json: which options act on a compared point (measured on the general file, with three moves that are no option: the places of a layer's norms, a query and its gate in one matrix, a norm that is stored less one), the plain value of every option that a table has to name, and the options that fill.py works out from the names and the shapes.",
+ "acts": {
+  "inp_embd": ["embedding_scale"],
+  "inp_normed": ["embedding_norm"],
+  "attn_norm": ["norm", "norm weights + 1", "norm_eps", "embedding_scale", "embedding_norm", "norm places"],
+  "Qcur": ["packed query", "norm places"],
+  "Kcur": ["norm places"],
+  "Vcur": ["norm places"],
+  "Qcur_normed": ["qk_norm", "norm"],
+  "Kcur_normed": ["qk_norm", "norm"],
+  "Qcur_rope": ["rope_size", "rope_kind", "rope_base", "rope_scaling", "rope_attention_factor", "qk_norm"],
+  "Kcur_rope": ["rope_size", "rope_kind", "rope_base", "rope_scaling", "rope_attention_factor", "qk_norm"],
+  "Qcur_scaled": ["attention_scale_position"],
+  "attn_gated": ["attention_gate_input", "attention_gate_place"],
+  "attn_out": ["attention_scale", "rope_size", "window", "qk_norm", "attention_soft_cap", "attention_gate_input", "attention_scale_position"],
+  "attn_post_norm": ["norm places", "norm"],
+  "ffn_inp": ["residual_scale", "residual", "norm places"],
+  "ffn_norm": ["parallel", "norm places"],
+  "ffn_moe_topk": ["router_bias", "router"],
+  "ffn_moe_weights": ["router", "router_bias"],
+  "ffn_moe_weights_norm": ["router_norm"],
+  "ffn_moe_weights_scaled": ["router_scale"],
+  "ffn_moe_out": ["router_norm", "router_scale", "router", "router_bias", "ffn_activation", "n_expert_used", "expert_clamp", "norm places"],
+  "ffn_shexp": ["ffn_activation"],
+  "ffn_out": ["ffn_activation", "ffn_clamp", "norm places"],
+  "ffn_post_norm": ["norm places", "norm"],
+  "l_out": ["residual_scale", "residual", "norm places"],
+  "result_norm": ["norm"],
+  "result_output": ["logit_scale", "logit_soft_cap", "output"]
+ },
+ "neutral": {
+  "attention_norm_place": "before", "ffn_norm_place": "before", "parallel": false, "embedding_norm": "none", "window": 0, "attention_scale": 0.0, "attention_scale_position": "none", "attention_scale_layers": "all", "attention_scale_length": 8192,
+  "attention_scale_strength": 0.1, "attention_scale_offset": 0.0, "attention_soft_cap": 0.0, "attention_gate": "none", "attention_sinks": false, "ffn_clamp": 0.0, "f16_guard_matrices": false, "expert_layers": false, "n_expert": 0, "n_expert_groups": 1,
+  "expert_clamp": 0.0, "expert_output_norm": false, "expert_latent_size": 0, "f16_guard_experts": false, "router_input": "full", "n_expert_shared": 0, "n_ff_shared": 0, "shared_gate": false, "shared_output_norm": false, "embedding_scale": 1.0, "residual": "plain",
+  "residual_scale": 1.0, "logit_scale": 1.0, "logit_soft_cap": 0.0, "output_bias": false, "rope_scaling": "none", "rope_scaling_factor": 1.0, "rope_attention_factor": 1.0, "rope_factors": false, "rope_scaling_layers": "all"
+ },
+ "worked_out": ["own_blocks", "n_layer", "n_ctx", "n_embd", "n_head", "n_head_kv", "head_size", "n_ff", "norm", "norm_eps", "qk_norm", "q_norm_weight", "k_norm_weight", "q_bias", "k_bias", "v_bias", "o_bias", "window_layers", "rope_size", "rope_kind", "rope_base",
+  "rope_base_window", "rope_scaling_context", "rope_yarn_beta_fast", "rope_yarn_beta_slow", "rope_yarn_ext_factor", "attention_gate_place", "attention_gate_input", "attention_gate_bias", "ffn_activation", "ffn_gate", "ffn_bias", "n_expert_used",
+  "n_expert_groups_used", "n_ff_expert", "router", "router_bias", "router_norm", "router_scale", "expert_bias", "output"]
+}

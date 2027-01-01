@@ -1,0 +1,252 @@
+From c5525eb485c0d6bbcb1e050982ef698effe0909d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 20:12:18 +0100
+Subject: [PATCH 15/19] vulkan: the mat-vec shaders apply a SCALE that follows
+ the matmul
+
+The merged hc_*_down_inject matmul of qwen4exp (q8_0 [260 x 8192], 80 per decode token) is
+followed by a SCALE by 1/hc, and the 256 + 4 results are then sliced. The new fusion
+MUL_MAT + SCALE (bias 0) makes the dense mat-vec shaders multiply each finished dot product
+by a float of the push constants (MAT_VEC_FUSION_FLAGS_SCALE_CONST, in the epilogue next to
+the existing weight scale and bias), so the SCALE dispatch goes. It applies to the same
+mat-vec cases as MUL_MAT + ADD (one row, or up to mul_mat_vec_max_cols columns), not to the
+permuted or non-contiguous f16 paths, and graph_optimize keeps a SCALE next to its MUL_MAT
+like it does for the ADD.
+
+Exactness: the result is the same product by the same float as the SCALE shader's x*s + 0
+computes on the stored result (1/hc = 0.25 here; sign of an exact zero aside, which the
+x*s + 0 of the shader would turn into +0), so the answers are the same bit for bit.
+ - test-backend-ops -b Vulkan0 -o MUL_MAT_SCALE (new: q8_0 / q6_K / f32 / f16 / bf16, 1 to
+   64 columns): 27/27; -o MUL_MAT 2897/2897; -o MUL_MAT_ID 1302/1302
+ - llama-server on Qwen4-35B-A3B UD-IQ3_S, MTP 1 draft, temperature 0, 512 tokens, quick
+   and italiano prompts: answers byte-identical to the previous commit (4/4)
+ - GGML_VK_PERF_LOGGER dispatches per token: 1867 -> 1786 (no drafts), 2138 -> 2057 (MTP
+   verification graph); SCALE 93 -> 12, op time 7.85 -> 7.64 ms per token
+---
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |  1 +
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |  1 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 43 ++++++++++++++++-
+ .../vulkan-shaders/mul_mat_vec_base.glsl      | 12 ++++-
+ .../vulkan-shaders/mul_mat_vec_iface.glsl     |  2 +
+ tests/test-backend-ops.cpp                    | 46 +++++++++++++++++++
+ 6 files changed, 103 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index d9ab99b..ef677f3 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -71,6 +71,7 @@ struct vk_mat_vec_push_constants {
+     uint32_t ne12;
+     uint32_t broadcast2;
+     uint32_t broadcast3;
++    float    scale; // with MAT_VEC_FUSION_FLAGS_SCALE_CONST: every result is multiplied by it (a fused SCALE)
+ };
+ 
+ struct vk_mat_vec_p021_push_constants {
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 48df1b9..02c1eac 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1217,6 +1217,7 @@ typedef std::vector<vk_submission> vk_sequence;
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE 0x10
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
++#define MAT_VEC_FUSION_FLAGS_SCALE_CONST 0x80
+ 
+ struct vk_staging_memcpy {
+     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 2fc6dae..75a2d20 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -8111,7 +8111,12 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     uint32_t fusion_flags = 0;
+ 
+     vk_subbuffer d_F0 = d_D;
+-    if (ctx->num_additional_fused_ops > 0) {
++    float scale_const = 1.0f;
++    if (ctx->num_additional_fused_ops > 0 && cgraph->nodes[node_idx + 1]->op == GGML_OP_SCALE) {
++        // MUL_MAT + SCALE (ggml_vk_can_fuse): the shader multiplies the finished dot products
++        scale_const = ggml_get_op_params_f32(cgraph->nodes[node_idx + 1], 0);
++        fusion_flags |= MAT_VEC_FUSION_FLAGS_SCALE_CONST;
++    } else if (ctx->num_additional_fused_ops > 0) {
+         const ggml_tensor * add = cgraph->nodes[node_idx + 1];
+         const ggml_tensor * bias = add->src[0] == dst ? add->src[1] : add->src[0];
+ 
+@@ -8148,6 +8153,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+             stride_batch_x, stride_batch_y, stride_batch_d,
+             fusion_flags, base_work_group_y,
+             (uint32_t)ne02, (uint32_t)ne12, (uint32_t)r2, (uint32_t)r3,
++            scale_const,
+         };
+         ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
+                                   {
+@@ -16029,6 +16035,35 @@ bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgr
+         }
+     }
+ 
++    if (ops.size() == 2 && ops.begin()[0] == GGML_OP_MUL_MAT && ops.begin()[1] == GGML_OP_SCALE) {
++        // the mat-vec shaders multiply their finished dot products by the scale (MAT_VEC_FUSION_FLAGS_SCALE_CONST)
++        const ggml_tensor *mul   = cgraph->nodes[node_idx];
++        const ggml_tensor *scale = cgraph->nodes[node_idx + 1];
++
++        if (scale->src[0] != mul || ggml_get_op_params_f32(scale, 1) != 0.0f) {
++            return false;
++        }
++        // mat-vec only, as for the bias: one row, or up to ggml_vk_mul_mat_vec_max_cols columns of one batch
++        if (ggml_nrows(mul) != 1 &&
++            !(mul->ne[1] <= ggml_vk_mul_mat_vec_max_cols(ctx->device) && mul->ne[2] * mul->ne[3] == 1 &&
++              mul->src[1] && mul->src[1]->ne[2] * mul->src[1]->ne[3] == 1)) {
++            return false;
++        }
++        // the dense mat-vec path of ggml_vk_mul_mat, not the permuted or non-contiguous f16 ones (p021, nc), which take a
++        // fused node as a bias
++        const ggml_tensor *w = mul->src[0];
++        if (!ggml_is_contiguous(w) ||
++            !(w->type == GGML_TYPE_F32 || w->type == GGML_TYPE_F16 || w->type == GGML_TYPE_BF16 || w->type == GGML_TYPE_F8_E4M3 || ggml_is_quantized(w->type))) {
++            return false;
++        }
++        // the result is written where the SCALE's would be: same type, shape and strides, and a binding the shader can address
++        if (mul->type != GGML_TYPE_F32 || scale->type != GGML_TYPE_F32 ||
++            !ggml_are_same_shape(mul, scale) || !ggml_are_same_stride(mul, scale) ||
++            get_misalign_bytes(ctx, scale) != 0) {
++            return false;
++        }
++    }
++
+     auto const &mmid_mul_ok = [&](const ggml_tensor *mmid, const ggml_tensor *mul) {
+         const ggml_tensor *scale = mul->src[1];
+ 
+@@ -16834,6 +16869,11 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 fusion_string = "MUL_MAT_ADD";
+                 op_srcs_fused_elementwise[0] = false;
+                 op_srcs_fused_elementwise[1] = true;
++            } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_SCALE })) {
++                ctx->num_additional_fused_ops = 1;
++                fusion_string = "MUL_MAT_SCALE";
++                op_srcs_fused_elementwise[0] = false;
++                op_srcs_fused_elementwise[1] = true;
+             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_MUL_MAT_ID, GGML_OP_ADD_ID, GGML_OP_MUL })) {
+                 ctx->num_additional_fused_ops = 2;
+                 fusion_string = "MUL_MAT_ID_ADD_ID_MUL";
+@@ -17401,6 +17441,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                     !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_RMS_NORM && graph->nodes[j]->op == GGML_OP_SCALE && empty_or_scheduled_between(c+1, j)) &&
+                     !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_UNARY && graph->nodes[j]->op == GGML_OP_MUL && empty_or_scheduled_between(c+1, j)) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT && graph->nodes[j]->op == GGML_OP_ADD) &&
++                    !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT && graph->nodes[j]->op == GGML_OP_SCALE) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT_ID && graph->nodes[j]->op == GGML_OP_ADD_ID) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT_ID && graph->nodes[j]->op == GGML_OP_MUL) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_ADD && graph->nodes[j]->op == GGML_OP_ADD) &&
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+index 28b3ffc..23cdce7 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+@@ -36,6 +36,7 @@ layout (push_constant) uniform parameter
+     uint ne12;
+     uint broadcast2;
+     uint broadcast3;
++    float scale;
+ #endif
+ } p;
+ 
+@@ -99,10 +100,19 @@ layout (constant_id = 2) const uint NUM_COLS = 1;
+ #else
+ #define WEIGHT_SCALE_INDEX(row) (((p.fusion_flags & MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC) != 0) ? (row) : 0u)
+ #endif
++#ifdef MUL_MAT_ID
++#define APPLY_SCALE_CONST(acc)
++#else
++#define APPLY_SCALE_CONST(acc) \
++    if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE_CONST) != 0) { \
++        (acc) *= FLOAT_TYPE(p.scale); \
++    }
++#endif
+ #define APPLY_WEIGHT_SCALE(acc, row) \
+     if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE) != 0) { \
+         (acc) *= FLOAT_TYPE(data_fuse0[WEIGHT_SCALE_INDEX(row)]); \
+-    }
++    } \
++    APPLY_SCALE_CONST(acc)
+ 
+ #ifdef USE_SUBGROUP_ADD_NO_SHMEM
+ void reduce_result(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offset, const in uint32_t first_row, const in uint32_t num_rows, const in uint32_t tid) {
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl
+index 19fefd5..fc50381 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl
+@@ -9,6 +9,8 @@
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE 0x10
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
++// dense only: the results are multiplied by the push constant `scale` (a SCALE op, without bias, fused after the matmul)
++#define MAT_VEC_FUSION_FLAGS_SCALE_CONST 0x80
+ 
+ layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
+ #if defined(A_TYPEV4)
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index fe511f6..9fd825f 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -4684,6 +4684,42 @@ struct test_unary_mul : public test_case {
+     }
+ };
+ 
++// GGML_OP_MUL_MAT + GGML_OP_SCALE: the 1/hc scale of the qwen4exp hyper-connection matmul, which the Vulkan mat-vec shaders
++// apply to their results
++struct test_mul_mat_scale : public test_case {
++    const ggml_type type_a;
++    const int64_t m;
++    const int64_t n;
++    const int64_t k;
++    const float scale;
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "MUL_MAT_SCALE";
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    double max_nmse_err() override { return 5e-4; }
++
++    std::string vars() override {
++        return VARS_TO_STR5(type_a, m, n, k, scale);
++    }
++
++    test_mul_mat_scale(ggml_type type_a, int64_t m, int64_t n, int64_t k, float scale = 0.25f)
++        : type_a(type_a), m(m), n(n), k(k), scale(scale) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * a = ggml_new_tensor_2d(ctx, type_a, k, m);
++        ggml_set_name(a, "a");
++        ggml_tensor * b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
++        ggml_set_name(b, "b");
++        ggml_tensor * out = ggml_scale(ctx, ggml_mul_mat(ctx, a, b), scale);
++        ggml_set_name(out, "out");
++        return out;
++    }
++};
++
+ // GGML_OP_ADD + GGML_OP_UNARY(SILU|SIGMOID|SOFTPLUS) + GGML_OP_MUL with the ADD's bias and
+ // the MUL's scale broadcast over dim 0: the delta-net alpha gate, softplus(alpha + dt) * a_coeff.
+ struct test_add_unary_mul : public test_case {
+@@ -12323,6 +12359,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         }
+     }
+ 
++    // fused mat-vec + scale: the 1/hc scale of the qwen4exp hyper-connection matmuls (q8_0 [260 x 8192], q6_K, f32), for the
++    // columns of a decode and of the MTP verification batch, and a matrix-matrix one
++    for (ggml_type type_a : { GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16 }) {
++        for (int64_t n : { 1, 2, 4, 8, 64 }) {
++            test_cases.emplace_back(new test_mul_mat_scale(type_a, 260, n, 1024));
++        }
++    }
++    test_cases.emplace_back(new test_mul_mat_scale(GGML_TYPE_Q8_0, 260, 1, 8192));
++    test_cases.emplace_back(new test_mul_mat_scale(GGML_TYPE_Q8_0, 260, 2, 8192, 0.5f));
++
+     // fused add + unary + mul: the delta-net alpha gate, bias and scale broadcast over dim 0
+     for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_SIGMOID, GGML_UNARY_OP_SOFTPLUS }) {
+         test_cases.emplace_back(new test_add_unary_mul(op, GGML_TYPE_F32, { 32, 7, 1, 1 }));
+-- 
+2.56.0
+

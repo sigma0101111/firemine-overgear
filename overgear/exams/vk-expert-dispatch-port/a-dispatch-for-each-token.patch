@@ -1,0 +1,130 @@
+The weights are in the product's dispatch for every number of tokens, and the results are right, but there is still a
+dispatch for each token: the shader is given the token where the loop used to give it. The perf logger times the node,
+so it sees no difference.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index d9ab99b..d24f22b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -120,6 +120,7 @@ struct vk_mat_vec_id_push_constants {
+     uint32_t nei0;
+     uint32_t ne11;
+     uint32_t nbi1;
++    uint32_t token;
+ };
+ 
+ struct vk_flash_attn_push_constants {
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 77dc9be..a6e61c8 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -9247,24 +9247,25 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
+         }
+     }
+ 
+-    // One dispatch for every token: the shader takes the token from gl_WorkGroupID.y / nei0, so the experts of the
+-    // 4 tokens of an MTP verification run in one dispatch instead of 4.
+-    const vk_mat_vec_id_push_constants pc = {
+-        (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
+-        stride_batch_x, stride_batch_y, (uint32_t)(ne20 * ne21),
+-        fusion_flags,
+-        (uint32_t)nei0, (uint32_t)ne11, nbi1
+-    };
+-    ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
+-        {
+-            d_X,
+-            d_Y,
+-            d_D,
+-            d_F0,
+-            d_F1,
+-            d_ids,
+-        },
+-        pc, { groups_x, (uint32_t)(nei0 * nei1), groups_z });
++    // One dispatch for each token, which finds its weights by its number
++    for (uint32_t token = 0; token < nei1; ++token) {
++        const vk_mat_vec_id_push_constants pc = {
++            (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
++            stride_batch_x, stride_batch_y, (uint32_t)(ne20 * ne21),
++            fusion_flags,
++            (uint32_t)nei0, (uint32_t)ne11, nbi1, token
++        };
++        ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
++            {
++                d_X,
++                d_Y,
++                d_D,
++                d_F0,
++                d_F1,
++                d_ids,
++            },
++            pc, { groups_x, (uint32_t)nei0, groups_z });
++    }
+ 
+     if (x_non_contig) {
+         ctx->prealloc_x_need_sync = true;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+index 28b3ffc..0b0372d 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+@@ -30,6 +30,7 @@ layout (push_constant) uniform parameter
+     uint nei0;
+     uint ne11;
+     uint nbi1;
++    uint token;
+ #else
+     uint base_work_group_y;
+     uint ne02;
+@@ -46,9 +47,8 @@ bool expert_skip; // an id of -1 skips the slot, the result row is zeroed
+ 
+ void get_offsets(out uint a_offset, out uint b_offset, out uint d_offset) {
+ #ifdef MUL_MAT_ID
+-    // one dispatch covers every token: y = token * nei0 + expert slot
+-    const uint expert_i0 = gl_WorkGroupID.y % p.nei0;
+-    const uint expert_i1 = gl_WorkGroupID.y / p.nei0;
++    const uint expert_i0 = gl_WorkGroupID.y;
++    const uint expert_i1 = p.token;
+ #else
+     const uint batch_idx = gl_WorkGroupID.y + p.base_work_group_y;
+ #endif
+@@ -121,11 +121,11 @@ void reduce_result(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t
+                     temp[j][n] += FLOAT_TYPE(data_fuse0[expert_id*p.stride_d + first_row + n]);
+                 }
+                 if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE0) != 0) {
+-                    const uint expert_i0 = gl_GlobalInvocationID.y;
++                    const uint expert_i0 = p.token * p.nei0 + gl_GlobalInvocationID.y;
+                     temp[j][n] *= FLOAT_TYPE(data_fuse0[expert_i0]);
+                 }
+                 if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE1) != 0) {
+-                    const uint expert_i0 = gl_GlobalInvocationID.y;
++                    const uint expert_i0 = p.token * p.nei0 + gl_GlobalInvocationID.y;
+                     temp[j][n] *= FLOAT_TYPE(data_fuse1[expert_i0]);
+                 }
+                 if (expert_skip) {
+@@ -180,11 +180,11 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
+                     temp[j][n] += FLOAT_TYPE(data_fuse0[expert_id*p.stride_d + first_row + n]);
+                 }
+                 if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE0) != 0) {
+-                    const uint expert_i0 = gl_GlobalInvocationID.y;
++                    const uint expert_i0 = p.token * p.nei0 + gl_GlobalInvocationID.y;
+                     temp[j][n] *= FLOAT_TYPE(data_fuse0[expert_i0]);
+                 }
+                 if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE1) != 0) {
+-                    const uint expert_i0 = gl_GlobalInvocationID.y;
++                    const uint expert_i0 = p.token * p.nei0 + gl_GlobalInvocationID.y;
+                     temp[j][n] *= FLOAT_TYPE(data_fuse1[expert_i0]);
+                 }
+                 if (expert_skip) {
+@@ -229,11 +229,11 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
+                     tmpsh[j][n][0] += FLOAT_TYPE(data_fuse0[expert_id*p.stride_d + first_row + n]);
+                 }
+                 if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE0) != 0) {
+-                    const uint expert_i0 = gl_GlobalInvocationID.y;
++                    const uint expert_i0 = p.token * p.nei0 + gl_GlobalInvocationID.y;
+                     tmpsh[j][n][0] *= FLOAT_TYPE(data_fuse0[expert_i0]);
+                 }
+                 if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SCALE1) != 0) {
+-                    const uint expert_i0 = gl_GlobalInvocationID.y;
++                    const uint expert_i0 = p.token * p.nei0 + gl_GlobalInvocationID.y;
+                     tmpsh[j][n][0] *= FLOAT_TYPE(data_fuse1[expert_i0]);
+                 }
+                 if (expert_skip) {

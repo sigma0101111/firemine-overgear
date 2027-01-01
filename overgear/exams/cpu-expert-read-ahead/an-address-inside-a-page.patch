@@ -1,0 +1,22 @@
+The hint gets the address of the expert as it is. The kernel takes only the address of a page, so it refuses the call
+and reads nothing, and nobody looks at what it returns.
+
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index d3fc57d..3bf7357 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1829,13 +1829,12 @@ static void ggml_compute_forward_mul_mat_id(
+         // most one read-ahead window per call), queues all those reads at once. Values do not change: the hint only decides when the
+         // pages are read.
+         if (ggml_cpu_moe_willneed()) {
+-            const uintptr_t page = 4096;
+             const uintptr_t step = 4u << 20; // the kernel reads at most one read-ahead window per call
+             for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+                 if (matrix_row_counts[cur_a] == 0) {
+                     continue;
+                 }
+-                const uintptr_t beg = (uintptr_t) ((const char *) src0->data + (size_t) cur_a*nb02) & ~(page - 1);
++                const uintptr_t beg = (uintptr_t) ((const char *) src0->data + (size_t) cur_a*nb02);
+                 const uintptr_t end = (uintptr_t) ((const char *) src0->data + (size_t) (cur_a + 1)*nb02);
+                 for (uintptr_t p = beg; p < end; p += step) {
+                     madvise((void *) p, (size_t) MIN(step, end - p), MADV_WILLNEED);

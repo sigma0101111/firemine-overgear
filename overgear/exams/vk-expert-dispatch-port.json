@@ -1,0 +1,110 @@
+{
+ "id": "vk-expert-dispatch-port",
+ "kind": "port",
+ "family": "llama",
+ "flavour": "vulkan",
+ "base_patches": [
+  "0001-mtp-draft-among-a-list-of-token-ids-LLAMA_MTP_DRAFT_.patch"
+ ],
+ "answer": "scripts/llama-patches/0002-vulkan-one-mat-vec-id-dispatch-for-every-token.patch",
+ "change": "old-version.patch",
+ "files_hint": [
+  "ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h",
+  "ggml/src/ggml-vulkan/ggml-vulkan.cpp",
+  "ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl"
+ ],
+ "checks": [
+  {
+   "name": "expert-mat-mul-numerics",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "MUL_MAT_ID,MUL_MAT_ID_FUSION"
+   ],
+   "gpu": true,
+   "took_effect": false,
+   "timeout_s": 1800,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}"
+   },
+   "expect": {
+    "exit": 0
+   }
+  },
+  {
+   "name": "weights-in-the-expert-dispatch",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "MUL_MAT_ID_FUSION",
+    "-p",
+    "n_mats=128,n_used=8,b=0,m=768,n=4,k=2048,o=1,mul=1"
+   ],
+   "gpu": true,
+   "took_effect": true,
+   "base_exit": 0,
+   "base_stdout_matches": "^MUL: \\d+ x ",
+   "timeout_s": 900,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}",
+    "GGML_VK_PERF_LOGGER": "1"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "MUL_MAT_ID \\S+ m=768 n=8 k=2048 n_expert=128 batch=4: \\d+ x ",
+    "count": {
+     "pattern": "^MUL: \\d+ x ",
+     "max": 0
+    }
+   }
+  },
+  {
+   "name": "one-dispatch-for-the-experts-of-every-token",
+   "argv": [
+    "sh",
+    "-c",
+    "cc -O2 -shared -fPIC -o vk_dispatches.so \"$1\" || { echo 'vk_dispatches.c did not compile: nothing was measured'; exit 2; }; shift; LD_PRELOAD=\"$PWD/vk_dispatches.so\" exec \"$@\"",
+    "sh",
+    "{repo}/overgear/native/vk_dispatches.c",
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "MUL_MAT_ID_FUSION",
+    "-p",
+    "n_mats=128,n_used=8,b=0,m=768,n=4,k=2048,o=1,mul=1"
+   ],
+   "gpu": true,
+   "took_effect": true,
+   "base_exit": 0,
+   "base_stdout_matches": "\\[dispatch\\] \\d+ 8 1$",
+   "sources": [
+    "overgear/native/vk_dispatches.c"
+   ],
+   "timeout_s": 900,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "\\[dispatch\\] \\d+ (32 1|8 4|4 8)$",
+    "count": {
+     "pattern": "\\[dispatch\\] \\d+ 8 1$",
+     "max": 0
+    }
+   }
+  }
+ ],
+ "wrong": [
+  "a-dispatch-for-each-token.patch"
+ ],
+ "speed": null,
+ "verified": null
+}

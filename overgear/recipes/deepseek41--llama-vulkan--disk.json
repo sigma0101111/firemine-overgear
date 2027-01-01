@@ -1,0 +1,269 @@
+{
+  "schema": 2,
+  "key": {
+    "arch": "deepseek41",
+    "engine": "llama-vulkan",
+    "memory": "disk"
+  },
+  "entries": [
+    {
+      "campaign": "ds41-iq1s",
+      "measured": "2026-12-29T02:22:15+01:00",
+      "values_measured": null,
+      "patches_measured": null,
+      "cures_measured": "2026-12-29T02:22:15+01:00",
+      "model": "DeepSeek-V4.1-Flash-1214",
+      "traits": {
+        "moe": true,
+        "drafter": "none",
+        "swa": false
+      },
+      "weights_bytes": 232973761824,
+      "format": "IQ4_NL",
+      "context": 524288,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": null,
+      "base": null,
+      "base_gap_pct": {},
+      "values": [],
+      "patches": [],
+      "cures": [
+        {
+          "cure": "GGML_CPU_MOE_WILLNEED=1",
+          "key": "arm GGML_CPU_MOE_WILLNEED",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "s1",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 43.67,
+            "u5": 45.27
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch added (one of 7 parts that changed together in series s3: nothing tells the parts apart)",
+          "key": "port 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch",
+            "port 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch",
+            "port 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch",
+            "port 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch",
+            "port 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch",
+            "arm LLAMA_UBATCH_SHORT"
+          ],
+          "series": "s3",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 12.33,
+            "u5": 13.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch added (one of 7 parts that changed together in series s3: nothing tells the parts apart)",
+          "key": "port 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch",
+            "port 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch",
+            "port 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch",
+            "port 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch",
+            "port 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch",
+            "arm LLAMA_UBATCH_SHORT"
+          ],
+          "series": "s3",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 12.33,
+            "u5": 13.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch added (one of 7 parts that changed together in series s3: nothing tells the parts apart)",
+          "key": "port 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch",
+            "port 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch",
+            "port 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch",
+            "port 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch",
+            "port 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch",
+            "arm LLAMA_UBATCH_SHORT"
+          ],
+          "series": "s3",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 12.33,
+            "u5": 13.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch added (one of 7 parts that changed together in series s3: nothing tells the parts apart)",
+          "key": "port 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch",
+            "port 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch",
+            "port 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch",
+            "port 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch",
+            "port 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch",
+            "arm LLAMA_UBATCH_SHORT"
+          ],
+          "series": "s3",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 12.33,
+            "u5": 13.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch added (one of 7 parts that changed together in series s3: nothing tells the parts apart)",
+          "key": "port 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch",
+            "port 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch",
+            "port 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch",
+            "port 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch",
+            "port 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch",
+            "arm LLAMA_UBATCH_SHORT"
+          ],
+          "series": "s3",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 12.33,
+            "u5": 13.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch added (one of 7 parts that changed together in series s3: nothing tells the parts apart)",
+          "key": "port 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch",
+            "port 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch",
+            "port 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch",
+            "port 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch",
+            "port 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch",
+            "arm LLAMA_UBATCH_SHORT"
+          ],
+          "series": "s3",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 12.33,
+            "u5": 13.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "LLAMA_UBATCH_SHORT=1024:393216,2048:180224 (one of 7 parts that changed together in series s3: nothing tells the parts apart)",
+          "key": "arm LLAMA_UBATCH_SHORT",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0047-ggml-cpu-iq1_s-and-iq2_xxs-dot-products-with-AVX-512.patch",
+            "port 0048-llama-LLAMA_UBATCH_SHORT-reads-a-prompt-in-larger-st.patch",
+            "port 0049-ggml-cpu-the-threads-share-the-hints-that-read-the-e.patch",
+            "port 0050-vulkan-several-threads-copy-the-experts-of-a-prompt-.patch",
+            "port 0051-llama-vulkan-the-experts-of-a-prompt-are-read-while-.patch",
+            "port 0052-vulkan-an-allocation-waits-for-the-memory-freed-just.patch"
+          ],
+          "series": "s3",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 12.33,
+            "u5": 13.53
+          },
+          "outcome": "faster"
+        }
+      ],
+      "tried": [],
+      "baseline": {
+        "llama-vulkan": {
+          "u2": 3.96,
+          "u5": 3.268
+        }
+      },
+      "adopted": {
+        "engine": "llama-vulkan",
+        "options": {
+          "max_context": 524288
+        },
+        "config_patch": null
+      },
+      "phase_minutes": {
+        "baseline": 81.0,
+        "confirm": 603.0
+      }
+    }
+  ]
+}

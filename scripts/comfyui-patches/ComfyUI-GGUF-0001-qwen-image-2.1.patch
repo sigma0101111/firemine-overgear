@@ -1,0 +1,34 @@
+diff --git a/loader.py b/loader.py
+index 7cefb11..8e4ed69 100644
+--- a/loader.py
++++ b/loader.py
+@@ -9,7 +9,7 @@ import os
+ from .ops import GGMLTensor
+ from .dequant import is_quantized, dequantize_tensor
+ 
+-IMG_ARCH_LIST = {"flux", "sd1", "sdxl", "sd3", "aura", "hidream", "cosmos", "ltxv", "hyvid", "wan", "lumina2", "qwen_image"}
++IMG_ARCH_LIST = {"flux", "sd1", "sdxl", "sd3", "aura", "hidream", "cosmos", "ltxv", "hyvid", "wan", "lumina2", "qwen_image", "qwen_image21"}
+ TXT_ARCH_LIST = {"t5", "t5encoder", "llama", "qwen2vl", "qwen3", "qwen3vl", "gemma3"}
+ VIS_TYPE_LIST = {"clip-vision", "mmproj"}
+ 
+diff --git a/tools/convert.py b/tools/convert.py
+index 5029c87..894752b 100644
+--- a/tools/convert.py
++++ b/tools/convert.py
+@@ -145,7 +145,15 @@ class ModelLumina2(ModelTemplate):
+         ("cap_embedder.1.weight", "context_refiner.0.attention.qkv.weight")
+     ]
+ 
+-arch_list = [ModelFlux, ModelSD3, ModelAura, ModelHiDream, CosmosPredict2, 
++class ModelQwenImage21(ModelTemplate):
++    # firemine: Qwen-Image-2.1, by the keys ComfyUI's model_detection.py checks for "qwen_image21"
++    # (stable-diffusion.cpp GGUFs carry no general.architecture, so the loader identifies them by their tensors)
++    arch = "qwen_image21"
++    keys_detect = [
++        ("txt_in.text_norm.weight", "modulation.1.weight", "transformer_blocks.0.attn.norm_q.weight", "img_in.weight"),
++    ]
++
++arch_list = [ModelQwenImage21, ModelFlux, ModelSD3, ModelAura, ModelHiDream, CosmosPredict2, 
+              ModelLTXV, ModelHyVid, ModelWan, ModelSDXL, ModelSD1, ModelLumina2]
+ 
+ def is_model_arch(model, state_dict):

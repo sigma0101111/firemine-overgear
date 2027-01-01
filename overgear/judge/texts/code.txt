@@ -1,0 +1,55 @@
+#include <stdio.h>
+#include <stdint.h>
+
+/* A ring of the last N readings: the mean is kept, never computed again. */
+#define N 64u
+
+struct ring {
+	int32_t	data[N];
+	uint32_t	next, used;
+	int64_t	sum;
+};
+
+static double ring_push(struct ring *r, int32_t value)
+{
+	if (r->used == N)
+		r->sum -= r->data[r->next];
+	else
+		r->used++;
+	r->data[r->next] = value;
+	r->sum += value;
+	r->next = (r->next + 1) & (N - 1);	// N is a power of two
+	return (double)r->sum / r->used;
+}
+
+int main(void)
+{
+	struct ring r = {0};
+	int32_t value;
+
+	while (scanf("%d", &value) == 1)
+		printf("%d\t%.3f\n", value, ring_push(&r, value));
+	return r.used ? 0 : 1;
+}
+
+# The same in Python, to check the first against:
+from collections import deque
+
+def means(values, size=64):
+    """Yield the mean of the last `size` values, one for each value."""
+    kept = deque(maxlen=size)
+    for value in values:
+        kept.append(value)
+        yield sum(kept) / len(kept)
+
+assert list(means([1, 2, 3, 6], size=2)) == [1.0, 1.5, 2.5, 4.5]
+
+all: ring
+ring: ring.c Makefile
+	$(CC) -O2 -Wall -Wextra -o $@ $<
+	@seq 1 100 | ./ring | tail -n 1 | grep -q '^100	68.500$$' && echo "ok: $@"
+
+SELECT s.name, COUNT(*) AS n, ROUND(AVG(m.value), 2) AS mean
+FROM measure AS m JOIN station AS s ON s.id = m.station_id
+WHERE m.taken_at >= '2026-01-01' AND m.value <> -9999
+GROUP BY s.name HAVING n > 10 ORDER BY mean DESC;

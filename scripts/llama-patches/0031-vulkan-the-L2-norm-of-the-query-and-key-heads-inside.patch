@@ -1,0 +1,496 @@
+From 131bde21a321c9ff2965cd4e5745c3fa39cca65a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 00:54:16 +0100
+Subject: [PATCH 31/36] vulkan: the L2 norm of the query and key heads inside
+ the convolution's dispatch
+
+The RMS_NORM + SCALE of the query and key heads (32 heads of 128 of the
+convolution's result) join the convolution's dispatch (ssm_conv_replay_l2.comp):
+a workgroup is one head of one token, every invocation a channel, so the sum of
+squares goes the way rms_norm.comp's goes for rows of 128 (one value per
+invocation, subgroupAdd, the partial sums of the subgroups), then rms_norm's
+scale and the SCALE's x * s + b; the value heads skip it. The group has the
+views of the silu's result inside it (the dependency tracking skips them) and
+three outputs (history, silu, norm): the overlap check of fused groups takes
+any number of outputs. The builder expands the store of the history behind the
+norm, so that the nodes follow each other.
+
+T = 2 verification graph: 1715 -> 1685 dispatches, 988 -> 987 barriers (the
+stage the norm stood in is taken by the gathers of the pending inputs and the
+sigmoid of beta, which come after the convolution in the graph's order; see the
+last commit of the series). Answers, logprobs and draft counts identical with
+the old arm; test-backend-ops -o CONV_REPLAY 25/25: 8 cases with the norm take this path, 16 the
+convolution's alone, 1 (d_conv = 3) must not fuse.
+---
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |   8 +
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |   4 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 152 +++++++++++++++++-
+ .../vulkan-shaders/ssm_conv_replay_l2.comp    |  86 ++++++++++
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |   1 +
+ src/models/qwen4exp.cpp                       |   8 +-
+ tests/test-backend-ops.cpp                    |  21 ++-
+ 7 files changed, 267 insertions(+), 13 deletions(-)
+ create mode 100644 ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay_l2.comp
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index 2091b27..d9652ad 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -871,6 +871,14 @@ struct vk_op_gdn_gate_push_constants {
+     uint32_t nba1; uint32_t nbd1;
+ };
+ 
++// ssm_conv_replay_l2.comp: ssm_conv_replay.comp's, then the number of channels that are normalized, their token stride, eps, the scale s and bias b
++struct vk_op_ssm_conv_replay_l2_push_constants {
++    uint32_t nr; uint32_t n_t;
++    uint32_t nbw1; uint32_t nbx1; uint32_t nbk1; uint32_t nbc1; uint32_t nbd1;
++    uint32_t n_qk; uint32_t nbn1;
++    float eps; float s; float b;
++};
++
+ struct vk_op_ssm_conv_push_constants {
+     uint32_t nb01, nb02;
+     uint32_t nb11;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 3fc0be9..daea447 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1044,6 +1044,8 @@ struct vk_device_struct {
+     vk_pipeline pipeline_rms_norm_hc_post;
+     // CONCAT of the conv history window and the new columns, its transposed copy, SSM_CONV and SILU (rs_replay), d_conv = 4
+     vk_pipeline pipeline_ssm_conv_replay;
++    // the same and the L2 norm (RMS_NORM, SCALE) of the first channels, heads of 128
++    vk_pipeline pipeline_ssm_conv_replay_l2;
+     // ADD of a bias, SOFTPLUS and MUL by a factor, both per head (the gate of a gated delta net), f32
+     vk_pipeline pipeline_gdn_gate;
+     // the same, with the sum of a MoE layer's experts and its shared expert (a MULTI_ADD of 9 terms) in place of the block's output
+@@ -1489,6 +1491,8 @@ struct ggml_backend_vk_context {
+     // with fused_hc_post_rms_norm: the 8 ADDs of the MoE sum come first (rms_norm_hc_post_sum)
+     bool fused_moe_sum {};
+     bool fused_conv_replay {};
++    // with fused_conv_replay: the RMS_NORM and SCALE of the query and key heads follow the SILU (past empty nodes)
++    bool fused_conv_replay_l2 {};
+     bool fused_gdn_gate {};
+     // RMS_NORM, MUL, SIGMOID, MUL (ggml_vk_can_fuse_rms_norm_gate)
+     bool fused_rms_norm_gate {};
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index ea60dc8..8915096 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3906,6 +3906,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         if (i == 0 && rms_subgroups && device->subgroup_clustered && device->subgroup_shuffle) {
+             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_gate, "rms_norm_gate_f32", rms_norm_gate_f32_len, rms_norm_gate_f32_data, "main", 5, sizeof(vk_op_rms_norm_gate_push_constants), {1, 1, 1}, {block_size}, 1, true, true);
+         }
++        if (i == 0 && rms_subgroups) {
++            ggml_vk_create_pipeline2(device, device->pipeline_ssm_conv_replay_l2, "ssm_conv_replay_l2_f32", ssm_conv_replay_l2_f32_len, ssm_conv_replay_l2_f32_data, "main", 6, sizeof(vk_op_ssm_conv_replay_l2_push_constants), {1, 1, 1}, {block_size}, 1, true, true);
++        }
+         if (i == 2 && rms_subgroups && device->subgroup_clustered && device->subgroup_shuffle) {
+             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_hc_post, "rms_norm_hc_post_f32", rms_norm_hc_post_f32_len, rms_norm_hc_post_f32_data, "main", 7, sizeof(vk_op_rms_norm_hc_post_push_constants), {1, 1, 1}, {block_size}, 1, true, true);
+             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_hc_post_sum, "rms_norm_hc_post_sum_f32", rms_norm_hc_post_sum_f32_len, rms_norm_hc_post_sum_f32_data, "main", 8, sizeof(vk_op_rms_norm_hc_post_push_constants), {1, 1, 1}, {block_size}, 1, true, true);
+@@ -12710,6 +12713,32 @@ static void ggml_vk_gdn_gate(ggml_backend_vk_context * ctx, vk_context& subctx,
+         pc, { pc.n_head * pc.n_t, 1, 1 });
+ }
+ 
++// ggml_vk_conv_replay and the RMS_NORM, SCALE (nodes norm_idx and norm_idx + 1) of the query and key heads (ssm_conv_replay_l2.comp)
++static void ggml_vk_conv_replay_l2(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx, int norm_idx) {
++    ggml_tensor *       concat = cgraph->nodes[node_idx];
++    const ggml_tensor * conv   = cgraph->nodes[node_idx + 3];
++    ggml_tensor *       silu   = cgraph->nodes[node_idx + 4];
++    const ggml_tensor * rms    = cgraph->nodes[norm_idx];
++    ggml_tensor *       scale  = cgraph->nodes[norm_idx + 1];
++    const ggml_tensor * win    = concat->src[0];
++    const ggml_tensor * x      = concat->src[1];
++    const ggml_tensor * kern   = conv->src[1];
++
++    vk_pipeline pipeline = ctx->device->pipeline_ssm_conv_replay_l2;
++    vk_op_ssm_conv_replay_l2_push_constants pc = {
++        (uint32_t)concat->ne[0], (uint32_t)x->ne[1],
++        ggml_vk_nb_elem(win, 1), ggml_vk_nb_elem(x, 1), ggml_vk_nb_elem(kern, 1), ggml_vk_nb_elem(concat, 1), ggml_vk_nb_elem(silu, 1),
++        (uint32_t)(rms->ne[0] * rms->ne[1]), ggml_vk_nb_elem(scale, 2),
++        ggml_get_op_params_f32(rms, 0), ggml_get_op_params_f32(scale, 0), ggml_get_op_params_f32(scale, 1),
++    };
++
++    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
++    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
++        { ggml_vk_tensor_subbuffer(ctx, win, true), ggml_vk_tensor_subbuffer(ctx, x, true), ggml_vk_tensor_subbuffer(ctx, kern, true),
++          ggml_vk_tensor_subbuffer(ctx, concat, true), ggml_vk_tensor_subbuffer(ctx, silu, true), ggml_vk_tensor_subbuffer(ctx, scale, true) },
++        pc, { pc.nr / 128, pc.n_t, 1 });
++}
++
+ static void ggml_vk_op_f32_opt_step_adamw(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst, const vk_op_push_constants&& pc) {
+     const ggml_tensor * x = dst->src[0];
+     const ggml_tensor * g = dst->src[1];
+@@ -14875,6 +14904,10 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+ 
+         break;
+     case GGML_OP_CONCAT:
++        if (ctx->fused_conv_replay_l2) {
++            ggml_vk_conv_replay_l2(ctx, compute_ctx, cgraph, node_idx, node_idx + ctx->num_additional_fused_ops - 1);
++            break;
++        }
+         if (ctx->fused_conv_replay) {
+             ggml_vk_conv_replay(ctx, compute_ctx, cgraph, node_idx);
+             break;
+@@ -16359,6 +16392,73 @@ static bool ggml_vk_can_fuse_gdn_gate(const ggml_backend_vk_context * ctx, const
+     return true;
+ }
+ 
++static bool ggml_vk_is_empty_node(const ggml_tensor * node);
++
++// conv_replay_pattern followed, past empty nodes (the views of the convolution's result), by the RMS_NORM and the SCALE of the
++// query and key heads (the L2 norm of the gated delta net): returns the index of the RMS_NORM, else -1. used (graph_optimize) is
++// the set of nodes already placed
++static int ggml_vk_conv_replay_l2_at(const struct ggml_cgraph * g, int i, const std::vector<bool> * used) {
++    const int n_pat = (int) conv_replay_pattern.size();
++    if (i + n_pat + 2 > g->n_nodes) {
++        return -1;
++    }
++    for (int k = 0; k < n_pat; ++k) {
++        if (g->nodes[i + k]->op != conv_replay_pattern.begin()[k] || (used && (*used)[i + k])) {
++            return -1;
++        }
++    }
++    if (!ggml_check_edges(g, i, conv_replay_edges)) {
++        return -1;
++    }
++    int j = i + n_pat;
++    while (j < g->n_nodes && j < i + n_pat + 6 && ggml_vk_is_empty_node(g->nodes[j])) {
++        ++j;
++    }
++    if (j + 2 > g->n_nodes || g->nodes[j]->op != GGML_OP_RMS_NORM || g->nodes[j + 1]->op != GGML_OP_SCALE ||
++        (used && ((*used)[j] || (*used)[j + 1])) || g->nodes[j + 1]->src[0] != g->nodes[j]) {
++        return -1;
++    }
++    // the norm reads the first channels of the convolution's result
++    const ggml_tensor * x = g->nodes[j]->src[0];
++    return x->view_src == g->nodes[i + n_pat - 1] ? j : -1;
++}
++
++// ggml_vk_conv_replay_l2_at with the shapes: the convolution's silu [nr, n_t], the norm over heads of 128 of its first channels, a
++// contiguous result
++static bool ggml_vk_can_fuse_conv_replay_l2(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx, int rms_idx) {
++    if (!ctx->device->pipeline_ssm_conv_replay_l2 || !ggml_vk_can_fuse_conv_replay(ctx, cgraph, node_idx)) {
++        return false;
++    }
++    constexpr int n_pat = 5; // conv_replay_pattern
++    int     idxs[n_pat + 2];
++    ggml_op ops[n_pat + 2];
++    for (int k = 0; k < n_pat; ++k) {
++        idxs[k] = node_idx + k;
++        ops[k]  = conv_replay_pattern.begin()[k];
++    }
++    idxs[n_pat] = rms_idx;         ops[n_pat]     = GGML_OP_RMS_NORM;
++    idxs[n_pat + 1] = rms_idx + 1; ops[n_pat + 1] = GGML_OP_SCALE;
++    const int outputs[] = { node_idx, node_idx + n_pat - 1, rms_idx + 1 };
++    if (!ggml_can_fuse_subgraph_ext(cgraph, idxs, n_pat + 2, ops, outputs, 3)) {
++        return false;
++    }
++    const ggml_tensor * silu  = cgraph->nodes[node_idx + n_pat - 1];
++    const ggml_tensor * rms   = cgraph->nodes[rms_idx];
++    const ggml_tensor * scale = cgraph->nodes[rms_idx + 1];
++    const ggml_tensor * x     = rms->src[0];
++    const int64_t nr = silu->ne[0];
++    const int64_t nt = silu->ne[1];
++    if (rms->type != GGML_TYPE_F32 || scale->type != GGML_TYPE_F32 || x->type != GGML_TYPE_F32 ||
++        rms->ne[0] != 128 || rms->ne[3] != 1 || nr % 128 != 0 || rms->ne[1] * 128 > nr || rms->ne[2] != nt ||
++        x->ne[0] != 128 || x->ne[1] != rms->ne[1] || x->ne[2] != nt || x->nb[0] != sizeof(float) || x->nb[1] != 128 * sizeof(float) ||
++        x->nb[2] != silu->nb[1] || x->view_offs != 0 ||
++        !ggml_is_contiguous(scale) || !ggml_are_same_shape(rms, scale) ||
++        nt > (int64_t) ctx->device->properties.limits.maxComputeWorkGroupCount[1]) {
++        return false;
++    }
++    return scale->buffer != nullptr && get_misalign_bytes(ctx, scale) == 0;
++}
++
+ static bool ggml_vk_is_empty_node(const ggml_tensor * node) {
+     return node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_VIEW || node->op == GGML_OP_PERMUTE;
+ }
+@@ -17413,6 +17513,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_hc_post_rms_norm = false;
+         ctx->fused_moe_sum = false;
+         ctx->fused_conv_replay = false;
++        ctx->fused_conv_replay_l2 = false;
+         ctx->fused_gdn_gate = false;
+         ctx->fused_silu_rows = false;
+         ctx->fused_rms_norm_gate = false;
+@@ -17440,6 +17541,15 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_gdn_gate = true;
+                 fusion_string = "GDN_GATE";
+                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
++            } else if (const int rms_idx = ggml_vk_conv_replay_l2_at(cgraph, i, nullptr);
++                       rms_idx >= 0 && ggml_vk_can_fuse_conv_replay_l2(ctx, cgraph, i, rms_idx)) {
++                ctx->num_additional_fused_ops = rms_idx + 1 - i;
++                ctx->fused_conv_replay = true;
++                ctx->fused_conv_replay_l2 = true;
++                // the concat's result (the history to store) and the silu's (the values) are outputs as well as the norm's
++                ctx->fused_ops_write_mask |= (1 << 0) | (1 << (int) (conv_replay_pattern.size() - 1));
++                fusion_string = "CONV_REPLAY_L2";
++                std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
+             } else if (ggml_vk_can_fuse_conv_replay(ctx, cgraph, i)) {
+                 ctx->num_additional_fused_ops = conv_replay_pattern.size() - 1;
+                 ctx->fused_conv_replay = true;
+@@ -17683,19 +17793,20 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         // Check whether fusion would overwrite src operands while they're still in use.
+         // If so, disable fusion.
+         if (ctx->num_additional_fused_ops) {
+-            // There are up to two output nodes - topk_moe has two.
++            // There are up to three output nodes - topk_moe has two, the convolution of the replay path three.
+             uint32_t bits = ctx->fused_ops_write_mask & ~(1 << ctx->num_additional_fused_ops);
+-            ggml_tensor *output_nodes[2] {};
++            ggml_tensor *output_nodes[3] {};
+             output_nodes[0] = cgraph->nodes[i + ctx->num_additional_fused_ops];
+-            if (bits) {
+-                int output_idx = find_first_set(bits);
+-                GGML_ASSERT(bits == (1u << output_idx));
+-                output_nodes[1] = cgraph->nodes[i + output_idx];
++            for (int o = 1; bits; ++o) {
++                const int output_idx = find_first_set(bits);
++                GGML_ASSERT(o < 3);
++                output_nodes[o] = cgraph->nodes[i + output_idx];
++                bits &= ~(1u << output_idx);
+             }
+ 
+             bool need_disable = false;
+ 
+-            for (int j = 0; j < 2; ++j) {
++            for (int j = 0; j < 3; ++j) {
+                 ggml_tensor *dst = output_nodes[j];
+                 if (!dst) {
+                     continue;
+@@ -17735,6 +17846,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_hc_post_rms_norm = false;
+                 ctx->fused_moe_sum = false;
+                 ctx->fused_conv_replay = false;
++                ctx->fused_conv_replay_l2 = false;
+                 ctx->fused_gdn_gate = false;
+                 ctx->fused_silu_rows = false;
+                 ctx->fused_rms_norm_gate = false;
+@@ -18010,6 +18122,31 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+             keep_pattern(rms_norm_mul_sigmoid_mul_pattern);
+             continue;
+         }
++        if (const int rms_idx = ggml_vk_conv_replay_l2_at(graph, first_unused, &used); rms_idx >= 0) {
++            const int last = rms_idx + 1;
++            std::set<ggml_tensor *> seen;
++            for (int g = first_unused; g <= last; ++g) {
++                ggml_tensor * node = graph->nodes[g];
++                for (uint32_t s = 0; s < GGML_MAX_SRC; ++s) {
++                    ggml_tensor * src = node->src[s];
++                    if (src && seen.insert(src).second) {
++                        params->add_alloc_dep(params->user_data, src, graph->nodes[last]);
++                    }
++                }
++                seen.insert(node);
++            }
++            for (int g = first_unused; g <= last; ++g) {
++                if (!used[g]) { // the empty nodes in between may be placed already
++                    new_order.push_back(graph->nodes[g]);
++                    used_node_set.insert(graph->nodes[g]);
++                    used[g] = true;
++                }
++            }
++            while (first_unused < graph->n_nodes && used[first_unused]) {
++                first_unused++;
++            }
++            continue;
++        }
+         if (match_pattern(gdn_gate_pattern, first_unused) && ggml_check_edges(graph, first_unused, gdn_gate_edges) &&
+             ggml_get_unary_op(graph->nodes[first_unused + 1]) == GGML_UNARY_OP_SOFTPLUS) {
+             add_pattern_alloc_deps(gdn_gate_pattern, first_unused + (int) gdn_gate_pattern.size() - 1);
+@@ -18128,6 +18265,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 match_pattern(hc_post_sigmoid_gate_pattern, j) ||
+                 match_pattern(hc_post_sigmoid_gate_rms_norm_pattern, j) ||
+                 ggml_vk_moe_sum_hc_post_at(graph, j, &used) >= 0 ||
++                ggml_vk_conv_replay_l2_at(graph, j, &used) >= 0 ||
+                 (match_pattern(conv_replay_pattern, j) && ggml_check_edges(graph, j, conv_replay_edges)) ||
+                 (match_pattern(gdn_gate_pattern, j) && ggml_check_edges(graph, j, gdn_gate_edges) && ggml_get_unary_op(graph->nodes[j + 1]) == GGML_UNARY_OP_SOFTPLUS) ||
+                 match_pattern(rms_norm_mul_sigmoid_mul_pattern, j)) {
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay_l2.comp b/ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay_l2.comp
+new file mode 100644
+index 0000000..b88e225
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/ssm_conv_replay_l2.comp
+@@ -0,0 +1,86 @@
++#version 450
++
++#extension GL_EXT_control_flow_attributes : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_arithmetic : require
++
++#include "types.glsl"
++
++// ssm_conv_replay.comp (the convolution of the replay path: concat, transpose, ssm_conv, silu) and the L2 norm of the first
++// n_qk channels (the query and key heads of the gated delta net) that follows it: RMS_NORM of each head of 128 channels, then
++// the SCALE (rms_norm.comp's RMS_NORM_SCALE: scale * x, then * s + b). A workgroup is one head of 128 channels of one token, every
++// invocation a channel, so the sum of squares goes the way rms_norm.comp's goes for rows of 128 (one value per invocation,
++// subgroupAdd, then the partial sums of the subgroups); the heads that are not normalized (the values) skip it. The normalized
++// result is written to its own tensor, as the SCALE's dst.
++
++layout(constant_id = 0) const uint BLOCK_SIZE = 128;
++
++layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
++
++layout(binding = 0) readonly buffer Win  { float win[]; };    // [nr, 3], nbw1 apart
++layout(binding = 1) readonly buffer X    { float xin[]; };    // [nr, n_t], nbx1 apart
++layout(binding = 2) readonly buffer Kern { float kern[]; };   // [4, nr], nbk1 apart
++layout(binding = 3) writeonly buffer Cols { float cols[]; };  // [nr, 3 + n_t], nbc1 apart
++layout(binding = 4) writeonly buffer Dst { float dst[]; };    // silu(conv): [nr, n_t], nbd1 apart
++layout(binding = 5) writeonly buffer Nrm { float nrm[]; };    // the normalized heads: [n_qk, n_t], nbn1 apart
++
++layout(push_constant) uniform PushConstants {
++    uint nr; uint n_t;
++    uint nbw1; uint nbx1; uint nbk1; uint nbc1; uint nbd1;
++    uint n_qk; uint nbn1;
++    float eps; float s; float b;
++};
++
++shared float sumsh[BLOCK_SIZE];
++
++void main() {
++    const uint tid = gl_LocalInvocationID.x;
++    const uint c   = gl_WorkGroupID.x * BLOCK_SIZE + tid;
++    const uint t   = gl_WorkGroupID.y;
++
++    // column m of [window | x]
++    float v[4];
++    [[unroll]] for (uint k = 0; k < 4; ++k) {
++        const uint m = t + k;
++        v[k] = m < 3 ? win[m * nbw1 + c] : xin[(m - 3) * nbx1 + c];
++    }
++
++    const uint kb = c * nbk1;
++    float sum = dot(vec4(v[0], v[1], v[2], v[3]), vec4(kern[kb], kern[kb + 1], kern[kb + 2], kern[kb + 3]));
++    sum = sum / (1.0f + exp(-sum));
++    dst[t * nbd1 + c] = sum;
++
++    // the concat: this token's column, and the window by the first token
++    cols[(3 + t) * nbc1 + c] = xin[t * nbx1 + c];
++    if (t == 0) {
++        [[unroll]] for (uint j = 0; j < 3; ++j) {
++            cols[j * nbc1 + c] = win[j * nbw1 + c];
++        }
++    }
++
++    if (c < n_qk) { // uniform in the workgroup: n_qk is a multiple of BLOCK_SIZE
++        float ss = 0.0f;
++        ss += sum * sum;
++        ss = subgroupAdd(ss);
++        if (subgroupElect()) {
++            sumsh[gl_SubgroupID] = ss;
++        }
++        barrier();
++        ss = 0.0f;
++        if (gl_NumSubgroups <= 4) { // fast path to skip the 2nd subgroupAdd
++            [[unroll]] for (uint i = 0; i < gl_NumSubgroups; ++i) {
++                ss += sumsh[i];
++            }
++        } else {
++            for (uint i = gl_SubgroupInvocationID; i < gl_NumSubgroups; i += gl_SubgroupSize) {
++                ss += sumsh[i];
++            }
++            ss = subgroupAdd(ss);
++        }
++        const float mean = ss / float(BLOCK_SIZE);
++        const float scale = inversesqrt(mean + eps);
++        float value = scale * sum;
++        value = value * s + b;
++        nrm[t * nbn1 + c] = value;
++    }
++}
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index c94fc6e..c13817c 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1119,6 +1119,7 @@ void process_shaders() {
+     string_to_spv("dsv4_hc_pre_f32",  "dsv4_hc_pre.comp",  {});
+     string_to_spv("rms_norm_hc_post_f32", "rms_norm_hc_post.comp", {});
+     string_to_spv("ssm_conv_replay_f32", "ssm_conv_replay.comp", {});
++    string_to_spv("ssm_conv_replay_l2_f32", "ssm_conv_replay_l2.comp", {});
+     string_to_spv("gdn_gate_f32", "gdn_gate.comp", {});
+     string_to_spv("rms_norm_hc_post_sum_f32", "rms_norm_hc_post.comp", {{"MOE_SUM", "1"}});
+     string_to_spv("rms_norm_gate_f32", "rms_norm_gate.comp", {});
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index b5adde5..ccc8900 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1219,9 +1219,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+ 
+     if (conv_store) {
+         // the concat of the window and the new columns, its transposed copy, the convolution and its silu follow each other in the
+-        // graph (a backend can make one node of them), the store of the new history comes after them
++        // graph (a backend can make one node of them), then comes the norm of the query and key heads (and the views it reads), and the
++        // store of the new history behind them
+         ggml_build_forward_expand(gf, conv_output_silu);
+-        ggml_build_forward_expand(gf, conv_store);
+     }
+ 
+     ggml_tensor * conv_qkv_mix = conv_output_silu;
+@@ -1251,6 +1251,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+     const float eps_norm = hparams.f_norm_rms_eps;
+ 
+     qk_conv = build_gdn_l2_norm(ctx0, qk_conv, eps_norm);
++    if (conv_store) {
++        ggml_build_forward_expand(gf, qk_conv);
++        ggml_build_forward_expand(gf, conv_store);
++    }
+ 
+     ggml_tensor * q_conv = ggml_view_4d(ctx0, qk_conv, head_k_dim, num_k_heads, n_seq_tokens, n_seqs,
+             qk_conv->nb[1], qk_conv->nb[2], qk_conv->nb[3], 0);
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 1f8d41b..e68f278 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -4728,6 +4728,7 @@ struct test_conv_replay : public test_case {
+     const int64_t n_t;      // new tokens
+     const int64_t d_conv;   // 4 is the case of the model
+     const bool    x_view;   // the new columns are a view of a wider projection
++    const bool    l2;       // the L2 norm of the heads of 128 of the first half of the channels follows (the gated delta net's query and key)
+ 
+     std::string op_desc(ggml_tensor * t) override {
+         GGML_UNUSED(t);
+@@ -4739,11 +4740,11 @@ struct test_conv_replay : public test_case {
+     double max_nmse_err() override { return 1e-7; }
+ 
+     std::string vars() override {
+-        return VARS_TO_STR4(nr, n_t, d_conv, x_view);
++        return VARS_TO_STR5(nr, n_t, d_conv, x_view, l2);
+     }
+ 
+-    test_conv_replay(int64_t nr, int64_t n_t, int64_t d_conv = 4, bool x_view = true)
+-        : nr(nr), n_t(n_t), d_conv(d_conv), x_view(x_view) {}
++    test_conv_replay(int64_t nr, int64_t n_t, int64_t d_conv = 4, bool x_view = true, bool l2 = false)
++        : nr(nr), n_t(n_t), d_conv(d_conv), x_view(x_view), l2(l2) {}
+ 
+     ggml_tensor * build_graph(ggml_context * ctx) override {
+         ggml_tensor * win = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, nr, d_conv - 1, 1);
+@@ -4765,7 +4766,15 @@ struct test_conv_replay : public test_case {
+         ggml_tensor * out = ggml_silu(ctx, ggml_ssm_conv(ctx, conv_input, kern));
+         // the concat is read by the store of the history
+         ggml_tensor * tail = ggml_view_3d(ctx, cols, nr, d_conv - 1, 1, cols->nb[1], cols->nb[2], n_t * cols->nb[1]);
+-        return ggml_concat(ctx, ggml_reshape_1d(ctx, out, ggml_nelements(out)), ggml_reshape_1d(ctx, ggml_cont(ctx, tail), ggml_nelements(tail)), 0);
++        ggml_tensor * res = ggml_concat(ctx, ggml_reshape_1d(ctx, out, ggml_nelements(out)), ggml_reshape_1d(ctx, ggml_cont(ctx, tail), ggml_nelements(tail)), 0);
++        if (l2) {
++            const int64_t heads = nr / 2 / 128;
++            ggml_tensor * qk = ggml_view_4d(ctx, out, 128, heads, n_t, 1, 128 * sizeof(float), out->nb[1], out->nb[2], 0);
++            ggml_tensor * nq = ggml_scale(ctx, ggml_rms_norm(ctx, qk, 1e-6f), 0.088388347648f);
++            // the norm is the first operand: the graph has the convolution, its silu, the view and the norm one after the other, as the model's does
++            res = ggml_concat(ctx, ggml_reshape_1d(ctx, nq, ggml_nelements(nq)), res, 0);
++        }
++        return res;
+     }
+ 
+     void initialize_tensors(ggml_context * ctx) override {
+@@ -12508,6 +12517,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         test_cases.emplace_back(new test_conv_replay(8192, T));
+         test_cases.emplace_back(new test_conv_replay(8192, T, 4, false));
+     }
++    for (int64_t T : {1, 2, 3, 17}) {
++        test_cases.emplace_back(new test_conv_replay(8192, T, 4, true, true));
++        test_cases.emplace_back(new test_conv_replay(1024, T, 4, false, true));
++    }
+     test_cases.emplace_back(new test_conv_replay(96, 2));
+     test_cases.emplace_back(new test_conv_replay(100, 3, 4, false));
+     test_cases.emplace_back(new test_conv_replay(8192, 2, 3));   // d_conv = 3: not fused
+-- 
+2.56.0
+

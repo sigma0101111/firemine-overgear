@@ -1,0 +1,72 @@
+From 2571ac42219a106147134ff7a0cc082128533b60 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 18:10:42 +0100
+Subject: [PATCH] fix(chat): an answer that the prompt has opened already is
+ read as one
+
+For a template with <|CHATBOT_TOKEN|> and <|END_OF_TURN_TOKEN|> the content is "always wrapped", and its reader wanted the opening mark in what
+the model writes. The generation prompt ends with that mark, so the model writes the text and the end of the turn alone: the reader failed, and
+the whole text was given back as it was, with <|END_OF_TURN_TOKEN|> at the end of every answer.
+
+When the generation prompt ends with the opening mark, the content is open already: the mark may come once more or not, and the end may be missing
+in an answer that was cut by its length.
+---
+ common/chat-auto-parser-generator.cpp | 7 +++++++
+ common/chat-auto-parser.h             | 1 +
+ tests/test-chat.cpp                   | 3 +++
+ 3 files changed, 11 insertions(+)
+
+diff --git a/common/chat-auto-parser-generator.cpp b/common/chat-auto-parser-generator.cpp
+index d3e0a7f..e746901 100644
+--- a/common/chat-auto-parser-generator.cpp
++++ b/common/chat-auto-parser-generator.cpp
+@@ -119,6 +119,8 @@ common_peg_arena autoparser::build_parser(const generation_params & inputs, cons
+ 
+         ctx.extracting_reasoning = extract_reasoning && reasoning.mode != reasoning_mode::NONE;
+         ctx.content              = &content;
++        ctx.content_open         = content.is_always_wrapped() &&
++                                   string_ends_with(trim_trailing_whitespace(generation_prompt), trim_whitespace(content.start));
+         ctx.reasoning            = &reasoning;
+ 
+         // Build reasoning parser
+@@ -173,6 +175,11 @@ common_peg_parser analyze_content::build_parser(parser_build_context & ctx) cons
+     auto & p = ctx.p;
+ 
+     if (is_always_wrapped()) {
++        if (ctx.content_open) {
++            // The generation prompt opened the content already: the model writes the text and the end. It may also open it once more, and an
++            // answer that was cut by its length has no end.
++            return p.optional(p.literal(start)) + p.content(p.until(end)) + p.optional(p.literal(end)) + p.end();
++        }
+         if (ctx.extracting_reasoning) {
+             return ctx.reasoning_parser + start + p.content(p.until(end)) + end + p.end();
+         }
+diff --git a/common/chat-auto-parser.h b/common/chat-auto-parser.h
+index 289ade8..73e39a2 100644
+--- a/common/chat-auto-parser.h
++++ b/common/chat-auto-parser.h
+@@ -232,6 +232,7 @@ struct parser_build_context {
+     const generation_params &         inputs;
+     common_peg_parser                 reasoning_parser;
+     bool                              extracting_reasoning = false;
++    bool                              content_open         = false; // the generation prompt ends with the marker that opens the content
+     const analyze_reasoning *         reasoning            = nullptr;
+     const analyze_content *           content              = nullptr;
+ 
+diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
+index ced03a0..12c93ca 100644
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -7315,6 +7315,9 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
+     {
+         auto tst = peg_tester("models/templates/CohereForAI-c4ai-command-r-plus-tool_use.jinja", detailed_debug);
+         tst.test("<|CHATBOT_TOKEN|>Hello, world!\nWhat's up?<|END_OF_TURN_TOKEN|>").expect(message_assist).run();
++        // The generation prompt ends with <|CHATBOT_TOKEN|>, so a model writes the text and the end of its turn, or the text alone when it is cut
++        tst.test("Hello, world!\nWhat's up?<|END_OF_TURN_TOKEN|>").expect(message_assist).run();
++        tst.test("Hello, world!\nWhat's up?").expect(message_assist).run();
+         // Tool calls: Action: followed by JSON code block
+         tst.test(
+                "Action:\n"
+-- 
+2.56.0
+

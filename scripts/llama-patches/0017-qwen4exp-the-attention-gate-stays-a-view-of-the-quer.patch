@@ -1,0 +1,56 @@
+From 83d40c4ba47b438ad739c4fe696008a237cd05be Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 20:32:38 +0100
+Subject: [PATCH 17/19] qwen4exp: the attention gate stays a view of the query
+ projection
+
+The gated attention of the QSA layers takes its gate from the second half of each head of
+the Q projection and copied it with a CONT into [n_embd_head * n_head, T] before the
+sigmoid: one dispatch per layer. The sigmoid and the product now take the strided view
+[n_embd_head, n_head, T] as it is (the attention output is reshaped to the same three
+dimensions around the product, and made contiguous only if it is not), and the SIGMOID +
+MUL pair still fuses, since the fused kernel takes strided tokens (previous commits).
+
+Exactness: a copy is removed, the products are the same.
+ - llama-server on Qwen4-35B-A3B UD-IQ3_S, MTP 1 draft, temperature 0, 512 tokens, quick
+   and italiano prompts: answers byte-identical to the previous commit (4/4)
+ - GGML_VK_PERF_LOGGER dispatches per token: 1759 -> 1749 (no drafts), 2030 -> 2020 (MTP
+   verification graph); CONT 12 -> 2. The 10 dispatches of 1.6 us do not show in the
+   summed op time (7.63 ms before and after, within the run-to-run spread).
+---
+ src/models/qwen4exp.cpp | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 1a2b0ad..30da36b 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1090,7 +1090,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+         ggml_element_size(Qcur_full) * n_embd_head * 2,
+         ggml_element_size(Qcur_full) * n_embd_head * 2 * n_head,
+         ggml_element_size(Qcur_full) * n_embd_head);
+-    gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
+     cb(gate, "gate_reshaped", il);
+ 
+     Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
+@@ -1114,10 +1113,16 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+     }
+     cb(cur, "attn_pregate", il);
+ 
++    // the gate stays the strided view of the query projection (no copy of it): sigmoid and the product take it as it is,
++    // heads as the second dimension, as the attention output has them
+     ggml_tensor * gate_sigmoid = ggml_sigmoid(ctx0, gate);
+     cb(gate_sigmoid, "gate_sigmoid", il);
+ 
+-    cur = ggml_mul(ctx0, cur, gate_sigmoid);
++    if (!ggml_is_contiguous(cur)) {
++        cur = ggml_cont(ctx0, cur);
++    }
++    cur = ggml_mul(ctx0, ggml_reshape_3d(ctx0, cur, n_embd_head, n_head, n_tokens), gate_sigmoid);
++    cur = ggml_reshape_2d(ctx0, cur, n_embd_head * n_head, n_tokens);
+     cb(cur, "attn_gated", il);
+ 
+     cur = build_lora_mm(model.layers[il].wo, cur);
+-- 
+2.56.0
+

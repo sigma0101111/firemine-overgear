@@ -1,0 +1,464 @@
+From 490fda581676cd350cbff0204cfcc3b4c3e3b643 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 13:16:42 +0100
+Subject: [PATCH] feat(vocab): the rules that cut a text come from the file
+
+A `gpt2` vocabulary cuts a text by a list of expressions before it merges the pieces, and the expressions of each tokenizer stand in
+src/llama-vocab.cpp under a name. With `tokenizer.ggml.pre` = `fm-rules` they come from the file: the array `tokenizer.ggml.pre_rules`,
+applied in order by the general path of unicode_regex_split(), so a new tokenizer needs no new program.
+
+- A missing or an empty array, and a rule that cannot be applied, stop the load with a message that names the rule and the reason.
+  unicode_regex_refusal() finds them. It refuses also what the general path would take without a word and read in another way than the
+  tokenizer's own library: \d, \w and \b, that see ASCII only, `.`, `^` and `$`, possessive repeats, a white space beyond ASCII,
+  a category beside a character beyond ASCII.
+- `tokenizer.ggml.ignore_merges` is required beside the rules: whether a word that is a token as it stands is taken whole. The names
+  in llama-vocab.cpp say it for their tokenizers, and nothing else in the file does.
+- conversion/fm_composed.py: the table's `vocabulary` takes {"kind": "gpt2", "rules": [...]}, never beside "pre", and never for a tokenizer
+  that the converter recognises.
+- llama_model_saver writes the two keys back.
+- tests/test-unicode.cpp: five rules that can be applied and thirty-four that cannot.
+
+The tokenizers that have a name are cut as before.
+---
+ conversion/fm_composed.py |  17 ++++-
+ src/llama-arch.cpp        |   2 +
+ src/llama-arch.h          |   2 +
+ src/llama-model-saver.cpp |   4 +
+ src/llama-vocab.cpp       |  27 ++++++-
+ src/llama-vocab.h         |   3 +
+ src/unicode.cpp           | 152 +++++++++++++++++++++++++++++++++-----
+ src/unicode.h             |   4 +
+ tests/test-unicode.cpp    |  39 +++++++++-
+ 9 files changed, 223 insertions(+), 27 deletions(-)
+
+diff --git a/conversion/fm_composed.py b/conversion/fm_composed.py
+index e6442d9..ae070a4 100644
+--- a/conversion/fm_composed.py
++++ b/conversion/fm_composed.py
+@@ -295,7 +295,7 @@ class Table:
+ 
+     FIELDS = ("format", "architecture", "class", "vocabulary", "options", "tensors", "not_read")
+     MAY = ("own_keys",)   # with a block of the file's own
+-    VOCABULARIES = {"gpt2": ("pre",), "sentencepiece": ("add_space_prefix",), "llama_hf": (), "none": ()}   # with what each may say
++    VOCABULARIES = {"gpt2": ("pre", "rules"), "sentencepiece": ("add_space_prefix",), "llama_hf": (), "none": ()}   # with what each may say
+ 
+     def __init__(self, table: dict[str, Any], config: dict[str, Any]):
+         self.reasons: list[str] = []
+@@ -345,6 +345,10 @@ class Table:
+             self.reasons.append(f"vocabulary: {kind} has no {', '.join(sorted(more))}")
+         elif not isinstance(self.vocabulary.get("pre", ""), str):
+             self.reasons.append("vocabulary: \"pre\" is the name of the rules that cut a text before the merges, one of those that src/llama-vocab.cpp knows")
++        elif "rules" in self.vocabulary and "pre" in self.vocabulary:
++            self.reasons.append('vocabulary: "pre" names rules that the engine has and "rules" gives them to it: one of the two')
++        elif "rules" in self.vocabulary and not (isinstance(rules := self.vocabulary["rules"], list) and rules and all(isinstance(rule, str) and rule for rule in rules)):
++            self.reasons.append('vocabulary: "rules" is the list of the expressions that cut a text before the merges, in their order: at least one, none empty')
+         elif kind == "sentencepiece" and not isinstance(self.vocabulary.get("add_space_prefix"), bool):
+             self.reasons.append('vocabulary: sentencepiece needs {"kind": "sentencepiece", "add_space_prefix": true or false}: whether a text gets a space in front (Llama: true, Gemma: false; the model\'s tokenizer.json or tokenizer_config.json says it)')
+ 
+@@ -984,8 +988,8 @@ class FmComposedModel(TextModel):
+         writer.add_file_type(self.ftype)
+ 
+     def get_vocab_base_pre(self, tokenizer) -> str:
+-        """The rules that cut a text before the merges. The converter recognises them by what they do to one text; for a tokenizer that nobody recognised yet the table names the rules, and whole texts must prove it."""
+-        given = self.table.vocabulary.get("pre")
++        """The rules that cut a text before the merges. The converter recognises them by what they do to one text; for a tokenizer that nobody recognised yet the table names the rules or gives them, and whole texts must prove it."""
++        given = "fm-rules" if "rules" in self.table.vocabulary else self.table.vocabulary.get("pre")
+         try:
+             known = super().get_vocab_base_pre(tokenizer)
+         except NotImplementedError:
+@@ -993,11 +997,16 @@ class FmComposedModel(TextModel):
+                 raise
+             return given
+         if given not in (None, known):
+-            raise Refused([f'vocabulary: "pre" is \'{given}\', but this tokenizer is known, as \'{known}\''])
++            what = '"rules" are given' if given == "fm-rules" else f'"pre" is \'{given}\''
++            raise Refused([f"vocabulary: {what}, but this tokenizer is known, as '{known}'"])
+         return known
+ 
+     def set_vocab(self) -> None:
+         kind = self.table.vocabulary["kind"]
+         {"gpt2": self._set_vocab_gpt2, "sentencepiece": self._set_vocab_sentencepiece, "llama_hf": self._set_vocab_llama_hf, "none": self._set_vocab_none}[kind]()
++        if "rules" in self.table.vocabulary:
++            self.gguf_writer.add_array("tokenizer.ggml.pre_rules", self.table.vocabulary["rules"])
++            with open(self.dir_model / "tokenizer.json", encoding="utf-8") as f:   # a word that is a token as it stands is not cut and merged again
++                self.gguf_writer.add_bool("tokenizer.ggml.ignore_merges", bool(json.load(f)["model"].get("ignore_merges")))
+         if "add_space_prefix" in self.table.vocabulary:
+             self.gguf_writer.add_add_space_prefix(self.table.vocabulary["add_space_prefix"])
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index 4f6e573..c6f38a4 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -490,6 +490,8 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+ 
+     { LLM_KV_TOKENIZER_MODEL,                    "tokenizer.ggml.model"                    },
+     { LLM_KV_TOKENIZER_PRE,                      "tokenizer.ggml.pre"                      },
++    { LLM_KV_TOKENIZER_PRE_RULES,                "tokenizer.ggml.pre_rules"                },
++    { LLM_KV_TOKENIZER_IGNORE_MERGES,            "tokenizer.ggml.ignore_merges"            },
+     { LLM_KV_TOKENIZER_LIST,                     "tokenizer.ggml.tokens"                   },
+     { LLM_KV_TOKENIZER_TOKEN_TYPE,               "tokenizer.ggml.token_type"               },
+     { LLM_KV_TOKENIZER_TOKEN_TYPE_COUNT,         "tokenizer.ggml.token_type_count"         },
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index d671787..7e2bb12 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -450,6 +450,8 @@ enum llm_kv {
+ 
+     LLM_KV_TOKENIZER_MODEL,
+     LLM_KV_TOKENIZER_PRE,
++    LLM_KV_TOKENIZER_PRE_RULES,
++    LLM_KV_TOKENIZER_IGNORE_MERGES,
+     LLM_KV_TOKENIZER_LIST,
+     LLM_KV_TOKENIZER_TOKEN_TYPE,
+     LLM_KV_TOKENIZER_TOKEN_TYPE_COUNT,
+diff --git a/src/llama-model-saver.cpp b/src/llama-model-saver.cpp
+index 9964d18..25a00c0 100644
+--- a/src/llama-model-saver.cpp
++++ b/src/llama-model-saver.cpp
+@@ -452,6 +452,10 @@ void llama_model_saver::add_kv_from_model() {
+ 
+     add_kv(LLM_KV_TOKENIZER_MODEL,                   vocab.get_tokenizer_model());
+     add_kv(LLM_KV_TOKENIZER_PRE,                     vocab.get_tokenizer_pre());
++    if (!vocab.get_pre_rules().empty()) {
++        add_kv(LLM_KV_TOKENIZER_PRE_RULES,           vocab.get_pre_rules());
++        add_kv(LLM_KV_TOKENIZER_IGNORE_MERGES,       vocab.get_ignore_merges());
++    }
+     add_kv(LLM_KV_TOKENIZER_LIST,                    tokens);
+     add_kv(LLM_KV_TOKENIZER_TOKEN_TYPE,              token_types);
+     add_kv(LLM_KV_TOKENIZER_TOKEN_TYPE_COUNT,        vocab.n_token_types());
+diff --git a/src/llama-vocab.cpp b/src/llama-vocab.cpp
+index 1a71a4e..b4f096b 100644
+--- a/src/llama-vocab.cpp
++++ b/src/llama-vocab.cpp
+@@ -283,16 +283,19 @@ struct llm_bigram_bpe {
+ };
+ 
+ struct llm_tokenizer_bpe : llm_tokenizer {
+-    llm_tokenizer_bpe(const llama_vocab & vocab) : pre(get_pre(vocab.get_pre_type())) {
++    llm_tokenizer_bpe(const llama_vocab & vocab) : pre(get_pre(vocab.get_pre_type(), vocab.get_pre_rules())) {
+         GGML_ASSERT(vocab.get_type() == LLAMA_VOCAB_TYPE_BPE);
+     }
+ 
+-    static llama_vocab_bpe_pre get_pre(enum llama_vocab_pre_type type) {
++    static llama_vocab_bpe_pre get_pre(enum llama_vocab_pre_type type, const std::vector<std::string> & rules = {}) {
+         llama_vocab_bpe_pre res;
+         auto & regex_exprs = res.regex_exprs;
+         auto & byte_encode = res.byte_encode;
+         // regex_exprs handled by unicode_regex_split_custom() must match its dispatch keys byte for byte
+         switch (type) {
++            case LLAMA_VOCAB_PRE_TYPE_FM_RULES:
++                regex_exprs = rules;
++                break;
+             case LLAMA_VOCAB_PRE_TYPE_FLINT:
+                 regex_exprs = {
+                     "\\p{N}{1,3}",
+@@ -2143,6 +2146,7 @@ struct llama_vocab::impl {
+ 
+     std::string tokenizer_model;
+     std::string tokenizer_pre;
++    std::vector<std::string> pre_rules; // LLAMA_VOCAB_PRE_TYPE_FM_RULES
+ 
+     enum llama_vocab_type     type     = LLAMA_VOCAB_TYPE_SPM;
+     enum llama_vocab_pre_type pre_type = LLAMA_VOCAB_PRE_TYPE_DEFAULT;
+@@ -2820,6 +2824,21 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+                 tokenizer_pre == "zonos3") {
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_ZONOS3;
+                 clean_spaces = false;
++            } else if (
++                tokenizer_pre == "fm-rules") {
++                pre_type = LLAMA_VOCAB_PRE_TYPE_FM_RULES;
++                clean_spaces = false;
++                const std::string key = kv(LLM_KV_TOKENIZER_PRE_RULES);
++                if (!ml.get_arr(LLM_KV_TOKENIZER_PRE_RULES, pre_rules, false) || pre_rules.empty()) {
++                    throw std::runtime_error(format("key '%s' is missing, empty or no list: with tokenizer.ggml.pre = 'fm-rules' it is the list of the expressions that cut a text, in their order", key.c_str()));
++                }
++                for (const auto & rule : pre_rules) {
++                    const std::string why = unicode_regex_refusal(rule);
++                    if (!why.empty()) {
++                        throw std::runtime_error(format("key '%s': the rule '%s' cannot be applied: %s", key.c_str(), rule.c_str(), why.c_str()));
++                    }
++                }
++                ml.get_key(LLM_KV_TOKENIZER_IGNORE_MERGES, ignore_merges); // no default: some words are cut in another way without it
+             } else {
+                 throw std::runtime_error(format("unknown pre-tokenizer type: '%s'", tokenizer_pre.c_str()));
+             }
+@@ -4693,6 +4712,10 @@ std::vector<std::string> llama_vocab::get_bpe_merges() const {
+     return result;
+ }
+ 
++const std::vector<std::string> & llama_vocab::get_pre_rules() const {
++    return pimpl->pre_rules;
++}
++
+ std::vector<char> llama_vocab::get_precompiled_charsmap() const {
+     return pimpl->precompiled_charsmap;
+ }
+diff --git a/src/llama-vocab.h b/src/llama-vocab.h
+index 98735cc..8e1c8ce 100644
+--- a/src/llama-vocab.h
++++ b/src/llama-vocab.h
+@@ -79,6 +79,7 @@ enum llama_vocab_pre_type {
+     LLAMA_VOCAB_PRE_TYPE_ZONOS3            = 67,
+     LLAMA_VOCAB_PRE_TYPE_RAON              = 68,
+     LLAMA_VOCAB_PRE_TYPE_BILGE             = 69,
++    LLAMA_VOCAB_PRE_TYPE_FM_RULES          = 70, // the expressions are in the file
+ };
+ 
+ // HF Metaspace pre-tokenizer prepend_scheme
+@@ -189,6 +190,8 @@ struct llama_vocab {
+     int find_bpe_rank(std::string_view token_left, std::string_view token_right) const;
+     std::vector<std::string> get_bpe_merges() const;
+ 
++    const std::vector<std::string> & get_pre_rules() const;
++
+     std::vector<char> get_precompiled_charsmap() const;
+ 
+     int32_t tokenize(
+diff --git a/src/unicode.cpp b/src/unicode.cpp
+index bbbf424..7f1507c 100644
+--- a/src/unicode.cpp
++++ b/src/unicode.cpp
+@@ -4,8 +4,10 @@
+ #include <algorithm>
+ #include <array>
+ #include <cassert>
++#include <cctype>
+ #include <cstddef>
+ #include <cstdint>
++#include <cstring>
+ #include <map>
+ #include <regex>
+ #include <stdexcept>
+@@ -2099,31 +2101,31 @@ bool unicode_cpt_is_han(uint32_t cpt) {
+     return false;
+ }
+ 
++// collapsed categories: LETTER alone means a letter that is not Lu or Ll
++static constexpr int UCAT_LU = unicode_cpt_flags::LETTER | unicode_cpt_flags::UPPERCASE;
++static constexpr int UCAT_LL = unicode_cpt_flags::LETTER | unicode_cpt_flags::LOWERCASE;
++static constexpr int UCAT_LX = unicode_cpt_flags::LETTER;
++
++// unicode categories
++// Lt, Lm and Lo share one collapsed category, so \p{Lt} also matches Lm and Lo letters
++static const std::map<std::string, std::vector<int>> k_ucat_enum = {
++    { "\\p{N}",  { unicode_cpt_flags::NUMBER } },
++    { "\\p{L}",  { UCAT_LU, UCAT_LL, UCAT_LX } },
++    { "\\p{P}",  { unicode_cpt_flags::PUNCTUATION } },
++    { "\\p{M}",  { unicode_cpt_flags::ACCENT_MARK } },
++    { "\\p{S}",  { unicode_cpt_flags::SYMBOL } },
++    { "\\p{Lu}", { UCAT_LU } }, // Uppercase letter
++    { "\\p{Ll}", { UCAT_LL } }, // Lowercase letter
++    { "\\p{Lt}", { UCAT_LX } }, // Titlecase letter
++    { "\\p{Lm}", { UCAT_LX } }, // Modifier letter
++    { "\\p{Lo}", { UCAT_LX } }, // Other letter
++};
++
+ std::vector<std::string> unicode_regex_split(const std::string & text, const std::vector<std::string> & regex_exprs, bool byte_encode) {
+     if (text.empty()) {
+         return {};
+     }
+ 
+-    // collapsed categories: LETTER alone means a letter that is not Lu or Ll
+-    static constexpr int UCAT_LU = unicode_cpt_flags::LETTER | unicode_cpt_flags::UPPERCASE;
+-    static constexpr int UCAT_LL = unicode_cpt_flags::LETTER | unicode_cpt_flags::LOWERCASE;
+-    static constexpr int UCAT_LX = unicode_cpt_flags::LETTER;
+-
+-    // unicode categories
+-    // Lt, Lm and Lo share one collapsed category, so \p{Lt} also matches Lm and Lo letters
+-    static const std::map<std::string, std::vector<int>> k_ucat_enum = {
+-        { "\\p{N}",  { unicode_cpt_flags::NUMBER } },
+-        { "\\p{L}",  { UCAT_LU, UCAT_LL, UCAT_LX } },
+-        { "\\p{P}",  { unicode_cpt_flags::PUNCTUATION } },
+-        { "\\p{M}",  { unicode_cpt_flags::ACCENT_MARK } },
+-        { "\\p{S}",  { unicode_cpt_flags::SYMBOL } },
+-        { "\\p{Lu}", { UCAT_LU } }, // Uppercase letter
+-        { "\\p{Ll}", { UCAT_LL } }, // Lowercase letter
+-        { "\\p{Lt}", { UCAT_LX } }, // Titlecase letter
+-        { "\\p{Lm}", { UCAT_LX } }, // Modifier letter
+-        { "\\p{Lo}", { UCAT_LX } }, // Other letter
+-    };
+-
+     static const std::map<int, int> k_ucat_cpt = {
+         { unicode_cpt_flags::NUMBER,      0xD1 },
+         { UCAT_LX,                        0xD2 },
+@@ -2309,3 +2311,113 @@ std::vector<std::string> unicode_regex_split(const std::string & text, const std
+ 
+     return bpe_words;
+ }
++
++std::string unicode_regex_refusal(const std::string & regex_expr) {
++    const auto cpts = unicode_cpts_from_utf8(regex_expr);
++    const auto at = [&](size_t i) -> uint32_t { return i < cpts.size() ? cpts[i] : 0; };
++
++    bool inside     = false; // of a class, [...]
++    bool categories = false; // some \p{...}
++    bool beyond     = false; // some character beyond ASCII
++
++    enum { OTHER, CATEGORY, REPEAT } last = OTHER; // what stands in front
++
++    for (size_t i = 0; i < cpts.size(); ++i) {
++        const uint32_t c = cpts[i];
++        const auto before = last;
++        last = OTHER;
++
++        if (c == '\\') {
++            const uint32_t escaped = at(i + 1);
++            if (escaped == 'p' || escaped == 'P') {
++                std::string name;
++                while (i < cpts.size()) {
++                    name += unicode_cpt_to_utf8(cpts[i]);
++                    if (cpts[i] == '}') {
++                        break;
++                    }
++                    ++i;
++                }
++                if (k_ucat_enum.find(name) == k_ucat_enum.end()) {
++                    return name + " is no category that the cutter knows: \\p{...} with L, Lu, Ll, Lt, Lm, Lo, M, N, P or S";
++                }
++                last = CATEGORY;
++                categories = true;
++                continue;
++            }
++            if (escaped < 128 && isalnum((int) escaped) && !strchr("sSnrtf", (int) escaped)) {
++                return std::string("\\") + (char) escaped + " is not known, or sees ASCII only: of the letters and digits only \\s \\S \\n \\r \\t \\f and \\p{...} can follow a backslash";
++            }
++            ++i;
++            if (escaped == '\\' && (at(i + 1) == '[' || at(i + 1) == ']')) {
++                return "a bracket right behind an escaped backslash is taken for an escaped bracket";
++            }
++            continue;
++        }
++
++        if (c >= 128) {
++            beyond = true;
++            if (unicode_cpt_flags_from_cpt(c).is_whitespace) {
++                return "it has a white space beyond ASCII: those are seen by \\s and \\S only";
++            }
++        }
++
++        if (inside) {
++            if (c == ']') {
++                inside = false;
++            } else if (c == '[' || (c == '&' && at(i + 1) == '&')) {
++                return "a class inside a class, or && between two";
++            } else if (c == '-' && (before == CATEGORY ? at(i + 1) != ']' : at(i + 1) == '\\' && at(i + 2) == 'p')) {
++                return "a range with a category at one end: write \\- for the character";
++            }
++            continue;
++        }
++
++        switch (c) {
++            case '[':
++                inside = true;
++                i += at(i + 1) == '^';
++                if (at(i + 1) == ']') {
++                    return "a class that begins with ]: write \\] for the character";
++                }
++                i += at(i + 1) == '-'; // the character
++                break;
++            case '(':
++                if (at(i + 1) == '?') {
++                    ++i;
++                    if (at(i + 1) != ':' && at(i + 1) != '=' && at(i + 1) != '!') {
++                        return "of the groups that begin with (? only (?: (?= and (?! exist: no look behind, and no (?i: but both cases of each letter";
++                    }
++                }
++                break;
++            case '.':
++            case '^':
++            case '$':
++                return std::string(1, (char) c) + " sees the ends of a line in another way: write the characters instead, [^\\n] for any other than the end of a line";
++            case '+':
++                if (before == REPEAT) {
++                    return "a possessive repeat, one with a + behind it";
++                }
++                last = REPEAT;
++                break;
++            case '*':
++            case '?':
++            case '}':
++                last = REPEAT;
++                break;
++            default:
++                break;
++        }
++    }
++
++    if (categories && beyond) {
++        return "a category and a character beyond ASCII in one rule: a text is one byte for each character there";
++    }
++
++    try {
++        unicode_regex_split("a", { regex_expr }, false);
++    } catch (const std::exception & e) {
++        return e.what();
++    }
++    return "";
++}
+diff --git a/src/unicode.h b/src/unicode.h
+index 1983c42..571fe6c 100644
+--- a/src/unicode.h
++++ b/src/unicode.h
+@@ -111,3 +111,7 @@ uint32_t unicode_tolower(uint32_t cpt);
+ bool unicode_cpt_is_han(uint32_t cpt);
+ 
+ std::vector<std::string> unicode_regex_split(const std::string & text, const std::vector<std::string> & regex_exprs, bool byte_encode = true);
++
++// why unicode_regex_split() cannot apply an expression that nobody adapted to it, or "" when it can.
++// what it would take without a word and read in another way than a tokenizer's own library is refused too
++std::string unicode_regex_refusal(const std::string & regex_expr);
+diff --git a/tests/test-unicode.cpp b/tests/test-unicode.cpp
+index f28a4af..1f69978 100644
+--- a/tests/test-unicode.cpp
++++ b/tests/test-unicode.cpp
+@@ -132,13 +132,50 @@ static bool test_pre_tokenizers(const std::filesystem::path & dir, bool list_onl
+     return ok;
+ }
+ 
++// the rules of a file (tokenizer.ggml.pre_rules): what the cutter can apply, and what it must refuse because it would fail or read it in another way
++static bool test_regex_refusals() {
++    const std::vector<std::string> applied = {
++        "\\p{N}{1,3}",
++        "[一-龥぀-ゟ゠-ヿ]+",
++        "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?| ?[\\p{P}\\p{S}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
++        "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+",
++        "[-\\p{L}]+?|[^-\\p{L}\\p{N}-]|\\(\\.\\^\\$\\+\\)",
++    };
++    const std::vector<std::string> refused = {
++        "\\p{Han}+", "[\\p{Nd}]", "\\P{L}+", "\\p{L",
++        "\\d+", "\\w+", "\\bx", "[\\v]", "\\x41", "\\u4e00", "(a)\\1",
++        "(?i:'s|'t)", "(?<!a)b", "(?<=a)b", "(?>a+)b",
++        "\\p{L}++", "[^\\r\\n]?+a", "a*+b", "\\p{N}{1,3}+",
++        "[a[bc]]", "[\\p{L}&&\\p{Lu}]", "[]a]", "[^]a]",
++        "[\\\\]\\p{L}", "[a-\\p{L}]", "[\\p{L}-z]",
++        ".+", "^a", "a$",
++        "[一-龥]+|\\p{L}+", "\u3000+",
++        "(a", "[a", "a{2,1}",
++    };
++    bool ok = true;
++    for (const auto & rule : applied) {
++        const auto why = unicode_regex_refusal(rule);
++        if (!why.empty()) {
++            fprintf(stderr, "rule '%s' is refused: %s\n", rule.c_str(), why.c_str());
++            ok = false;
++        }
++    }
++    for (const auto & rule : refused) {
++        if (unicode_regex_refusal(rule).empty()) {
++            fprintf(stderr, "rule '%s' is not refused\n", rule.c_str());
++            ok = false;
++        }
++    }
++    return ok;
++}
++
+ int main(int argc, char ** argv) {
+     if (argc > 2 && strcmp(argv[2], "--list-mismatches") == 0) {
+         test_pre_tokenizers(argv[1], true);
+         return 0;
+     }
+ 
+-    bool success = true;
++    bool success = test_regex_refusals();
+     const std::vector<std::pair<std::vector<uint32_t>, std::vector<uint32_t>>> normalization = {
+         {{}, {}},
+         {{0x65, 0x301}, {0xE9}},

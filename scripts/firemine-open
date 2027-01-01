@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Open the Control Center in the browser; start `firemine serve` first when it is not answering.
+# Meant for a desktop icon: scripts/firemine-open --install writes one to the desktop and the menu.
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+URL="http://127.0.0.1:${FIREMINE_PORT:-8080}/"
+
+if [[ "${1:-}" == "--install" ]]; then
+    desktop="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+    menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    mkdir -p "$desktop" "$menu"
+    for target in "$desktop/firemine.desktop" "$menu/firemine.desktop"; do
+        cat > "$target" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=firemine Control Center
+Comment=Choose and run local models
+Comment[it]=Scegli e avvia i modelli locali
+Exec=$REPO/scripts/firemine-open
+Icon=$REPO/firemine/gui/favicon.svg
+Terminal=false
+Categories=Utility;
+ENTRY
+        chmod +x "$target"
+        echo "wrote $target"
+    done
+    exit 0
+fi
+
+if ! curl -s -o /dev/null --max-time 2 "$URL"; then
+    # With the user service installed (scripts/firemine-serve.service, docs/agent-guide.md section 3) the launcher is started by it: it restarts on failure and
+    # at boot, and has the environment of the service, not of this desktop icon. Without it the launcher is started here, as it always was.
+    if ! { systemctl --user cat firemine-serve.service > /dev/null 2>&1 && systemctl --user start firemine-serve; }; then
+        state="${XDG_STATE_HOME:-$HOME/.local/state}/firemine"
+        mkdir -p "$state"
+        setsid nohup "$REPO/scripts/firemine" serve >> "$state/serve.log" 2>&1 < /dev/null &
+    fi
+    for _ in $(seq 1 50); do
+        curl -s -o /dev/null --max-time 1 "$URL" && break
+        sleep 0.2
+    done
+    # Nobody answered: when a repair of overgear's does not let the launcher start, this takes it back. The page opens in any case.
+    curl -s -o /dev/null --max-time 1 "$URL" || "$REPO/scripts/firemine-rescue" || true
+fi
+exec xdg-open "$URL"

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# firemine launcher: run GGUF models with Strata or llama.cpp and the Control Center (docs/multi-engine.md).
+# Runs the package from this repository while keeping the caller's working directory, so relative
+# model paths mean what the user typed.
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "${PYTHON:-python3}" -c \
+    'import sys; sys.path.insert(0, sys.argv.pop(1)); from firemine.cli import main; sys.exit(main(sys.argv[1:]))' \
+    "$REPO" "$@"

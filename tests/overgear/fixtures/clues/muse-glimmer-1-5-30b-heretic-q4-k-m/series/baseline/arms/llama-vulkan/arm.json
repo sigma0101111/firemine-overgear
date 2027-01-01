@@ -1,0 +1,275 @@
+{
+ "name": "llama-vulkan",
+ "engine": "llama-vulkan",
+ "model_id": "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+ "options": {
+  "max_context": 262144
+ },
+ "sampled": false,
+ "config_patch": null,
+ "variant": null,
+ "argv": [
+  "/home/user/firemine/build-llama/vulkan/bin/llama-server",
+  "--model",
+  "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "18110",
+  "--alias",
+  "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+  "--offline",
+  "-np",
+  "1",
+  "--jinja",
+  "-ngl",
+  "all",
+  "-c",
+  "262144",
+  "-fa",
+  "on",
+  "-ctk",
+  "q4_0",
+  "-ctv",
+  "q4_0",
+  "--device",
+  "Vulkan0"
+ ],
+ "env_set": {
+  "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+  "DRI_PRIME": "pci-0000_03_00_0!"
+ },
+ "binary_sha256": "36e48fcb5517b717e41008feee36d8e6f945e1c8f85f6501d66850dfac21603f",
+ "server_sha256": null,
+ "build_stamp": {
+  "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+  "patches": "d03812aca174b718919ed13b19bb2d159736eac647e6785fed7810ae80c7fcc1",
+  "script": "76d8f1d3822e42c15212f57a7e2e94144f293126e696a49c4968122349ed2d0b",
+  "tools": {
+   "c++": "c++ (GCC) 16.2.1 20260810",
+   "cc": "cc (GCC) 16.2.1 20260810",
+   "cmake": "cmake version 4.4.3",
+   "glslc": "2026.4",
+   "ninja": "1.13.2.git.kitware.jobserver-pipe-1"
+  },
+  "since": "2026-12-21T07:07:50+01:00"
+ },
+ "engine_argv": [
+  "/home/user/firemine/build-llama/vulkan/bin/llama-server",
+  "--model",
+  "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "18110",
+  "--alias",
+  "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+  "--offline",
+  "-np",
+  "1",
+  "--jinja",
+  "-ngl",
+  "all",
+  "-c",
+  "262144",
+  "-fa",
+  "on",
+  "-ctk",
+  "q4_0",
+  "-ctv",
+  "q4_0",
+  "--device",
+  "Vulkan0"
+ ],
+ "engine_env": {
+  "CUDA_DISABLE_PERF_BOOST": "1",
+  "CUDA_PATH": "/opt/cuda",
+  "DRI_PRIME": "pci-0000_03_00_0!",
+  "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+  "ROCM_PATH": "/opt/rocm"
+ },
+ "earlier_attempt": null,
+ "started": "2026-12-21T15:22:45+01:00",
+ "pgid": 614777,
+ "ready_s": 2.59,
+ "vram_before": 38785024,
+ "vram_ready": 17680855040,
+ "vram_peak": 17772380160,
+ "vram_peak_request": 22,
+ "gtt_ready": 344473600,
+ "engine_context": {
+  "asked": 262144,
+  "served": 262144,
+  "source": "/props"
+ },
+ "engine_files": null,
+ "mem_available_min": 58362056704,
+ "swap_growth": 0,
+ "swap_in_mib": 2.6,
+ "kfd_pauses": null,
+ "kfd_between": null,
+ "guard": null,
+ "quiet_before": {
+  "ok": true,
+  "why": [],
+  "busy_cores": 0.014904790175257926,
+  "disk_kbps": 71.54299284123805,
+  "disks": {
+   "nvme0n1": 0.0,
+   "sda": 71.54299284123805
+  },
+  "top": [
+   [
+    7022,
+    "code",
+    0.004968263391752642
+   ],
+   [
+    614726,
+    "python3",
+    0.004968263391752642
+   ]
+  ],
+  "gpu_busy_pct": 0,
+  "gpu_others_ms": 0.0,
+  "kfd_clients": []
+ },
+ "memory_start": {
+  "mem_available": 59944861696,
+  "swap_used": 1824628736
+ },
+ "vmstat_delta": {
+  "pgscan_kswapd": 0,
+  "pgscan_direct": 0,
+  "pswpin": 670,
+  "pswpout": 0,
+  "pgmigrate_success": 0,
+  "compact_stall": 0,
+  "thp_collapse_alloc": 10
+ },
+ "machine_state": {
+  "boot_id": "b0070001-0000-4000-8000-000000000000",
+  "kernel": "7.2.9-2-cachyos",
+  "gpu_power_profile": "COMPUTE",
+  "gpu_dpm_level": "manual",
+  "gpu_power_cap_w": 305.0,
+  "gpu_link": "16.0 GT/s PCIe x16",
+  "cpu_governor": "performance",
+  "cpu_epp": "performance",
+  "sched_ext": "bpfland_1.1.3_x86_64_unknown_linux_gnu",
+  "thp": "always"
+ },
+ "thinking": {
+  "mode": "none",
+  "off": null,
+  "asked_off": [
+   "u2",
+   "u5",
+   "w2",
+   "w4",
+   "w5"
+  ],
+  "ran_with_thinking": false
+ },
+ "warm_s": 0.4,
+ "settle_s": 2.02,
+ "gpu": {
+  "sclk_mhz_median": 2513.0,
+  "mclk_mhz_median": 1249.0,
+  "junction_c_max": 83.0,
+  "power_w_median": 270.0,
+  "others_ms": 0.0,
+  "other_kfd": []
+ },
+ "cpu_others": {
+  "cores_max": 0.1,
+  "process": [
+   2152,
+   "cosmic-comp"
+  ],
+  "process_cores": 0.02,
+  "samples": 101
+ },
+ "drafter_active": null,
+ "drafter_lines": [],
+ "requantized": null,
+ "invariants_checked": true,
+ "probe": null,
+ "requests": [
+  {
+   "workload": "w1",
+   "prompt_sha": "4c9291ee22ab45c60bb8b095403e4acc41dfbbf43b5fe0feb22cedf33e7c7649",
+   "timed": true,
+   "draft": null,
+   "ttft_ms": 146.31,
+   "decode_tok_s": 40.75,
+   "completion_tokens": 128,
+   "usage": {
+    "prompt_tokens": 176,
+    "cached_tokens": 171
+   },
+   "engine": {
+    "requests": 1,
+    "prompt_eval_tokens": 5,
+    "prompt_eval_tok_s": 76.89,
+    "eval_tokens": 128,
+    "eval_tok_s": 39.75
+   },
+   "log_spans": {
+    "engine.log": [
+     2129,
+     3173
+    ]
+   },
+   "kfd_evicted_ms": null,
+   "read": null,
+   "decode_source": "stream"
+  }
+ ],
+ "summary": {
+  "w1": {
+   "n": 5,
+   "median": 40.739,
+   "min": 40.731,
+   "max": 40.765,
+   "worst": 40.731
+  },
+  "w2": {
+   "n": 5,
+   "median": 40.233,
+   "min": 40.204,
+   "max": 40.248,
+   "worst": 40.204
+  },
+  "w5": {
+   "n": 5,
+   "median": 39.963,
+   "min": 39.954,
+   "max": 39.977,
+   "worst": 39.954
+  },
+  "w4": {
+   "n": 3,
+   "median": 37.736,
+   "min": 37.714,
+   "max": 37.743,
+   "worst": 37.714
+  },
+  "u2": {
+   "n": 10,
+   "median": 40.182500000000005,
+   "min": 40.154,
+   "max": 40.199,
+   "worst": 40.154
+  },
+  "u5": {
+   "n": 10,
+   "median": 39.911500000000004,
+   "min": 39.885,
+   "max": 39.927,
+   "worst": 39.885
+  }
+ },
+ "failed": null,
+ "log_tail": []
+}

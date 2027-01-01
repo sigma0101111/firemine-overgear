@@ -1,0 +1,312 @@
+From b6aa7369d9358cab3edb985d8d471518a316404c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 21:49:08 +0100
+Subject: [PATCH 20/26] vulkan: SWIGLU writes the q8_1 quantization the MMVQ
+ down projection reads
+
+An MMVQ mat-vec quantizes its src1 into prealloc_y first: a quantize dispatch and a barrier on the
+chain between the node that makes src1 and the mat-vec. The routed experts' SWIGLU feeds the down
+projection (q4_K and iq4_xs experts take the MMVQ path from two tokens on), so swiglu_q8_1 also writes
+that quantization, with quantize_q8_1.comp's x4 layout and arithmetic (4 consecutive values per
+invocation, blocks of 8 invocations), and marks it as done like rms_norm_mul_q8 does. The mat-vec finds
+it in prealloc_y and skips its own.
+
+The check of "does a mat-vec read this result through MMVQ" becomes ggml_vk_feeds_mmvq (it was
+rms_norm's), and the producer's bookkeeping (wait for the last user of prealloc_y, mark the
+quantization, make the next writer wait) ggml_vk_q8_producer_begin/end, so that the next producers
+share them. Split f32 SWIGLU of contiguous tensors only; any other GLU takes the old path.
+
+Exactness: the arithmetic is op() of swiglu.comp and the quantization of quantize_q8_1.comp, on the
+values the f32 output holds (which it still writes); 6 answers (quick, italiano, a 10819-token
+prompt; first request and the cached one; 512 tokens, MTP 1 draft, -ub 256, draft vocabulary) are
+byte-identical with the q4-fuse build, with the same draft counts.
+
+MTP verification graph (T=2), dispatches 2139 -> 2107, barriers 1461 -> 1429 (the quantize_q8_1
+dispatches are inside the mat-vec's node, so GGML_VK_PERF_LOGGER does not count them: 2020 before
+and after).
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-common.h     |  2 +-
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |  5 ++
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |  2 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 82 ++++++++++++++-----
+ .../vulkan-shaders/swiglu_q8_1.comp           | 63 ++++++++++++++
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |  3 +
+ 6 files changed, 137 insertions(+), 20 deletions(-)
+ create mode 100644 ggml/src/ggml-vulkan/vulkan-shaders/swiglu_q8_1.comp
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-common.h b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+index 4941d47..242504b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -172,7 +172,7 @@ void ggml_vk_rms_norm_back(ggml_backend_vk_context * ctx, vk_context& subctx, co
+ void ggml_vk_l2_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst);
+ void ggml_vk_unary(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst);
+ void ggml_vk_xielu(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst);
+-void ggml_vk_glu(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++void ggml_vk_glu(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx);
+ void ggml_vk_soft_max(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, ggml_tensor * dst);
+ void ggml_vk_soft_max_back(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
+ void ggml_vk_topk_moe(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_cgraph * cgraph, int node_idx);
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index ef677f3..850fc8b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -333,6 +333,11 @@ struct vk_op_glu_push_constants {
+ 
+ static_assert(sizeof(vk_op_glu_push_constants) <= 128, "sizeof(vk_op_glu_push_constants) must be <= 128");
+ 
++// the producers of a q8_1 quantization (swiglu_q8_1, ...): the number of elements of the result
++struct vk_op_q8_producer_push_constants {
++    uint32_t ne;
++};
++
+ struct vk_op_unary_push_constants {
+     uint32_t ne;
+     uint32_t ne00; uint32_t ne01; uint32_t ne02; uint32_t ne03; uint32_t nb00; uint32_t nb01; uint32_t nb02; uint32_t nb03;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 02c1eac..a7bbb84 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -997,6 +997,8 @@ struct vk_device_struct {
+     // [src/dst 0=fp32,1=fp16,2=bf16]
+     vk_pipeline pipeline_glu[GGML_GLU_OP_COUNT][3];
+ 
++    // SWIGLU (split, f32, contiguous) that also writes the q8_1 quantization of its result into prealloc_y
++    vk_pipeline pipeline_swiglu_q8_1;
+     vk_pipeline pipeline_silu_back_f32;
+     vk_pipeline pipeline_soft_max_f32, pipeline_soft_max_f32_f16;
+     vk_pipeline pipeline_soft_max_short_f32, pipeline_soft_max_short_f32_f16;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 6e66065..ef1f34b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4175,6 +4175,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+     CREATE_GLU(geglu_erf, GEGLU_ERF)
+     CREATE_GLU(geglu_quick, GEGLU_QUICK)
+ #undef CREATE_GLU
++    if (device->subgroup_clustered && device->subgroup_shuffle && device->subgroup_require_full_support) {
++        ggml_vk_create_pipeline(device, device->pipeline_swiglu_q8_1, "swiglu_q8_1_f32", swiglu_q8_1_f32_len, swiglu_q8_1_f32_data, "main", 4, sizeof(vk_op_q8_producer_push_constants), {128, 1, 1}, {}, 1, true, true);
++    }
+ 
+     ggml_vk_create_pipeline(device, device->pipeline_silu_back_f32, "silu_back_f32", silu_back_f32_len, silu_back_f32_data, "main", 3, sizeof(vk_op_push_constants), {512, 1, 1}, {}, 1);
+ 
+@@ -7480,6 +7483,26 @@ static bool ggml_vk_same_data(const ggml_tensor * a, const ggml_tensor * b) {
+            ggml_nelements(a) == ggml_nelements(b) && ggml_is_contiguous(a) && ggml_is_contiguous(b);
+ }
+ 
++static bool ggml_vk_feeds_mmvq(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int node_idx, const ggml_tensor * dst, int64_t max_row = 0);
++
++// A producer that writes the q8_1 quantization of its result (dst) into prealloc_y itself, in quantize_q8_1.comp's x4
++// layout: it waits for the last user of prealloc_y first and returns the whole buffer to bind; afterwards it marks the
++// quantization as done, so the MMVQ mat-vec that reads dst finds it there (prealloc_y_last_tensor_used) and skips its own
++// quantize dispatch and barrier. Whatever writes prealloc_y next waits for the producer (prealloc_y_need_sync).
++static vk_subbuffer ggml_vk_q8_producer_begin(ggml_backend_vk_context * ctx, vk_context& subctx) {
++    if (ctx->prealloc_y_need_sync) {
++        ggml_vk_sync_buffers(ctx, subctx);
++    }
++    return vk_subbuffer{ ctx->prealloc_y, 0, ctx->prealloc_y->size };
++}
++
++static void ggml_vk_q8_producer_end(ggml_backend_vk_context * ctx, const ggml_tensor * dst) {
++    ctx->prealloc_y_last_pipeline_used = ggml_vk_get_quantize_pipeline(ctx, GGML_TYPE_Q8_1).get();
++    ctx->prealloc_y_last_tensor_used = dst;
++    ctx->prealloc_y_last_k_padded = false;
++    ctx->prealloc_y_need_sync = true;
++}
++
+ void ggml_vk_quantize_q8_1(ggml_backend_vk_context * ctx, vk_context& subctx, const vk_subbuffer & in, const vk_subbuffer & out, uint32_t ne) {
+     VK_LOG_DEBUG("ggml_vk_quantize_q8_1(" << "buffer in size=" << in.buffer->size << ", buffer out size=" << out.buffer->size << ", " << ne << ")");
+ 
+@@ -12900,13 +12923,14 @@ static vk_op_rope_push_constants ggml_vk_make_rope_constants(const ggml_tensor *
+     return rope;
+ }
+ 
+-// Whether one of the next nodes is a mat-vec that reads the RMS_NORM's result through MMVQ, which would quantize it
+-// into prealloc_y first: rms_norm_mul_q8 then writes that quantization itself, and the mat-vec finds it there
+-// (prealloc_y_last_tensor_used), so its quantize dispatch and barrier go away. The quantization is
+-// quantize_q8_1.comp's, so the mat-vec reads the same bytes either way.
+-static bool ggml_vk_rms_norm_feeds_mmvq(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int node_idx, const ggml_tensor * dst) {
+-    if (!ctx->device->pipeline_rms_norm_mul_q8[2] || !ctx->device->integer_dot_signed || ctx->prealloc_y == nullptr ||
+-        dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(dst) || dst->ne[0] % 128 != 0 || dst->ne[0] > 4096) {
++// Whether one of the next nodes is a mat-vec that reads the node's result (dst) through MMVQ, which would quantize it
++// into prealloc_y first: a producer that writes that quantization itself (rms_norm_mul_q8, swiglu_q8_1, ...) marks it as
++// done, and the mat-vec finds it there (prealloc_y_last_tensor_used), so its quantize dispatch and barrier go away. The
++// quantization is quantize_q8_1.comp's, so the mat-vec reads the same bytes either way. max_row: the longest row the
++// producer can quantize (0: any length).
++static bool ggml_vk_feeds_mmvq(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int node_idx, const ggml_tensor * dst, int64_t max_row) {
++    if (!ctx->device->integer_dot_signed || ctx->prealloc_y == nullptr ||
++        dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(dst) || dst->ne[0] % 128 != 0 || (max_row != 0 && dst->ne[0] > max_row)) {
+         return false;
+     }
+     const uint64_t q8_size = ggml_nelements(dst) * ggml_type_size(GGML_TYPE_Q8_1) / ggml_blck_size(GGML_TYPE_Q8_1);
+@@ -13143,29 +13167,23 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+         GGML_ASSERT(ctx->fused_rms_norm_mode == RMS_NORM_MUL || ctx->fused_rms_norm_mode == RMS_NORM_SCALE ||
+                     ctx->fused_rms_norm_mode == RMS_NORM_COUNT);
+         if (ctx->fused_rms_norm_mode == RMS_NORM_MUL && !ctx->do_add_rms_partials && src1->ne[0] == src0->ne[0] &&
+-            ggml_vk_rms_norm_feeds_mmvq(ctx, cgraph, node_idx, dst)) {
++            ctx->device->pipeline_rms_norm_mul_q8[2] && ggml_vk_feeds_mmvq(ctx, cgraph, node_idx, dst, 4096)) {
+             vk_pipeline pipeline = ggml_vk_rms_norm_pipeline(ctx->device->pipeline_rms_norm_mul_q8, src0->ne[0]);
+             init_pushconst_tensor_offsets(ctx, bin, src0, src1, nullptr, nullptr, dst);
+-            if (ctx->prealloc_y_need_sync) {
+-                ggml_vk_sync_buffers(ctx, subctx);
+-            }
++            const vk_subbuffer q8 = ggml_vk_q8_producer_begin(ctx, subctx);
+             ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+             ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+                 {
+                     ggml_vk_tensor_subbuffer(ctx, src0, true),
+                     ggml_vk_tensor_subbuffer(ctx, src1, true),
+                     ggml_vk_tensor_subbuffer(ctx, dst, true),
+-                    vk_subbuffer{ ctx->prealloc_y, 0, ctx->prealloc_y->size },
++                    q8,
+                 }, bin, {
+                     (uint32_t)src0->ne[1],
+                     std::min((uint32_t)src0->ne[2], ctx->device->properties.limits.maxComputeWorkGroupCount[1]),
+                     std::min((uint32_t)src0->ne[3], ctx->device->properties.limits.maxComputeWorkGroupCount[2]),
+                 });
+-            ctx->prealloc_y_last_pipeline_used = ggml_vk_get_quantize_pipeline(ctx, GGML_TYPE_Q8_1).get();
+-            ctx->prealloc_y_last_tensor_used = dst;
+-            ctx->prealloc_y_last_k_padded = false;
+-            // whatever writes prealloc_y next, a quantization of another tensor included, waits for this dispatch
+-            ctx->prealloc_y_need_sync = true;
++            ggml_vk_q8_producer_end(ctx, dst);
+         } else {
+             ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_RMS_NORM, std::move(bin));
+         }
+@@ -13200,7 +13218,10 @@ void ggml_vk_xielu(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml
+     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_UNARY, std::move(p));
+ }
+ 
+-void ggml_vk_glu(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++void ggml_vk_glu(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    ggml_tensor * dst = cgraph->nodes[node_idx];
++    const ggml_tensor * src0 = dst->src[0];
++    const ggml_tensor * src1 = dst->src[1];
+     const float * op_params_f = (const float *)dst->op_params;
+ 
+     const bool swapped = (bool)dst->op_params[1];
+@@ -13216,6 +13237,29 @@ void ggml_vk_glu(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_t
+         GGML_ASSERT(src0->type == src1->type);
+     }
+ 
++    // the SWIGLU of the experts of a MoE layer feeds an MMVQ mat-vec (their down projection): swiglu_q8_1 also writes the
++    // quantization that mat-vec would do itself, one dispatch and one barrier less
++    if (split && !swapped && ggml_get_glu_op(dst) == GGML_GLU_OP_SWIGLU && ctx->device->pipeline_swiglu_q8_1 &&
++        src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_are_same_shape(src0, src1) && ggml_are_same_shape(src0, dst) &&
++        get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, src1) == 0 && get_misalign_bytes(ctx, dst) == 0 &&
++        ggml_nelements(dst) / 4 / 128 < ctx->device->properties.limits.maxComputeWorkGroupCount[0] &&
++        ggml_vk_feeds_mmvq(ctx, cgraph, node_idx, dst)) {
++        vk_pipeline pipeline = ctx->device->pipeline_swiglu_q8_1;
++        const vk_op_q8_producer_push_constants pc = { (uint32_t)ggml_nelements(dst) };
++        const vk_subbuffer q8 = ggml_vk_q8_producer_begin(ctx, subctx);
++        ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
++        ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
++            {
++                ggml_vk_tensor_subbuffer(ctx, src0, true),
++                ggml_vk_tensor_subbuffer(ctx, src1, true),
++                ggml_vk_tensor_subbuffer(ctx, dst, true),
++                q8,
++            }, pc, { (uint32_t)(ggml_nelements(dst) / 4), 1, 1 });
++        ggml_vk_q8_producer_end(ctx, dst);
++        return;
++    }
++
+     const uint32_t mode = split ? 2 : (swapped ? 1 : 0);
+     const uint32_t src0_type_size = ggml_type_size(src0->type);
+     const uint32_t src1_type_size = split ? ggml_type_size(src1->type) : src0_type_size;
+@@ -14793,7 +14837,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+         case GGML_GLU_OP_GEGLU_ERF:
+         case GGML_GLU_OP_GEGLU_QUICK:
+         case GGML_GLU_OP_SWIGLU_CLAMP:
+-            ggml_vk_glu(ctx, compute_ctx, src0, src1, node);
++            ggml_vk_glu(ctx, compute_ctx, cgraph, node_idx);
+             break;
+         default:
+             return false;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/swiglu_q8_1.comp b/ggml/src/ggml-vulkan/vulkan-shaders/swiglu_q8_1.comp
+new file mode 100644
+index 0000000..1d12c0e
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/swiglu_q8_1.comp
+@@ -0,0 +1,63 @@
++#version 450
++
++#extension GL_EXT_control_flow_attributes : require
++#extension GL_EXT_shader_16bit_storage : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_clustered : require
++
++#include "types.glsl"
++
++// SWIGLU (split, f32, contiguous) that also writes the q8_1 quantization of its result, for the MMVQ mat-vec that reads
++// it: the result goes through quantize_q8_1.comp's x4 layout and arithmetic (4 consecutive values per invocation, blocks of
++// 8 invocations), so that mat-vec skips its own quantize dispatch and barrier. The values are those of swiglu.comp.
++// The number of elements is a multiple of 128 and the workgroups are full subgroups.
++
++layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
++
++layout (binding = 0) readonly buffer A {float data_a[];};
++layout (binding = 1) readonly buffer B {float data_b[];};
++layout (binding = 2) writeonly buffer D {float data_d[];};
++layout (binding = 3) writeonly buffer Q {block_q8_1_x4 data_q[];};
++
++layout (push_constant) uniform parameter
++{
++    uint ne;
++} p;
++
++float op(float a, float b) {
++    return a / (1.0f + exp(-a)) * b;
++}
++
++void main() {
++    // the vec4 this invocation owns; the clustered operations below need every invocation of the subgroup to get there
++    const uint v = gl_GlobalInvocationID.x;
++    const bool valid = 4 * v < p.ne;
++
++    vec4 vals = vec4(0.0f);
++    if (valid) {
++        vals = vec4(op(data_a[4*v    ], data_b[4*v    ]),
++                    op(data_a[4*v + 1], data_b[4*v + 1]),
++                    op(data_a[4*v + 2], data_b[4*v + 2]),
++                    op(data_a[4*v + 3], data_b[4*v + 3]));
++        data_d[4*v    ] = vals.x;
++        data_d[4*v + 1] = vals.y;
++        data_d[4*v + 2] = vals.z;
++        data_d[4*v + 3] = vals.w;
++    }
++
++    const vec4 abs_vals = abs(vals);
++    const float amax = subgroupClusteredMax(max(max(abs_vals.x, abs_vals.y), max(abs_vals.z, abs_vals.w)), 8);
++    const float d = amax / 127.0;
++    const float d_inv = d != 0.0 ? 1.0 / d : 0.0;
++    vals = round(vals * d_inv);
++
++    const uint ib = v / 8; // 32-value block
++    if (valid) {
++        data_q[ib / 4].qs[(ib % 4) * 8 + v % 8] = pack32(i8vec4(round(vals)));
++    }
++
++    const float sum = subgroupClusteredAdd(vals.x + vals.y + vals.z + vals.w, 8);
++    if (valid && v % 8 == 0) {
++        data_q[ib / 4].ds[ib % 4] = f16vec2(vec2(d, sum * d));
++    }
++}
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index afcf3fa..ebea822 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1039,6 +1039,9 @@ void process_shaders() {
+         for (const std::string op : {"geglu", "reglu", "swiglu", "swiglu_oai", "swiglu_clamp", "geglu_erf", "geglu_quick"}) {
+             string_to_spv(op + "_" + t, op + ".comp", dict);
+         }
++        if (t == "f32") {
++            string_to_spv("swiglu_q8_1_" + t, "swiglu_q8_1.comp", {});
++        }
+         string_to_spv("log_" + t, "log.comp", dict);
+         string_to_spv("scale_" + t, "scale.comp", merge_maps(dict, {{"FLOAT_TYPE", "float"}}));
+ 
+-- 
+2.56.0
+

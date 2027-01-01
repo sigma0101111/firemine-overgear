@@ -1,0 +1,563 @@
+{
+  "schema": 2,
+  "key": {
+    "arch": "qwen4exp",
+    "engine": "strata-q4",
+    "memory": "ram"
+  },
+  "entries": [
+    {
+      "campaign": "qwen4-q8-1m",
+      "measured": "2026-12-17T23:11:03+01:00",
+      "values_measured": "2026-12-08T17:16:54+01:00",
+      "patches_measured": "2026-12-14T04:15:20+01:00",
+      "cures_measured": "2026-12-17T23:11:03+01:00",
+      "model": "Qwen4-35B-A3B",
+      "traits": null,
+      "weights_bytes": 62279650816,
+      "format": "Q8_0",
+      "context": 1048576,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": null,
+      "base": {
+        "drafter": "mtp",
+        "spec": 4,
+        "kv_type": "q4_0",
+        "env": {
+          "GPU_PINNED_MIN_XFER_SIZE": "1048576",
+          "STRATA_ENGINE_NICE": "0",
+          "STRATA_PLE_ANON_RAM": "1"
+        },
+        "flags": [
+          "--adapt-async 1",
+          "--conversation-cache-mib 2048",
+          "--engine strata",
+          "--expert-cache auto",
+          "--kv q4_0",
+          "--kv-resident 32768",
+          "--no-api-key",
+          "--offline",
+          "--ple-io ram",
+          "--prefill 4096",
+          "--resident-experts",
+          "--spec 4",
+          "--spec-min-p 0.5",
+          "--vram-reserve-mib 512"
+        ],
+        "ram_share": null
+      },
+      "base_gap_pct": {
+        "u2": 8.97,
+        "u5": 0.79
+      },
+      "values": [
+        {
+          "name": "swaps24",
+          "knob": "adapt_swaps",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "extra_args": [
+                  "--adapt-swaps",
+                  "24"
+                ]
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 4.14,
+            "u5": 7.38
+          },
+          "outcome": "faster"
+        },
+        {
+          "name": "swaps96",
+          "knob": "adapt_swaps",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "extra_args": [
+                  "--adapt-swaps",
+                  "96"
+                ]
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 6.69,
+            "u5": 2.09
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "pcie_direct",
+          "knob": "pcie_direct",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "extra_args": [
+                  "--pcie-mode",
+                  "direct"
+                ]
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 7.52,
+            "u5": 3.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "name": "fuse_wait",
+          "knob": "fuse_wait",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "env": {
+                  "STRATA_FUSE_WAIT": "1"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": 3.71,
+            "u5": -3.63
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "fuse_hits",
+          "knob": "fuse_hits",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "env": {
+                  "STRATA_FUSE_HITS": "1"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": 2.64,
+            "u5": -4.82
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "lookahead_off",
+          "knob": "lookahead_off",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "env": {
+                  "STRATA_LOOKAHEAD": "0"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 4.26,
+            "u5": -0.25
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "gdn_split_off",
+          "knob": "gdn_split_off",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "env": {
+                  "STRATA_GDN_SPLIT": "0"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 5.69,
+            "u5": 1.5
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "no_mmvq_rows2",
+          "knob": "no_mmvq_rows2",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "env": {
+                  "STRATA_NO_MMVQ_ROWS2": "1"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 3.83,
+            "u5": -2.54
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "q4spec2",
+          "knob": "q4_spec",
+          "change": {
+            "options": {
+              "spec": 2
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": 4.69,
+            "u5": -8.34
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "q4spec6",
+          "knob": "q4_spec",
+          "change": {
+            "options": {
+              "spec": 6
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 4.42,
+            "u5": -1.02
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "minp03",
+          "knob": "spec_min_p",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "extra_args": [
+                  "--spec-min-p",
+                  "0.3"
+                ]
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 4.44,
+            "u5": -1.55
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "minp07",
+          "knob": "spec_min_p",
+          "change": {
+            "config_patch": {
+              "strata_q4": {
+                "extra_args": [
+                  "--spec-min-p",
+                  "0.7"
+                ]
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": 2.25,
+            "u5": -3.15
+          },
+          "outcome": "slower"
+        }
+      ],
+      "patches": [
+        {
+          "name": "family-hip-fewer-launches-c19",
+          "series": "family-hip-fewer-launches-c19",
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "faster"
+          },
+          "outcome": "faster"
+        }
+      ],
+      "cures": [
+        {
+          "cure": "--adapt-swaps 24",
+          "key": "arm --adapt-swaps",
+          "change": {
+            "extra_args": [
+              "--adapt-swaps",
+              "24"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "c6-df2-swaps24",
+          "verdicts": {
+            "u5": "no difference measured",
+            "w5": "faster",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u5": -1.11,
+            "w5": 6.39,
+            "w4": -3.63
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "--pcie-mode direct",
+          "key": "arm --pcie-mode",
+          "change": {
+            "extra_args": [
+              "--pcie-mode",
+              "direct"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "c2-pcie",
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 2.57,
+            "u5": 1.19,
+            "w4": 0.14
+          },
+          "outcome": "none"
+        },
+        {
+          "cure": "--draft-conf 0.6",
+          "key": "arm --draft-conf",
+          "change": {
+            "extra_args": [
+              "--draft-conf",
+              "0.6"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "c5-conf06",
+          "verdicts": {
+            "u5": "no difference measured",
+            "w5": "no difference measured",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u5": 4.16,
+            "w5": -1.56,
+            "w4": -4.92
+          },
+          "outcome": "none"
+        },
+        {
+          "cure": "drafter=dflash2",
+          "key": "arm drafter",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "c7-drafter",
+          "verdicts": {
+            "u2": "slower",
+            "u5": "no difference measured",
+            "w4": "faster"
+          },
+          "change_pct": {
+            "u2": -9.98,
+            "u5": 15.57,
+            "w4": 4.62
+          },
+          "outcome": "mixed"
+        },
+        {
+          "cure": "STRATA_ROUTE_WIN=1",
+          "key": "arm STRATA_ROUTE_WIN",
+          "change": {
+            "env": {
+              "STRATA_ROUTE_WIN": "1"
+            }
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "route-win",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "no difference measured",
+            "cc": "faster"
+          },
+          "change_pct": {
+            "u2": 4.49,
+            "u5": 2.53,
+            "cc": 6.33
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "STRATA_RDNA23=1 (one of 2 parts that changed together in series rdna23-exact: nothing tells the parts apart)",
+          "key": "arm STRATA_RDNA23",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "arm STRATA_RDNA23_EXACT"
+          ],
+          "series": "rdna23-exact",
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower",
+            "w4": "slower",
+            "cc": "slower"
+          },
+          "change_pct": {
+            "u2": -19.66,
+            "u5": -26.49,
+            "w4": -28.37,
+            "cc": -9.17
+          },
+          "outcome": "slower"
+        },
+        {
+          "cure": "STRATA_RDNA23_EXACT=1 (one of 2 parts that changed together in series rdna23-exact: nothing tells the parts apart)",
+          "key": "arm STRATA_RDNA23_EXACT",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "arm STRATA_RDNA23"
+          ],
+          "series": "rdna23-exact",
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower",
+            "w4": "slower",
+            "cc": "slower"
+          },
+          "change_pct": {
+            "u2": -19.66,
+            "u5": -26.49,
+            "w4": -28.37,
+            "cc": -9.17
+          },
+          "outcome": "slower"
+        },
+        {
+          "cure": "STRATA_KV_HOST_DMA=1",
+          "key": "arm STRATA_KV_HOST_DMA",
+          "change": {
+            "env": {
+              "STRATA_KV_HOST_DMA": "1"
+            }
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "sw-kvdma",
+          "verdicts": {
+            "u2": "no difference measured",
+            "w4": "faster",
+            "cc": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.77,
+            "w4": 5.93,
+            "cc": -0.13
+          },
+          "outcome": "faster"
+        }
+      ],
+      "tried": [],
+      "baseline": {
+        "strata-q4": {
+          "w2": 104.443,
+          "u2": 111.08,
+          "w5": 127.565,
+          "u5": 128.286
+        }
+      },
+      "adopted": null,
+      "phase_minutes": {
+        "baseline": 4.7,
+        "profile": 4.8,
+        "screen": 54.4,
+        "confirm": 154.0,
+        "numerics": 56.5
+      }
+    }
+  ]
+}

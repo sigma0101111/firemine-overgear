@@ -1,0 +1,226 @@
+{
+ "schema": 1,
+ "slug": "muse-glimmer-1-5-30b-heretic-q4-k-m",
+ "engine": "llama-vulkan",
+ "workloads": [
+  "u2",
+  "u5",
+  "cc",
+  "w4"
+ ],
+ "rounds": [
+  {
+   "n": 1,
+   "run": 1,
+   "started": "2026-12-21T16:10:54+01:00",
+   "base": {
+    "arm": {
+     "name": "start",
+     "model_id": "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+     "engine": "llama-vulkan",
+     "options": {
+      "max_context": 262144,
+      "drafter": "dflash2",
+      "spec": 3
+     },
+     "extra_argv": [],
+     "env": {},
+     "workloads": [
+      "u2"
+     ],
+     "sampled": false,
+     "draft_route": null,
+     "config_patch": null,
+     "variant": null
+    },
+    "from": "the arm file /home/user/.cache/firemine/overgear/muse-glimmer-1-5-30b-heretic-q4-k-m/arms-input/mvdf3.json"
+   },
+   "profile": {
+    "sid": "improve-r1-profile",
+    "file": "/home/user/.cache/firemine/overgear/muse-glimmer-1-5-30b-heretic-q4-k-m/profile/improve-r1-profile/PROFILE.json"
+   },
+   "parts": [
+    {
+     "part": "read prompt",
+     "view": "read",
+     "ms": 849.0,
+     "floor_ms": 397.036,
+     "bytes": 15062501376,
+     "by": "matrix",
+     "flops": 25767656292352,
+     "flops_max": 25767656292352,
+     "tflops_max": 30.35,
+     "room_ms": 451.964,
+     "room_share": 0.5323,
+     "bound": false,
+     "error": null
+    },
+    {
+     "part": "drafts",
+     "view": "graph",
+     "ms": 5.086,
+     "floor_ms": 1.894,
+     "bytes": 1535943680,
+     "by": "vram",
+     "flops": null,
+     "flops_max": null,
+     "tflops_max": null,
+     "room_ms": 3.192,
+     "room_share": 0.0986,
+     "bound": false,
+     "error": null
+    },
+    {
+     "part": "matrix products",
+     "view": "graph",
+     "ms": 21.117,
+     "floor_ms": 19.933,
+     "bytes": 16165683456,
+     "by": "vram",
+     "flops": null,
+     "flops_max": null,
+     "tflops_max": null,
+     "room_ms": 1.184,
+     "room_share": 0.0366,
+     "bound": true,
+     "error": null
+    },
+    {
+     "part": "attention",
+     "view": "graph",
+     "ms": 2.894,
+     "floor_ms": null,
+     "bytes": null,
+     "by": null,
+     "flops": null,
+     "flops_max": null,
+     "tflops_max": null,
+     "room_ms": null,
+     "room_share": null,
+     "bound": false,
+     "error": null
+    },
+    {
+     "part": "small operations",
+     "view": "graph",
+     "ms": 3.271,
+     "floor_ms": null,
+     "bytes": null,
+     "by": null,
+     "flops": null,
+     "flops_max": null,
+     "tflops_max": null,
+     "room_ms": null,
+     "room_share": null,
+     "bound": false,
+     "error": null
+    }
+   ],
+   "findings": [
+    {
+     "id": "few-accepted",
+     "part": "drafts",
+     "workload": "u2",
+     "value": 0.44,
+     "min": 0.6,
+     "direction": "under",
+     "says": "44 % of the drafts are taken on u2 (2.9 drafts and 2.3 tokens a step): the others are read and verified for nothing.",
+     "cures": [
+      {
+       "kind": "arm",
+       "what": "draft only while each token is likely enough",
+       "exact": "rounding",
+       "numerics": "KL does not apply: the target verifies every draft, so the knob changes which tokens are tried and the batches they share, not the distribution the answers are drawn from; no gate judges it, so the speed verdict decides and its class is recorded",
+       "ladder": {
+        "flag": "--spec-draft-p-min",
+        "values": [
+         "0.5",
+         "0.7"
+        ]
+       },
+       "extra_args": [
+        "--spec-draft-p-min",
+        "0.5"
+       ]
+      },
+      {
+       "kind": "arm",
+       "what": "draft fewer tokens a step",
+       "exact": "rounding",
+       "numerics": "KL does not apply: the target verifies every draft, so the knob changes which tokens are tried and the batches they share, not the distribution the answers are drawn from; no gate judges it, so the speed verdict decides and its class is recorded",
+       "ladder": {
+        "option": "spec",
+        "values": [
+         2,
+         0
+        ]
+       },
+       "options": {
+        "spec": 2
+       }
+      },
+      {
+       "kind": "words",
+       "says": "another drafter"
+      }
+     ]
+    },
+    {
+     "id": "short-drafts",
+     "part": "drafts",
+     "workload": "cc",
+     "value": 0.741,
+     "min": 0.7,
+     "direction": "over",
+     "says": "74 % of the drafts are taken on cc (3.0 drafts and 3.2 tokens a step, at most 3 asked for): a longer draft could be taken too.",
+     "cures": [
+      {
+       "kind": "arm",
+       "what": "draft more tokens a step",
+       "exact": "rounding",
+       "numerics": "KL does not apply: the target verifies every draft, so the knob changes which tokens are tried and the batches they share, not the distribution the answers are drawn from; no gate judges it, so the speed verdict decides and its class is recorded",
+       "ladder": {
+        "option": "spec",
+        "values": [
+         4,
+         5
+        ]
+       },
+       "options": {
+        "spec": 4
+       }
+      }
+     ]
+    },
+    {
+     "id": "read-trial",
+     "part": "read prompt",
+     "workload": null,
+     "value": 603.1,
+     "min": null,
+     "direction": "trial",
+     "says": "A prompt is read cold at 603 tok/s (drafter/mvdf32): 512 tokens, the micro-batch, take 849.0 ms. The logger is of the decode and nothing in the profile says where the time of a reading goes: another micro-batch is a try, not the cure of a cause that was seen.",
+     "cures": [
+      {
+       "kind": "arm",
+       "what": "read the prompt in larger micro-batches",
+       "exact": "rounding",
+       "numerics": "kl",
+       "ladder": {
+        "option": "ubatch",
+        "values": [
+         1024,
+         2048
+        ]
+       },
+       "options": {
+        "ubatch": 1024
+       }
+      }
+     ]
+    }
+   ],
+   "notes": []
+  }
+ ]
+}

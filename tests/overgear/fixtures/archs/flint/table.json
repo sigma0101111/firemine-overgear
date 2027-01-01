@@ -1,0 +1,203 @@
+{
+ "format": 1,
+ "architecture": "fm-composed",
+ "class": "FlintForCausalLM",
+ "vocabulary": "gpt2",
+ "options": {
+  "own_blocks": [],
+  "n_layer": {
+   "expr": "num_hidden_layers"
+  },
+  "n_ctx": {
+   "expr": "max_position_embeddings"
+  },
+  "n_embd": {
+   "expr": "hidden_size"
+  },
+  "n_head": {
+   "expr": "num_attention_heads"
+  },
+  "n_head_kv": {
+   "expr": "num_key_value_heads"
+  },
+  "output": "separate",
+  "head_size": {
+   "expr": "head_dim"
+  },
+  "n_ff": {
+   "expr": "intermediate_size"
+  },
+  "q_bias": false,
+  "k_bias": false,
+  "v_bias": false,
+  "o_bias": false,
+  "qk_norm": "head",
+  "q_norm_weight": true,
+  "k_norm_weight": true,
+  "attention_sinks": true,
+  "norm": "rms",
+  "attention_norm_place": "before",
+  "ffn_norm_place": "before",
+  "parallel": false,
+  "norm_eps": {
+   "expr": "rms_norm_eps"
+  },
+  "ffn_activation": "silu",
+  "ffn_gate": true,
+  "ffn_bias": false,
+  "expert_layers": {
+   "expr": "[i not in mlp_only_layers and (i + 1) % decoder_sparse_step == 0 for i in range(num_hidden_layers)]"
+  },
+  "n_expert": {
+   "expr": "num_experts"
+  },
+  "n_expert_used": {
+   "expr": "num_experts_per_tok"
+  },
+  "n_ff_expert": {
+   "expr": "moe_intermediate_size"
+  },
+  "router": {
+   "expr": "router_score_function"
+  },
+  "router_bias": "none",
+  "router_norm": {
+   "expr": "norm_topk_prob"
+  },
+  "router_scale": 1.0,
+  "expert_bias": false,
+  "expert_latent_size": 0,
+  "n_expert_groups": 1,
+  "n_expert_shared": 1,
+  "n_ff_shared": {
+   "expr": "shared_expert_intermediate_size"
+  },
+  "shared_gate": false,
+  "window": {
+   "expr": "sliding_window"
+  },
+  "window_layers": {
+   "expr": "[kind == 'sliding_attention' for kind in layer_types]"
+  },
+  "rope_size": {
+   "expr": "[head_size if kind == 'sliding_attention' else 0 for kind in layer_types]"
+  },
+  "rope_kind": "halves",
+  "rope_base": {
+   "expr": "rope_parameters['rope_theta']"
+  },
+  "rope_base_window": {
+   "expr": "rope_parameters['rope_theta']"
+  },
+  "rope_scaling": "none",
+  "rope_attention_factor": 1.0,
+  "rope_factors": false,
+  "embedding_norm": "none",
+  "attention_scale": 0.0,
+  "attention_scale_position": "none",
+  "attention_soft_cap": 0.0,
+  "attention_gate": "none",
+  "ffn_clamp": 0.0,
+  "f16_guard_matrices": false,
+  "embedding_scale": 1.0,
+  "residual": "plain",
+  "logit_scale": 1.0,
+  "logit_soft_cap": 0.0,
+  "output_bias": false,
+  "expert_clamp": 0.0,
+  "expert_output_norm": false,
+  "f16_guard_experts": false,
+  "shared_output_norm": false
+ },
+ "tensors": [
+  {
+   "from": "lm_head.weight",
+   "to": "output.weight"
+  },
+  {
+   "from": "model.embed_tokens.weight",
+   "to": "token_embd.weight"
+  },
+  {
+   "from": "model.norm.weight",
+   "to": "output_norm.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.down_proj.weight",
+   "to": "blk.{bid}.ffn_down.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.gate_proj.weight",
+   "to": "blk.{bid}.ffn_gate.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.up_proj.weight",
+   "to": "blk.{bid}.ffn_up.weight"
+  },
+  {
+   "from": "model.layers.{bid}.self_attn.k_norm.weight",
+   "to": "blk.{bid}.attn_k_norm.weight"
+  },
+  {
+   "from": "model.layers.{bid}.self_attn.k_proj.weight",
+   "to": "blk.{bid}.attn_k.weight"
+  },
+  {
+   "from": "model.layers.{bid}.self_attn.o_proj.weight",
+   "to": "blk.{bid}.attn_output.weight"
+  },
+  {
+   "from": "model.layers.{bid}.self_attn.q_norm.weight",
+   "to": "blk.{bid}.attn_q_norm.weight"
+  },
+  {
+   "from": "model.layers.{bid}.self_attn.q_proj.weight",
+   "to": "blk.{bid}.attn_q.weight"
+  },
+  {
+   "from": "model.layers.{bid}.self_attn.softmax_offset",
+   "to": "blk.{bid}.attn_sinks.weight"
+  },
+  {
+   "from": "model.layers.{bid}.self_attn.v_proj.weight",
+   "to": "blk.{bid}.attn_v.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.experts.{xid}.down_proj.weight",
+   "to": "blk.{bid}.ffn_down_exps.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.experts.{xid}.gate_proj.weight",
+   "to": "blk.{bid}.ffn_gate_exps.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.experts.{xid}.up_proj.weight",
+   "to": "blk.{bid}.ffn_up_exps.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.gate.weight",
+   "to": "blk.{bid}.ffn_gate_inp.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.shared_expert.down_proj.weight",
+   "to": "blk.{bid}.ffn_down_shexp.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.shared_expert.gate_proj.weight",
+   "to": "blk.{bid}.ffn_gate_shexp.weight"
+  },
+  {
+   "from": "model.layers.{bid}.mlp.shared_expert.up_proj.weight",
+   "to": "blk.{bid}.ffn_up_shexp.weight"
+  },
+  {
+   "from": "model.layers.{bid}.input_layernorm.weight",
+   "to": "blk.{bid}.attn_norm.weight"
+  },
+  {
+   "from": "model.layers.{bid}.post_attention_layernorm.weight",
+   "to": "blk.{bid}.ffn_norm.weight"
+  }
+ ],
+ "not_read": {}
+}

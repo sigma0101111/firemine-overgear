@@ -1,0 +1,611 @@
+From a9216ffe7690a0bcd78ddc7bb9dba73788d3be50 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 00:35:24 +0100
+Subject: [PATCH 28/36] vulkan: the sum of a MoE layer's experts is computed
+ inside the hc_post and norm that read it
+
+qwen4exp's MoE layers end with 8 ADDs (the 8 routed experts' outputs, views of
+one tensor, then the shared expert's) that ggml_vk_fuse_multi_add makes one
+dispatch of, followed by the hc_post and the norm of the next hc mix
+(rms_norm_hc_post). rms_norm_hc_post_sum does the sum as the first step of the
+hc_post: the x of the shader is 0 + e0 + e1 + ... + shared in multi_add.comp's
+order, computed once per value and kept in shared memory for the second pass,
+so h and the normalized result are the bits they were. The 8 views are bound
+as the tensor they are views of (equal distance apart), the shared expert's
+output as a second tensor.
+
+graph_optimize keeps the adds and the 5-node pattern together (the empty nodes
+between them go in front); the matcher rejects an operand that is one of the
+nodes it elides and honours GGML_VK_DISABLE_FUSION. 38 MoE layers (the last
+one has no norm after it).
+
+T = 2 verification graph: 1843 -> 1805 dispatches, 1085 -> 1047 barriers.
+Answers, logprobs and draft counts identical with the old arm (quick, italiano,
+long10k, cold and cached); test-backend-ops -o MOE_SUM_HC_POST_NORM 14/14: 10 cases take the
+fused path (1 to 64 tokens, with and without an MMVQ mat-vec behind the norm),
+4 must not fuse and are right (a view out of line, weights that are h, 6 adds,
+rows of 1024).
+---
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |   4 +
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |   7 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 208 ++++++++++++++++--
+ .../vulkan-shaders/rms_norm_hc_post.comp      |  37 +++-
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |   1 +
+ tests/test-backend-ops.cpp                    |  91 ++++++++
+ 6 files changed, 331 insertions(+), 17 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index 0c10fe3..99d4b0d 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -282,6 +282,10 @@ struct vk_op_rms_norm_hc_post_push_constants {
+     vk_op_dsv4_hc_post_push_constants hc_post;
+     float    eps;
+     uint32_t q8;       // also write the q8_1 quantization of the normalized result into the fourth binding
++    // the moe_sum variant (the experts' sum and the shared expert instead of the block's output, which is not computed)
++    uint32_t kx;       // the distance between two experts' outputs, in elements of X
++    uint32_t s_offset; // the shared expert's output (the S binding): offset and strides
++    uint32_t nbs0; uint32_t nbs1;
+ };
+ 
+ struct vk_op_top_k_mask_push_constants {
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 8595150..a8e1150 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -636,6 +636,9 @@ static constexpr std::initializer_list<std::array<int, 3>> rms_norm_mul_sigmoid_
+ // the hc_post of qwen4exp and the norm of the next hc mix, which reads its result
+ static constexpr std::initializer_list<ggml_op> hc_post_sigmoid_gate_rms_norm_pattern { GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_DSV4_HC_POST, GGML_OP_RMS_NORM, GGML_OP_MUL };
+ 
++// the adds of the sum of a MoE layer's experts and shared expert (qwen4exp) in front of that pattern (ggml_vk_moe_sum_hc_post_at)
++static constexpr int GGML_VK_MOE_SUM_ADDS = 8;
++
+ static constexpr std::initializer_list<std::array<int, 3>> hc_post_sigmoid_gate_rms_norm_edges {
+     { 1, 0, 0 }, // scale->src[0]    == sigmoid
+     { 2, 2, 1 }, // hc_post->src[2]  == scale (post)
+@@ -1020,6 +1023,8 @@ struct vk_device_struct {
+     vk_pipeline pipeline_swiglu_q8_1;
+     // DSV4_HC_POST (gated, identity) + RMS_NORM + MUL for rows of 2048, with the optional q8_1 quantization of the result
+     vk_pipeline pipeline_rms_norm_hc_post;
++    // the same, with the sum of a MoE layer's experts and its shared expert (a MULTI_ADD of 9 terms) in place of the block's output
++    vk_pipeline pipeline_rms_norm_hc_post_sum;
+     // RMS_NORM + MUL + the output gate of the gated delta net (SIGMOID of z, MUL) for rows of 128, with the optional q8_1 quantization
+     vk_pipeline pipeline_rms_norm_gate;
+     // DSV4_HC_PRE (gated) that also writes the q8_1 quantization of its result into prealloc_y
+@@ -1458,6 +1463,8 @@ struct ggml_backend_vk_context {
+     bool fused_silu_rows {};
+     // SIGMOID, SCALE, DSV4_HC_POST, RMS_NORM, MUL (ggml_vk_can_fuse_hc_post_rms_norm)
+     bool fused_hc_post_rms_norm {};
++    // with fused_hc_post_rms_norm: the 8 ADDs of the MoE sum come first (rms_norm_hc_post_sum)
++    bool fused_moe_sum {};
+     // RMS_NORM, MUL, SIGMOID, MUL (ggml_vk_can_fuse_rms_norm_gate)
+     bool fused_rms_norm_gate {};
+     // GATED_DELTA_NET fused with the CPY of its state into the recurrent cache: that CPY, and every such CPY of
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index f97273d..4e4ba68 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3908,6 +3908,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         }
+         if (i == 2 && rms_subgroups && device->subgroup_clustered && device->subgroup_shuffle) {
+             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_hc_post, "rms_norm_hc_post_f32", rms_norm_hc_post_f32_len, rms_norm_hc_post_f32_data, "main", 7, sizeof(vk_op_rms_norm_hc_post_push_constants), {1, 1, 1}, {block_size}, 1, true, true);
++            ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_hc_post_sum, "rms_norm_hc_post_sum_f32", rms_norm_hc_post_sum_f32_len, rms_norm_hc_post_sum_f32_data, "main", 8, sizeof(vk_op_rms_norm_hc_post_push_constants), {1, 1, 1}, {block_size}, 1, true, true);
+         }
+         if (device->subgroup_clustered && device->subgroup_shuffle && device->subgroup_require_full_support) {
+             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_mul_q8[i], "rms_norm_mul_q8_f32" + suffix, RMS_SHADER(rms_norm_q8_f32), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 1, 0, block_size, rms_unroll}, 1, true, true);
+@@ -8672,18 +8673,26 @@ static void ggml_vk_rms_norm_gate(ggml_backend_vk_context * ctx, vk_context& sub
+ }
+ 
+ // SIGMOID, SCALE, DSV4_HC_POST, RMS_NORM, MUL as one dispatch (rms_norm_hc_post.comp); the normalized result also feeds an
+-// MMVQ mat-vec (the hc mix's down projection), whose quantization the shader writes into prealloc_y then
+-static void ggml_vk_hc_post_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
++// MMVQ mat-vec (the hc mix's down projection), whose quantization the shader writes into prealloc_y then.
++// sum_idx >= 0: the 8 ADDs from there on (ggml_vk_moe_sum_hc_post_at) were the hc_post's input, the sum of a MoE layer's experts
++// (views of one tensor, one every kx) and its shared expert; the shader adds them up and the ADDs are not dispatched
++static void ggml_vk_hc_post_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx, int sum_idx = -1) {
+     const ggml_tensor * sigmoid  = cgraph->nodes[node_idx];
+     const ggml_tensor * scale    = cgraph->nodes[node_idx + 1];
+     ggml_tensor *       hc_post  = cgraph->nodes[node_idx + 2];
+     const ggml_tensor * rms_norm = cgraph->nodes[node_idx + 3];
+     ggml_tensor *       mul      = cgraph->nodes[node_idx + 4];
+-    const ggml_tensor * x        = hc_post->src[0];
+     const ggml_tensor * residual = hc_post->src[1];
+     const ggml_tensor * w        = mul->src[1];
+ 
+-    vk_pipeline pipeline = ctx->device->pipeline_rms_norm_hc_post;
++    const bool moe_sum = sum_idx >= 0;
++    // the summands of the sum: the first expert's output (a view of the tensor that holds them all) and the shared expert's
++    const ggml_tensor * e0 = moe_sum ? cgraph->nodes[sum_idx]->src[0] : nullptr;
++    const ggml_tensor * e1 = moe_sum ? cgraph->nodes[sum_idx]->src[1] : nullptr;
++    const ggml_tensor * sh = moe_sum ? cgraph->nodes[sum_idx + GGML_VK_MOE_SUM_ADDS - 1]->src[1] : nullptr;
++    const ggml_tensor * x  = moe_sum ? e0 : hc_post->src[0];
++
++    vk_pipeline pipeline = moe_sum ? ctx->device->pipeline_rms_norm_hc_post_sum : ctx->device->pipeline_rms_norm_hc_post;
+     const bool q8 = ggml_vk_feeds_mmvq(ctx, cgraph, node_idx + 4, mul, 4096);
+ 
+     // with a fused gate, post is scale(sigmoid(scale(p_src))): the shader applies it to p_src (the sigmoid's input)
+@@ -8691,23 +8700,28 @@ static void ggml_vk_hc_post_rms_norm(ggml_backend_vk_context * ctx, vk_context&
+     const float scale_in = 1.0f; // the 3-node pattern: SIGMOID, SCALE (the output scale), HC_POST
+     vk_op_rms_norm_hc_post_push_constants pc = {
+         {
+-            (uint32_t)x->ne[0], (uint32_t)x->ne[1],
++            (uint32_t)hc_post->ne[0], (uint32_t)hc_post->ne[2],
+             ggml_vk_nb_elem(x, 0), ggml_vk_nb_elem(x, 1),
+             ggml_vk_nb_elem(residual, 0), ggml_vk_nb_elem(residual, 1), ggml_vk_nb_elem(residual, 2),
+             ggml_vk_nb_elem(p_src, 0), ggml_vk_nb_elem(p_src, 1),
+             0, 0, 0,
+             ggml_vk_nb_elem(hc_post, 0), ggml_vk_nb_elem(hc_post, 1), ggml_vk_nb_elem(hc_post, 2),
+-            0, 0, 0, 0, 0,
++            moe_sum ? (uint32_t)(e0->view_offs / sizeof(float)) : 0u, 0, 0, 0, 0,
+             1u,
+             scale_in,
+             ggml_get_op_params_f32(scale, 0),
+         },
+         ggml_get_op_params_f32(rms_norm, 0),
+         q8 ? 1u : 0u,
++        moe_sum ? (uint32_t)((e1->view_offs - e0->view_offs) / sizeof(float)) : 0u,
++        0u,
++        moe_sum ? ggml_vk_nb_elem(sh, 0) : 0u,
++        moe_sum ? ggml_vk_nb_elem(sh, 1) : 0u,
+     };
+ 
+     ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+-    const vk_subbuffer x_buf = ggml_vk_tensor_subbuffer(ctx, x, true);
++    // the experts' outputs are bound as the tensor they are views of: the shader reads all eight from one binding
++    const vk_subbuffer x_buf = ggml_vk_tensor_subbuffer(ctx, moe_sum ? e0->view_src : x, true);
+     const vk_subbuffer r_buf = ggml_vk_tensor_subbuffer(ctx, residual, true);
+     const vk_subbuffer p_buf = ggml_vk_tensor_subbuffer(ctx, p_src, true);
+     const vk_subbuffer w_buf = ggml_vk_tensor_subbuffer(ctx, w, true);
+@@ -8715,8 +8729,14 @@ static void ggml_vk_hc_post_rms_norm(ggml_backend_vk_context * ctx, vk_context&
+     const vk_subbuffer d_buf = ggml_vk_tensor_subbuffer(ctx, mul, true);
+     // the fourth output is only written with q8 set; without it any buffer will do
+     const vk_subbuffer q8_buf = q8 ? ggml_vk_q8_producer_begin(ctx, subctx) : d_buf;
+-    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, r_buf, p_buf, w_buf, h_buf, d_buf, q8_buf }, pc,
+-                              { (uint32_t)hc_post->ne[1], (uint32_t)hc_post->ne[2], 1 });
++    if (moe_sum) {
++        const vk_subbuffer s_buf = ggml_vk_tensor_subbuffer(ctx, sh, true);
++        ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, r_buf, p_buf, w_buf, h_buf, d_buf, q8_buf, s_buf }, pc,
++                                  { (uint32_t)hc_post->ne[1], (uint32_t)hc_post->ne[2], 1 });
++    } else {
++        ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, r_buf, p_buf, w_buf, h_buf, d_buf, q8_buf }, pc,
++                                  { (uint32_t)hc_post->ne[1], (uint32_t)hc_post->ne[2], 1 });
++    }
+     if (q8) {
+         ggml_vk_q8_producer_end(ctx, mul);
+     }
+@@ -14604,7 +14624,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+     ggml_tensor * src2 = node->src[2];
+     ggml_tensor * src3 = node->src[3];
+ 
+-    if (node->op == GGML_OP_ADD) {
++    if (node->op == GGML_OP_ADD && !ctx->fused_moe_sum) {
+         int next_node_idx = node_idx + 1 + ctx->num_additional_fused_ops;
+         if (next_node_idx < cgraph->n_nodes &&
+             cgraph->nodes[next_node_idx]->op == GGML_OP_RMS_NORM &&
+@@ -14778,7 +14798,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+ 
+         break;
+     case GGML_OP_ADD:
+-        if (ctx->num_additional_fused_ops) {
++        if (ctx->fused_moe_sum) {
++            ggml_vk_hc_post_rms_norm(ctx, compute_ctx, cgraph, node_idx + GGML_VK_MOE_SUM_ADDS, node_idx);
++        } else if (ctx->num_additional_fused_ops) {
+             ggml_vk_multi_add(ctx, compute_ctx, cgraph, node_idx);
+         } else {
+             ggml_vk_add(ctx, compute_ctx, src0, src1, node);
+@@ -16204,6 +16226,107 @@ static bool ggml_vk_can_fuse_hc_post_rms_norm(const ggml_backend_vk_context * ct
+     return rms_norm->src[0] == hc_post;
+ }
+ 
++static bool ggml_vk_is_empty_node(const ggml_tensor * node) {
++    return node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_VIEW || node->op == GGML_OP_PERMUTE;
++}
++
++// The sum of a MoE layer's routed experts and shared expert (qwen4exp: 8 ADDs, ((e0 + e1) + ... + e7) + shared, each the previous
++// one's src[0], which ggml_vk_fuse_multi_add makes one dispatch) and, behind it past some empty nodes, the hc_post of the layer
++// and the norm that reads it (hc_post_sigmoid_gate_rms_norm_pattern), whose x is the sum. Returns the index of that pattern's
++// SIGMOID when nodes i.. are such a group, else -1. used (graph_optimize) is the set of nodes already placed.
++static int ggml_vk_moe_sum_hc_post_at(const struct ggml_cgraph * g, int i, const std::vector<bool> * used) {
++    if (i + GGML_VK_MOE_SUM_ADDS + (int) hc_post_sigmoid_gate_rms_norm_pattern.size() > g->n_nodes) {
++        return -1;
++    }
++    for (int k = 0; k < GGML_VK_MOE_SUM_ADDS; ++k) {
++        const ggml_tensor * add = g->nodes[i + k];
++        if (add->op != GGML_OP_ADD || (used && (*used)[i + k]) || (k > 0 && add->src[0] != g->nodes[i + k - 1])) {
++            return -1;
++        }
++    }
++    int j = i + GGML_VK_MOE_SUM_ADDS;
++    while (j < g->n_nodes && j < i + GGML_VK_MOE_SUM_ADDS + 8 && ggml_vk_is_empty_node(g->nodes[j])) {
++        ++j;
++    }
++    if (j + (int) hc_post_sigmoid_gate_rms_norm_pattern.size() > g->n_nodes) {
++        return -1;
++    }
++    for (int k = 0; k < (int) hc_post_sigmoid_gate_rms_norm_pattern.size(); ++k) {
++        if (g->nodes[j + k]->op != hc_post_sigmoid_gate_rms_norm_pattern.begin()[k] || (used && (*used)[j + k])) {
++            return -1;
++        }
++    }
++    if (!ggml_check_edges(g, j, hc_post_sigmoid_gate_rms_norm_edges) || g->nodes[j + 2]->src[0] != g->nodes[i + GGML_VK_MOE_SUM_ADDS - 1]) {
++        return -1;
++    }
++    return j;
++}
++
++// rms_norm_hc_post_sum: the group of ggml_vk_moe_sum_hc_post_at with nothing between its nodes. The ADDs and the nodes the plain
++// pattern elides are never written; the 9 summands must be real tensors (8 views of one tensor an equal distance apart, and the
++// shared expert's output), none of them a node of the group
++static bool ggml_vk_can_fuse_moe_sum_hc_post(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    if (!ctx->device->pipeline_rms_norm_hc_post_sum || ggml_vk_moe_sum_hc_post_at(cgraph, node_idx, nullptr) != node_idx + GGML_VK_MOE_SUM_ADDS) {
++        return false;
++    }
++    const int sig = node_idx + GGML_VK_MOE_SUM_ADDS;
++    const int n   = GGML_VK_MOE_SUM_ADDS + (int) hc_post_sigmoid_gate_rms_norm_pattern.size();
++    ggml_op ops[GGML_VK_MOE_SUM_ADDS + 5];
++    int     idxs[GGML_VK_MOE_SUM_ADDS + 5];
++    for (int k = 0; k < n; ++k) {
++        idxs[k] = node_idx + k;
++        ops[k]  = k < GGML_VK_MOE_SUM_ADDS ? GGML_OP_ADD : hc_post_sigmoid_gate_rms_norm_pattern.begin()[k - GGML_VK_MOE_SUM_ADDS];
++    }
++    const int outputs[] = { sig + 2, sig + 4 }; // h and the normalized result
++    if (!ggml_can_fuse_subgraph_ext(cgraph, idxs, n, ops, outputs, 2)) {
++        return false;
++    }
++    const auto in_group = [&](const ggml_tensor * t) {
++        for (int k = 0; k < n; ++k) {
++            if (cgraph->nodes[node_idx + k] == t) {
++                return true;
++            }
++        }
++        return false;
++    };
++    const ggml_tensor * hc_post = cgraph->nodes[sig + 2];
++    const int64_t n_tokens = hc_post->ne[2];
++
++    const ggml_tensor * e[GGML_VK_MOE_SUM_ADDS];
++    e[0] = cgraph->nodes[node_idx]->src[0];
++    e[1] = cgraph->nodes[node_idx]->src[1];
++    for (int k = 2; k < GGML_VK_MOE_SUM_ADDS; ++k) {
++        e[k] = cgraph->nodes[node_idx + k - 1]->src[1];
++    }
++    const ggml_tensor * sh = cgraph->nodes[node_idx + GGML_VK_MOE_SUM_ADDS - 1]->src[1];
++
++    const ggml_tensor * base = e[0]->view_src;
++    if (base == nullptr || in_group(base) || base->type != GGML_TYPE_F32 || base->buffer == nullptr || get_misalign_bytes(ctx, base) != 0) {
++        return false;
++    }
++    const int64_t kbytes = (int64_t) e[1]->view_offs - (int64_t) e[0]->view_offs;
++    for (int k = 0; k < GGML_VK_MOE_SUM_ADDS; ++k) {
++        if (in_group(e[k]) || e[k]->view_src != base || e[k]->type != GGML_TYPE_F32 || e[k]->ne[0] != 2048 || e[k]->ne[1] != n_tokens ||
++            e[k]->ne[2] != 1 || e[k]->ne[3] != 1 || e[k]->nb[0] != sizeof(float) || e[k]->nb[1] % sizeof(float) != 0 ||
++            e[k]->nb[1] != e[0]->nb[1] || e[k]->view_offs % sizeof(float) != 0 || kbytes <= 0 || kbytes % sizeof(float) != 0 ||
++            (int64_t) e[k]->view_offs != (int64_t) e[0]->view_offs + k * kbytes) {
++            return false;
++        }
++    }
++    if (in_group(sh) || sh->type != GGML_TYPE_F32 || sh->ne[0] != 2048 || sh->ne[1] != n_tokens || sh->ne[2] != 1 || sh->ne[3] != 1 ||
++        sh->nb[0] != sizeof(float) || sh->nb[1] % sizeof(float) != 0 || sh->buffer == nullptr || get_misalign_bytes(ctx, sh) != 0) {
++        return false;
++    }
++    // the other operands: none of them elided either (the plain pattern checks the weights against h, the norm and the product)
++    const ggml_tensor * residual = hc_post->src[1];
++    const ggml_tensor * p_src    = cgraph->nodes[sig]->src[0];
++    const ggml_tensor * w        = cgraph->nodes[sig + 4]->src[1];
++    if (in_group(residual) || in_group(p_src) || in_group(w)) {
++        return false;
++    }
++    return ggml_vk_can_fuse_hc_post_rms_norm(ctx, cgraph, sig);
++}
++
+ bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx, std::initializer_list<enum ggml_op> ops) {
+     if (ops.size() == 2 && ops.begin()[0] == GGML_OP_UNARY && ops.begin()[1] == GGML_OP_MUL) {
+         return ggml_vk_can_fuse_unary_mul_pair(cgraph, node_idx);
+@@ -17155,14 +17278,25 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_hc_post_gate = false;
+         ctx->fused_gdn_cache = nullptr;
+         ctx->fused_hc_post_rms_norm = false;
++        ctx->fused_moe_sum = false;
+         ctx->fused_silu_rows = false;
+         ctx->fused_rms_norm_gate = false;
+         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+         const char *fusion_string {};
+         if (!ctx->device->disable_fusion) {
+-            uint32_t num_adds = ggml_vk_fuse_multi_add(ctx, cgraph, i);
++            // the MoE sum and the hc_post that reads it: the ADDs are not dispatched
++            const bool moe_sum = ggml_vk_can_fuse_moe_sum_hc_post(ctx, cgraph, i);
++            uint32_t num_adds = moe_sum ? 0 : ggml_vk_fuse_multi_add(ctx, cgraph, i);
+             int gdn_cache_cpy = -1;
+-            if (num_adds) {
++            if (moe_sum) {
++                ctx->num_additional_fused_ops = GGML_VK_MOE_SUM_ADDS + hc_post_sigmoid_gate_rms_norm_pattern.size() - 1;
++                ctx->fused_hc_post_rms_norm = true;
++                ctx->fused_moe_sum = true;
++                // h, the hc_post's result, is an output as well as the normalized one
++                ctx->fused_ops_write_mask |= 1 << (GGML_VK_MOE_SUM_ADDS + 2);
++                fusion_string = "MULTI_ADD_HC_POST_RMS_NORM_MUL";
++                std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
++            } else if (num_adds) {
+                 ctx->num_additional_fused_ops = num_adds - 1;
+                 fusion_string = "MULTI_ADD";
+                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
+@@ -17452,6 +17586,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_hc_post_gate = false;
+                 ctx->fused_gdn_cache = nullptr;
+                 ctx->fused_hc_post_rms_norm = false;
++                ctx->fused_moe_sum = false;
+                 ctx->fused_silu_rows = false;
+                 ctx->fused_rms_norm_gate = false;
+                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+@@ -17726,6 +17861,52 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+             keep_pattern(rms_norm_mul_sigmoid_mul_pattern);
+             continue;
+         }
++        // the MoE sum and the hc_post behind it as one group: the empty nodes between them go first (their sources are placed
++        // already or are not a node of the group), then the nodes of the group in a row
++        if (const int sig = ggml_vk_moe_sum_hc_post_at(graph, first_unused, &used); sig >= 0) {
++            const int last = sig + (int) hc_post_sigmoid_gate_rms_norm_pattern.size() - 1;
++            bool movable = true;
++            for (int g = first_unused + GGML_VK_MOE_SUM_ADDS; g < sig && movable; ++g) {
++                for (uint32_t s = 0; s < GGML_MAX_SRC && !used[g]; ++s) {
++                    ggml_tensor * src = graph->nodes[g]->src[s];
++                    if (src && src->op != GGML_OP_NONE && used_node_set.find(src) == used_node_set.end()) {
++                        movable = false;
++                    }
++                }
++            }
++            if (movable) {
++                // keep the external inputs alive through the fused output
++                std::set<ggml_tensor *> seen;
++                for (int g = first_unused; g <= last; ++g) {
++                    ggml_tensor * node = graph->nodes[g];
++                    for (uint32_t s = 0; s < GGML_MAX_SRC; ++s) {
++                        ggml_tensor * src = node->src[s];
++                        if (src && seen.insert(src).second) {
++                            params->add_alloc_dep(params->user_data, src, graph->nodes[last]);
++                        }
++                    }
++                    seen.insert(node);
++                }
++                for (int g = first_unused + GGML_VK_MOE_SUM_ADDS; g < sig; ++g) {
++                    if (!used[g]) {
++                        new_order.push_back(graph->nodes[g]);
++                        used_node_set.insert(graph->nodes[g]);
++                        used[g] = true;
++                    }
++                }
++                for (int g = first_unused; g <= last; ++g) {
++                    if (!used[g]) {
++                        new_order.push_back(graph->nodes[g]);
++                        used_node_set.insert(graph->nodes[g]);
++                        used[g] = true;
++                    }
++                }
++                while (first_unused < graph->n_nodes && used[first_unused]) {
++                    first_unused++;
++                }
++                continue;
++            }
++        }
+         if (match_pattern(hc_post_sigmoid_gate_rms_norm_pattern, first_unused) &&
+             ggml_check_edges(graph, first_unused, hc_post_sigmoid_gate_rms_norm_edges)) {
+             add_pattern_alloc_deps(hc_post_sigmoid_gate_rms_norm_pattern, first_unused + (int) hc_post_sigmoid_gate_rms_norm_pattern.size() - 1);
+@@ -17786,6 +17967,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 match_pattern(hc_post_gate_pattern, j) ||
+                 match_pattern(hc_post_sigmoid_gate_pattern, j) ||
+                 match_pattern(hc_post_sigmoid_gate_rms_norm_pattern, j) ||
++                ggml_vk_moe_sum_hc_post_at(graph, j, &used) >= 0 ||
+                 match_pattern(rms_norm_mul_sigmoid_mul_pattern, j)) {
+                 continue;
+             }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_hc_post.comp b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_hc_post.comp
+index 70b24fd..9df7f0c 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_hc_post.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm_hc_post.comp
+@@ -19,6 +19,11 @@
+ // rms_norm.comp's, and every value computed as dsv4_hc_post.comp does, so h and xn are the bits of the two dispatches.
+ // Both are written; with q8 set the q8_1 quantization of xn is too, in quantize_q8_1.comp's x4 layout and arithmetic (as
+ // rms_norm.comp's RMS_NORM_Q8_1), for the MMVQ mat-vec that reads it.
++//
++// With MOE_SUM the block's output x is not a tensor: it is the sum of a MoE layer's experts and its shared expert, the
++// MULTI_ADD that came before (multi_add.comp: 0 + e0, + e1, ... + e7, + shared, in this order): e_k is read at
++// x_offset + k*kx in the X binding, the shared expert from the S binding. The sum is computed once per value and kept in
++// shared memory for the second pass.
+ 
+ layout (constant_id = 0) const uint BLOCK_SIZE = 512;
+ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+@@ -46,6 +51,10 @@ layout(push_constant) uniform parameter
+ 
+     float eps;
+     uint q8;
++
++    uint kx;                           // MOE_SUM: the distance between two experts' outputs in X
++    uint s_offset;                     // MOE_SUM: the shared expert's output (S), [n_embd, n_tokens]
++    uint nbs0; uint nbs1;
+ } p;
+ 
+ layout(binding = 0, std430) readonly buffer X { float data_x[]; };
+@@ -55,10 +64,16 @@ layout(binding = 3, std430) readonly buffer W { float data_w[]; };
+ layout(binding = 4, std430) writeonly buffer H { float data_h[]; };
+ layout(binding = 5, std430) writeonly buffer D { float data_d[]; };
+ layout(binding = 6, std430) writeonly buffer Q { block_q8_1_x4 data_q[]; };
++#ifdef MOE_SUM
++layout(binding = 7, std430) readonly buffer S { float data_s[]; };
++#endif
+ 
+ const uint NUM_ITERS = 2048 / 512;
+ 
+ shared float sumsh[BLOCK_SIZE];
++#ifdef MOE_SUM
++shared float xsh[2048];
++#endif
+ #define Q8_MAX_COLS 4096
+ shared float qsh[Q8_MAX_COLS];
+ 
+@@ -94,8 +109,22 @@ void main() {
+     const float post = (1.0f / (1.0f + exp(-(pv * p.gate_scale_in)))) * p.gate_scale_out;
+ 
+     // the value of h at a column
+-    #define HC_POST_AT(col, result)                                                              \
+-        const float xv = data_x[p.x_offset + (col) * p.nbx0 + it * p.nbx1];                      \
++#ifdef MOE_SUM
++    // x at a column: the sum of the experts and the shared expert, computed in the first pass (SUM_FIRST) and read back in the second
++    #define X_AT_FIRST(col, xv)                                                                  \
++        float xv = 0.0f;                                                                         \
++        [[unroll]] for (uint k = 0; k < 8; ++k) {                                                \
++            xv += data_x[p.x_offset + (col) * p.nbx0 + it * p.nbx1 + k * p.kx];                  \
++        }                                                                                        \
++        xv += data_s[p.s_offset + (col) * p.nbs0 + it * p.nbs1];                                 \
++        xsh[col] = xv;
++    #define X_AT_AGAIN(col, xv) const float xv = xsh[col];
++#else
++    #define X_AT_FIRST(col, xv) const float xv = data_x[p.x_offset + (col) * p.nbx0 + it * p.nbx1];
++    #define X_AT_AGAIN(col, xv) X_AT_FIRST(col, xv)
++#endif
++    #define HC_POST_AT(X_AT, col, result)                                                        \
++        X_AT(col, xv)                                                                            \
+         const float rv = data_r[p.r_offset + (col) * p.nbr0 + row * p.nbr1 + it * p.nbr2];       \
+         float result = xv * post;                                                                \
+         result += rv;
+@@ -105,7 +134,7 @@ void main() {
+ 
+     float sum = 0.0f; // partial sum for thread in warp
+     [[unroll]] for (uint col = tid, idx = 0; idx < NUM_ITERS; col += BLOCK_SIZE, ++idx) {
+-        HC_POST_AT(col, hv)
++        HC_POST_AT(X_AT_FIRST, col, hv)
+         const float xi = hv;
+         sum += xi * xi;
+     }
+@@ -132,7 +161,7 @@ void main() {
+     const float scale = inversesqrt(mean + p.eps);
+ 
+     [[unroll]] for (uint col = tid, idx = 0; idx < NUM_ITERS; col += BLOCK_SIZE, ++idx) {
+-        HC_POST_AT(col, hv)
++        HC_POST_AT(X_AT_AGAIN, col, hv)
+         float value = scale * hv * data_w[w_offset + col];
+         data_h[p.d_offset + col * p.nbd0 + row * p.nbd1 + it * p.nbd2] = hv;
+         data_d[d_offset + col] = value;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 455faa8..9b6baa7 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1118,6 +1118,7 @@ void process_shaders() {
+     string_to_spv("dsv4_hc_comb_f32", "dsv4_hc_comb.comp", {});
+     string_to_spv("dsv4_hc_pre_f32",  "dsv4_hc_pre.comp",  {});
+     string_to_spv("rms_norm_hc_post_f32", "rms_norm_hc_post.comp", {});
++    string_to_spv("rms_norm_hc_post_sum_f32", "rms_norm_hc_post.comp", {{"MOE_SUM", "1"}});
+     string_to_spv("rms_norm_gate_f32", "rms_norm_gate.comp", {});
+     string_to_spv("dsv4_hc_pre_q8_f32", "dsv4_hc_pre.comp", {{"Q8_1", "1"}});
+     string_to_spv("dsv4_hc_post_f32", "dsv4_hc_post.comp", {});
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 9fd825f..9abc28c 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -4720,6 +4720,88 @@ struct test_mul_mat_scale : public test_case {
+     }
+ };
+ 
++// The sum of a MoE layer's routed experts (n_used views of one [n_embd, n_used, n_tokens] tensor, added one by one) and its shared
++// expert, then the hc_post of qwen4exp (gated, identity mixing) and the norm that reads it: the Vulkan backend adds the 9 terms
++// inside the norm's dispatch. The cases that must not fuse (a view that does not follow the others, an expert output that is the
++// shared expert, weights that are the product) still have to be right
++struct test_moe_sum_hc_post_norm : public test_case {
++    const int64_t n_embd;
++    const int64_t n_tokens;
++    const int     n_used;     // 8 adds the 9 terms of the model's layers
++    const bool    odd_view;   // the sixth view is a different slice: its distance to the others is not the same
++    const bool    w_is_h;     // the norm's weights are the hc_post's result
++    const bool    consumer;   // an MMVQ mat-vec reads the normalized result
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "MOE_SUM_HC_POST_NORM";
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    double max_nmse_err() override { return 5e-4; }
++
++    std::string vars() override {
++        return VARS_TO_STR6(n_embd, n_tokens, n_used, odd_view, w_is_h, consumer);
++    }
++
++    test_moe_sum_hc_post_norm(int64_t n_embd, int64_t n_tokens, int n_used = 8, bool odd_view = false, bool w_is_h = false, bool consumer = false)
++        : n_embd(n_embd), n_tokens(n_tokens), n_used(n_used), odd_view(odd_view), w_is_h(w_is_h), consumer(consumer) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        const int64_t hc = 4;
++        ggml_tensor * moe = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_used + 1, n_tokens);
++        ggml_set_name(moe, "moe");
++        // the views are in the graph before the adds, as build_moe_ffn puts them (the adds then follow each other: one multi-add dispatch)
++        std::vector<ggml_tensor *> views(n_used);
++        for (int k = 0; k < n_used; ++k) {
++            views[k] = ggml_view_2d(ctx, moe, n_embd, n_tokens, moe->nb[2], (size_t) (odd_view && k == 5 ? n_used : k) * moe->nb[1]);
++            if (mode == MODE_TEST) {
++                ggml_build_forward_expand(gf, views[k]);
++            }
++        }
++        ggml_tensor * shexp = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_tokens);
++        ggml_set_name(shexp, "shexp");
++        ggml_tensor * acc = views[0];
++        for (int k = 1; k < n_used; ++k) {
++            acc = ggml_add(ctx, acc, views[k]);
++            if (mode == MODE_TEST) {
++                ggml_build_forward_expand(gf, acc);
++            }
++        }
++        ggml_tensor * x = ggml_add(ctx, acc, shexp);
++        if (mode == MODE_TEST) {
++            ggml_build_forward_expand(gf, x);
++        }
++
++        ggml_tensor * residual = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, hc, n_tokens);
++        ggml_set_name(residual, "residual");
++        ggml_tensor * post_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hc, n_tokens);
++        ggml_set_name(post_in, "post_in");
++        ggml_tensor * post = ggml_scale(ctx, ggml_sigmoid(ctx, post_in), 2.0f);
++
++        ggml_tensor * h = ggml_dsv4_hc_post(ctx, x, residual, post, nullptr);
++        ggml_tensor * w = w_is_h ? h : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, hc);
++        ggml_tensor * n = ggml_mul(ctx, ggml_rms_norm(ctx, h, 1e-6f), w);
++        ggml_tensor * out = ggml_add(ctx, n, h);
++        if (consumer) {
++            ggml_tensor * W = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, n_embd * hc, 260);
++            ggml_tensor * y = ggml_mul_mat(ctx, W, ggml_reshape_2d(ctx, n, n_embd * hc, n_tokens));
++            ggml_tensor * flat_out = ggml_reshape_1d(ctx, out, ggml_nelements(out));
++            ggml_tensor * flat_y   = ggml_reshape_1d(ctx, y, ggml_nelements(y));
++            return ggml_concat(ctx, flat_out, flat_y, 0);
++        }
++        ggml_set_name(out, "out");
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            init_tensor_uniform(t, -0.5f, 0.5f);
++        }
++    }
++};
++
+ // GGML_OP_ADD + GGML_OP_UNARY(SILU|SIGMOID|SOFTPLUS) + GGML_OP_MUL with the ADD's bias and
+ // the MUL's scale broadcast over dim 0: the delta-net alpha gate, softplus(alpha + dt) * a_coeff.
+ struct test_add_unary_mul : public test_case {
+@@ -12366,6 +12448,15 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+             test_cases.emplace_back(new test_mul_mat_scale(type_a, 260, n, 1024));
+         }
+     }
++    // the sum of a MoE layer's experts into the hc_post and the norm of qwen4exp
++    for (int64_t T : {1, 2, 3, 8, 64}) {
++        test_cases.emplace_back(new test_moe_sum_hc_post_norm(2048, T));
++        test_cases.emplace_back(new test_moe_sum_hc_post_norm(2048, T, 8, false, false, true));
++    }
++    test_cases.emplace_back(new test_moe_sum_hc_post_norm(2048, 2, 8, true));          // a view out of line: not fused
++    test_cases.emplace_back(new test_moe_sum_hc_post_norm(2048, 2, 8, false, true));   // the weights are h: not fused
++    test_cases.emplace_back(new test_moe_sum_hc_post_norm(2048, 2, 6));                // 6 adds: not fused
++    test_cases.emplace_back(new test_moe_sum_hc_post_norm(1024, 2));                   // rows of 1024: not fused
+     test_cases.emplace_back(new test_mul_mat_scale(GGML_TYPE_Q8_0, 260, 1, 8192));
+     test_cases.emplace_back(new test_mul_mat_scale(GGML_TYPE_Q8_0, 260, 2, 8192, 0.5f));
+ 
+-- 
+2.56.0
+

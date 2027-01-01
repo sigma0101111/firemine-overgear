@@ -1,0 +1,7 @@
+# Strata's model packing tools (iq_pack.py, mtp_pack.py, dflash2_pack.py). They find llama.cpp's gguf-py in the pinned upstream
+# Strata checkout (~/.cache/firemine/strata/engine/third_party/strata-gguf-py, made by scripts/build-strata.sh), or in
+# STRATA_GGUF_PY.
+numpy
+# gguf-py's own dependencies
+pyyaml
+tqdm

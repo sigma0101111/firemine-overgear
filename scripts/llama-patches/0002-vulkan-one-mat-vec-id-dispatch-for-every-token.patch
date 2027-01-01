@@ -1,0 +1,145 @@
+From 4c11b799dac27ee79122dd2d3703049dff122838 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 17:26:20 +0100
+Subject: [PATCH 2/8] vulkan: one mat-vec-id dispatch for every token
+
+ggml_vk_mul_mat_vec_id_q_f16 dispatched once per token of the batch, so an MTP
+verification of 4 tokens ran 4 dispatches for each of the expert gate, up and down
+projections. The shader now takes the token from its workgroup y (token * nei0 +
+expert slot) and one dispatch covers the batch. The same y indexes a contiguous
+[1, n_expert_used, n_tokens] scale, so the MUL by the expert weights fuses into the
+mat-vec for several tokens too, not only for one.
+
+Ported to 1579b025: the shader keeps upstream's expert_skip (an id of -1 zeroes
+the slot's result) on the per-token expert id; the dispatch and the scale check
+are as before.
+---
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |  1 -
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 41 +++++++++----------
+ .../vulkan-shaders/mul_mat_vec_base.glsl      | 11 ++---
+ 3 files changed, 26 insertions(+), 27 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index d3d2d0d..d9ab99b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -119,7 +119,6 @@ struct vk_mat_vec_id_push_constants {
+     uint32_t fusion_flags;
+     uint32_t nei0;
+     uint32_t ne11;
+-    uint32_t expert_i1;
+     uint32_t nbi1;
+ };
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index f0b5442..77dc9be 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -9247,25 +9247,24 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
+         }
+     }
+ 
+-    // Loop over the batch dimension
+-    for (uint32_t expert_i1 = 0; expert_i1 < nei1; ++expert_i1) {
+-        const vk_mat_vec_id_push_constants pc = {
+-            (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
+-            stride_batch_x, stride_batch_y, (uint32_t)(ne20 * ne21),
+-            fusion_flags,
+-            (uint32_t)nei0, (uint32_t)ne11, expert_i1, nbi1
+-        };
+-        ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
+-            {
+-                d_X,
+-                d_Y,
+-                d_D,
+-                d_F0,
+-                d_F1,
+-                d_ids,
+-            },
+-            pc, { groups_x, (uint32_t)nei0, groups_z });
+-    }
++    // One dispatch for every token: the shader takes the token from gl_WorkGroupID.y / nei0, so the experts of the
++    // 4 tokens of an MTP verification run in one dispatch instead of 4.
++    const vk_mat_vec_id_push_constants pc = {
++        (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
++        stride_batch_x, stride_batch_y, (uint32_t)(ne20 * ne21),
++        fusion_flags,
++        (uint32_t)nei0, (uint32_t)ne11, nbi1
++    };
++    ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
++        {
++            d_X,
++            d_Y,
++            d_D,
++            d_F0,
++            d_F1,
++            d_ids,
++        },
++        pc, { groups_x, (uint32_t)(nei0 * nei1), groups_z });
+ 
+     if (x_non_contig) {
+         ctx->prealloc_x_need_sync = true;
+@@ -15818,10 +15817,10 @@ bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgr
+         if (get_misalign_bytes(ctx, scale) != 0) {
+             return false;
+         }
+-        // shader only indexes by expert index
++        // the shader indexes the scale by token * n_expert_used + expert slot (its workgroup y)
+         if (scale->ne[0] != 1 ||
+             scale->ne[1] != mul->ne[1] ||
+-            scale->ne[2] != 1 ||
++            scale->ne[2] != mmid->ne[2] ||
+             scale->ne[3] != 1) {
+             return false;
+         }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+index e080ff0..28b3ffc 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+@@ -29,7 +29,6 @@ layout (push_constant) uniform parameter
+ #ifdef MUL_MAT_ID
+     uint nei0;
+     uint ne11;
+-    uint expert_i1;
+     uint nbi1;
+ #else
+     uint base_work_group_y;
+@@ -47,7 +46,9 @@ bool expert_skip; // an id of -1 skips the slot, the result row is zeroed
+ 
+ void get_offsets(out uint a_offset, out uint b_offset, out uint d_offset) {
+ #ifdef MUL_MAT_ID
+-    const uint expert_i0 = gl_WorkGroupID.y;
++    // one dispatch covers every token: y = token * nei0 + expert slot
++    const uint expert_i0 = gl_WorkGroupID.y % p.nei0;
++    const uint expert_i1 = gl_WorkGroupID.y / p.nei0;
+ #else
+     const uint batch_idx = gl_WorkGroupID.y + p.base_work_group_y;
+ #endif
+@@ -64,7 +65,7 @@ void get_offsets(out uint a_offset, out uint b_offset, out uint d_offset) {
+         batch_idx_a = i03 * p.ne02 + i02;
+     }
+ #else
+-    const int expert = data_ids[expert_i0 + p.expert_i1 * p.nbi1];
++    const int expert = data_ids[expert_i0 + expert_i1 * p.nbi1];
+     expert_skip = expert == -1;
+     expert_id   = expert_skip ? 0 : uint(expert); // clamp, so that the offsets below stay in range
+ #endif
+@@ -77,13 +78,13 @@ void get_offsets(out uint a_offset, out uint b_offset, out uint d_offset) {
+ #endif
+     b_offset =
+ #ifdef MUL_MAT_ID
+-            (expert_i0 % p.ne11) * p.stride_b + p.expert_i1 * p.batch_stride_b;
++            (expert_i0 % p.ne11) * p.stride_b + expert_i1 * p.batch_stride_b;
+ #else
+             batch_idx * p.batch_stride_b;
+ #endif
+     d_offset =
+ #ifdef MUL_MAT_ID
+-            expert_i0 * p.stride_d + p.expert_i1 * p.batch_stride_d;
++            expert_i0 * p.stride_d + expert_i1 * p.batch_stride_d;
+ #else
+             batch_idx * p.batch_stride_d;
+ #endif
+-- 
+2.56.0
+

@@ -1,0 +1,34 @@
+From c40627e7fdc34f3fa97b1f10b668eed956dd58d4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 21:05:49 +0100
+Subject: [PATCH 19/19] vulkan: UNARY+MUL fusion only for views that are not
+ permuted
+
+The relaxed matcher (contiguous rows instead of contiguous_1) also accepted permuted views; the fused op is registered
+as elementwise, whose aliasing check assumes src and dst walk memory in the same order. Require nb1 <= nb2 <= nb3 for
+both inputs. The gated delta net's z gate (a plain 2D view) still fuses.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index af6b94c..6e66065 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -15864,6 +15864,13 @@ static bool ggml_vk_can_fuse_unary_mul(const struct ggml_cgraph * cgraph, int un
+     if (!ggml_is_contiguous_rows(other) || !ggml_is_contiguous_rows(unary->src[0])) {
+         return false;
+     }
++    // and not permuted: the fused op is treated as elementwise when checking whether src and dst may alias, which holds
++    // only when both walk memory in the same order (a permuted view of the same byte size could overlap dst out of order)
++    for (const ggml_tensor * t : { other, (const ggml_tensor *) unary->src[0] }) {
++        if (t->nb[1] > t->nb[2] || t->nb[2] > t->nb[3]) {
++            return false;
++        }
++    }
+     // fastmod needs src to tile into dst
+     if (mul->src[0] == unary) {
+         return ggml_can_repeat(other, unary);
+-- 
+2.56.0
+

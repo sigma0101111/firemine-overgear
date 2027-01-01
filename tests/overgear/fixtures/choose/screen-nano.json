@@ -1,0 +1,275 @@
+{
+ "base": {
+  "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+  "engine": "strata-nemochonk",
+  "options": {
+   "max_context": 1048576
+  },
+  "extra_argv": [],
+  "env": {},
+  "sampled": false,
+  "draft_route": null,
+  "config_patch": null,
+  "variant": null
+ },
+ "base_probe": null,
+ "series": [
+  "screen"
+ ],
+ "arms": [
+  {
+   "name": "threads16",
+   "knob": "cpu_threads",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "no difference measured",
+    "u5": "no difference measured",
+    "w4": "no difference measured"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 75.124
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 104.298
+    },
+    "w4": {
+     "old": 69.437,
+     "new": 70.954
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": false,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  },
+  {
+   "name": "threads8",
+   "knob": "cpu_threads",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "no difference measured",
+    "u5": "no difference measured",
+    "w4": "no difference measured"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 74.532
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 103.773
+    },
+    "w4": {
+     "old": 69.123,
+     "new": 68.645
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": false,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  },
+  {
+   "name": "chunk256",
+   "knob": "chunk",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "no difference measured",
+    "u5": "no difference measured",
+    "w4": "faster"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 75.949
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 105.816
+    },
+    "w4": {
+     "old": 69.123,
+     "new": 71.816
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": true,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  },
+  {
+   "name": "chunk4096",
+   "knob": "chunk",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "no difference measured",
+    "u5": "slower",
+    "w4": "no difference measured"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 74.046
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 96.292
+    },
+    "w4": {
+     "old": 69.437,
+     "new": 67.888
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": false,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  },
+  {
+   "name": "depth5",
+   "knob": "mtp_depth",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "no difference measured",
+    "u5": "slower",
+    "w4": "no difference measured"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 75.084
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 99.505
+    },
+    "w4": {
+     "old": 69.437,
+     "new": 69.882
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": false,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  },
+  {
+   "name": "depth1",
+   "knob": "mtp_depth",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "slower",
+    "u5": "slower",
+    "w4": "faster"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 72.114
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 96.638
+    },
+    "w4": {
+     "old": 69.437,
+     "new": 72.102
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": false,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  },
+  {
+   "name": "promote0",
+   "knob": "promote",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "slower",
+    "u5": "slower",
+    "w4": "slower"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 55.617
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 62.149
+    },
+    "w4": {
+     "old": 69.123,
+     "new": 52.386
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": false,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  },
+  {
+   "name": "promote8",
+   "knob": "promote",
+   "exact_class": "rounding",
+   "numerics": "not built as a gate of arms: the engine writes only the distribution of the last position of a prompt (`--ids` with `--dump-taps`, one start for each prompt), so `overgear numerics` has no row of the engine to judge an arm by; the arm is judged by `python3 -m overgear.ncnumerics` (the first-token distribution of the 24 prompts, the arm's options against the base's, KL20 and top-1) run by hand, and until it has been, the verdict of a speed series on this arm is not a clearance",
+   "verdicts": {
+    "u2": "faster",
+    "u5": "faster",
+    "w4": "no difference measured"
+   },
+   "medians": {
+    "u2": {
+     "old": 75.506,
+     "new": 78.799
+    },
+    "u5": {
+     "old": 104.65,
+     "new": 109.117
+    },
+    "w4": {
+     "old": 69.123,
+     "new": 69.949
+    }
+   },
+   "probe": "not probed",
+   "first_divergence": null,
+   "survivor": true,
+   "needs_numerics": false,
+   "contradiction": null,
+   "moved": {}
+  }
+ ],
+ "left_out": [],
+ "not_applicable": [],
+ "by_recipe": [],
+ "next_arms": [],
+ "short_only": [],
+ "warnings": []
+}

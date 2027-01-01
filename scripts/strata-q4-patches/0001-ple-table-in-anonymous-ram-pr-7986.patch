@@ -1,0 +1,222 @@
+From b74b27770c617b070eedc9e60e13c9834557c1a0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 20:38:53 +0100
+Subject: [PATCH] ngram: STRATA_PLE_ANON_RAM=1 reads the PLE table into
+ anonymous RAM (port of PR 7986 to v0.2.31)
+
+Port of firemine's scripts/strata-q4-patches/0005 (upstream pull request 7986) onto v0.2.31. The struct members and the
+docs row are placed again by hand (their context moved); gather_batch takes a table in anonymous RAM as resident, like a
+locked one, as the patch did on v0.2.26 before #7930 narrowed that test to locked tables (a hint cannot change a value).
+---
+ docs/SETTINGS.md                     |  3 +-
+ engine/src/kernels/ngram.cpp         | 95 ++++++++++++++++++++++++++++
+ terminal/data/settings-register.json | 28 ++++++++
+ 3 files changed, 125 insertions(+), 1 deletion(-)
+
+diff --git a/docs/SETTINGS.md b/docs/SETTINGS.md
+index 2a2dca588..9a8fd7571 100644
+--- a/docs/SETTINGS.md
++++ b/docs/SETTINGS.md
+@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
+ A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
+ puts it in the model's run configuration.
+ 
+-## Switches you can turn on (619)
++## Switches you can turn on (620)
+ 
+ Off unless you set them. The last column says where each one is described.
+ 
+@@ -429,6 +429,7 @@ Off unless you set them. The last column says where each one is described.
+ | `STRATA_PIPELINE_DEBUG` | on / off | NVIDIA and AMD, Intel Arc | [MULTI_GPU.md](MULTI_GPU.md) |
+ | `STRATA_PIPE_ADAPT_EVERY` | text | NVIDIA and AMD | [BATCHING.md](BATCHING.md), [release-notes-0.2.7.md](release-notes-0.2.7.md) |
+ | `STRATA_PIPE_BYIELD_NODRAIN` | on / off | NVIDIA and AMD | [BATCHING.md](BATCHING.md) |
++| `STRATA_PLE_ANON_RAM` | on / off | NVIDIA and AMD | - |
+ | `STRATA_PLE_COMPACT` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [README.md](bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md) |
+ | `STRATA_PLE_COPY_STREAM` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [README.md](bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md) |
+ | `STRATA_POOL_CORES` | on / off | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md), [release-notes-0.2.2.md](release-notes-0.2.2.md) |
+diff --git a/engine/src/kernels/ngram.cpp b/engine/src/kernels/ngram.cpp
+index 79acfe3e9..7c9839fc6 100644
+--- a/engine/src/kernels/ngram.cpp
++++ b/engine/src/kernels/ngram.cpp
+@@ -18,8 +18,11 @@
+ #include <fstream>
+ #include <limits>
+ #if !defined(_WIN32)
++#include <chrono>
++#include <fcntl.h>
+ #include <sys/mman.h>
+ #include <sys/resource.h>
++#include <unistd.h>
+ #endif
+ #include <algorithm>
+ #include <atomic>
+@@ -299,6 +302,10 @@ struct PleTable::Impl {
+ #endif
+     bool locked = false;
+     bool faulted = false;   // true when --ple-io ram already touched/locked every page in RAM (skip per-row madvise!)
++#if !defined(_WIN32)
++    uint8_t* anon_buf = nullptr;   // opt-in STRATA_PLE_ANON_RAM=1 MAP_ANONYMOUS (+MADV_HUGEPAGE) backing
++    size_t anon_len = 0;
++#endif
+     // the table is shared by the prompt path and the decode windows; they can use it at once (one on a worker thread)
+     std::recursive_mutex mu;
+     uint32_t rows[PLE_N_HEADS] = {};
+@@ -498,6 +505,81 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
+             (void) sink;
+         }
+ #else
++        // Opt-in STRATA_PLE_ANON_RAM=1: when RLIMIT_MEMLOCK prevents mlock() (e.g. 8 MiB container/systemd
++        // default), copy the table into MAP_ANONYMOUS (+MADV_HUGEPAGE) RAM via parallel pread() and drop the
++        // file mapping + file cache so pages cannot be reclaimed back to storage on swapless hosts.
++        // Unset / 0 keeps the existing mmap + mlock path byte-identical.
++        const char* anon_env = std::getenv("STRATA_PLE_ANON_RAM");
++        const bool want_anon = (anon_env != nullptr && anon_env[0] == '1');
++        bool loaded_anon = false;
++        if (want_anon && need > 0 && impl_->file != nullptr) {
++            struct rlimit rl0 {};
++            const bool low_memlock = (getrlimit(RLIMIT_MEMLOCK, &rl0) == 0 && rl0.rlim_max != RLIM_INFINITY &&
++                                      (uint64_t) rl0.rlim_max < need);
++            const uint64_t table_offset = impl_->file->data_start() + t->offset;
++            const int fd = ::open(gguf_path.c_str(), O_RDONLY);
++            if (fd >= 0) {
++                void* anon = mmap(nullptr, (size_t) need, PROT_READ | PROT_WRITE,
++                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++                if (anon != MAP_FAILED) {
++#if defined(MADV_HUGEPAGE)
++                    (void) madvise(anon, (size_t) need, MADV_HUGEPAGE);
++#endif
++                    // Release the file-backed mapping before reading so peak RAM stays 1x rather than 2x.
++                    delete impl_->file;
++                    impl_->file = nullptr;
++                    impl_->data = nullptr;
++                    const auto t_start = std::chrono::steady_clock::now();
++                    constexpr uint64_t kChunk = 64ull << 20;
++                    const uint64_t n_chunks = (need + kChunk - 1) / kChunk;
++                    const unsigned threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
++                    std::atomic<uint64_t> next{0};
++                    std::atomic<bool> io_ok{true};
++                    auto worker = [&] {
++                        for (uint64_t ci; (ci = next.fetch_add(1)) < n_chunks;) {
++                            if (!io_ok.load(std::memory_order_relaxed)) break;
++                            const uint64_t off = ci * kChunk;
++                            const uint64_t len = std::min<uint64_t>(kChunk, need - off);
++                            uint8_t* dst = static_cast<uint8_t*>(anon) + off;
++                            uint64_t done = 0;
++                            while (done < len) {
++                                const ssize_t r = ::pread(fd, dst + done, (size_t) (len - done),
++                                                          (off_t) (table_offset + off + done));
++                                if (r < 0) { if (errno == EINTR) continue; io_ok.store(false); break; }
++                                if (r == 0) { io_ok.store(false); break; }
++                                done += (uint64_t) r;
++                            }
++#if defined(POSIX_FADV_DONTNEED)
++                            (void) posix_fadvise(fd, (off_t) (table_offset + off), (off_t) len, POSIX_FADV_DONTNEED);
++#endif
++                        }
++                    };
++                    std::vector<std::thread> pool;
++                    for (unsigned th = 0; th < threads; ++th) pool.emplace_back(worker);
++                    for (auto& th : pool) th.join();
++                    ::close(fd);
++                    if (io_ok.load()) {
++                        impl_->anon_buf = static_cast<uint8_t*>(anon);
++                        impl_->anon_len = (size_t) need;
++                        impl_->data = impl_->anon_buf;
++                        impl_->faulted = true;
++                        loaded_anon = true;
++                        const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
++                        std::fprintf(stderr, "strata: PLE table (%.2f GiB) loaded into anonymous RAM (STRATA_PLE_ANON_RAM=1) in %.2f s (%.2f GiB/s%s)\n",
++                                     (double) need / (1ull << 30), sec, (double) need / (1ull << 30) / std::max(1e-6, sec),
++                                     low_memlock ? "; RLIMIT_MEMLOCK < table" : "");
++                    } else {
++                        munmap(anon, (size_t) need);
++                        err = "PLE anonymous RAM pread failed for " + gguf_path;
++                        close();
++                        return false;
++                    }
++                } else {
++                    ::close(fd);
++                }
++            }
++        }
++        if (!loaded_anon) {
+         const uint64_t page = 4096;
+         const uintptr_t a0 = (uintptr_t) impl_->data & ~(uintptr_t) (page - 1);
+         const uintptr_t a1 = (uintptr_t) impl_->data + (uintptr_t) need;
+@@ -548,6 +630,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
+                 std::fprintf(stderr, "strata: PLE table mlock failed (%s; raise `ulimit -l`): its pages stay faulted in "
+                                      "but may be reclaimed\n", std::strerror(why));
+         }
++        }
+ #endif
+         impl_->faulted = true;
+     }
+@@ -605,6 +688,13 @@ void PleTable::close() {
+     impl_->locked = false;   // the unmap below releases the lock
+     impl_->faulted = false;
+     impl_->mode = PleIo::Mmap;
++#if !defined(_WIN32)
++    if (impl_->anon_buf != nullptr) {
++        munmap(impl_->anon_buf, impl_->anon_len);
++        impl_->anon_buf = nullptr;
++        impl_->anon_len = 0;
++    }
++#endif
+     delete impl_->file;
+     impl_->file = nullptr;
+     impl_->data = nullptr;
+@@ -855,7 +945,12 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
+         // reclaimable, and on a unified-memory box the expert fill right after open evicts most of it: skipping the
+         // WILLNEED hints then turns every row into a synchronous major fault (Strix Halo: 1.6-8 GB of faults per
+         // prompt for the first minutes after a start, 16K prompt 14.2 s vs 9.3 s). Keep the hinted path for it.
++#if !defined(_WIN32)
++        // A table copied into anonymous RAM (STRATA_PLE_ANON_RAM=1) has no file pages to reclaim: it is resident like a locked one.
++        const bool in_ram = impl_->locked || impl_->anon_buf != nullptr;
++#else
+         const bool in_ram = impl_->locked;
++#endif
+         const uint8_t* data = impl_->data;
+         const uint64_t n_rows = impl_->n_rows;
+         const size_t rb = impl_->rb;
+diff --git a/terminal/data/settings-register.json b/terminal/data/settings-register.json
+index aeeefd3b0..06e433aab 100644
+--- a/terminal/data/settings-register.json
++++ b/terminal/data/settings-register.json
+@@ -56303,6 +56303,34 @@
+    "retire_after": "",
+    "retired_in": ""
+   },
++  {
++   "name": "STRATA_PLE_ANON_RAM",
++   "backends": [
++    "cuda-hip"
++   ],
++   "reads": [
++    {
++     "file": "engine/src/kernels/ngram.cpp",
++     "line": 504,
++     "backend": "cuda-hip",
++     "fn": "getenv"
++    }
++   ],
++   "parse": "flag",
++   "default_state": "off",
++   "code_default": null,
++   "engine_sets": [],
++   "engine_defaults": [],
++   "launch_files": [],
++   "launch_sets": [],
++   "launch_reads": [],
++   "doc_mentions": [],
++   "status": "opt-in",
++   "owner": "",
++   "note": "POSIX --ple-io ram: copy the PLE table into MAP_ANONYMOUS (+MADV_HUGEPAGE) RAM via parallel pread() and drop the file cache so pages cannot be evicted on swapless hosts under low RLIMIT_MEMLOCK.",
++   "retire_after": "",
++   "retired_in": ""
++  },
+   {
+    "name": "STRATA_PLE_AUTO_MMAP",
+    "backends": [
+-- 
+2.56.0
+

@@ -1,0 +1,479 @@
+firemine patch 0008 for strata-nemochonk: the state at the end of a prompt's shared start is kept for the next conversation
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied after 0001 to 0007 by scripts/build-strata-nemochonk.sh with
+`git apply`; the lines before the first diff are this note, which `git apply` skips. It touches four files of engine/src/nemochonk: nc_engine.hpp (five small functions), nc_engine.cu (`save_prefix_checkpoint` and
+`reuse_prefix`), nc_main.cpp (`run_serve`: where a prompt is cut) and nc_unit_test.cpp (three tests). No kernel, no option.
+
+What was found (2026-12-30)
+
+  Every conversation of Claude Code begins with the same system text, tools and settings, 12,058 tokens in the recorded requests of overgear's workload `ccn`, and the engine read them again at the first request of
+  each one. The layers with a running state (32 of the 40 blocks) can go back only to a place where that state was saved, and the engine saves it at the deepest turn boundary of a prompt, at the prompt's end and at
+  the answer's end. All of these lie after the first [INST], where two conversations differ already, so none of them serves the next conversation. The K/V of the shared start is on the card, still good, and
+  not used. In `ccn` three requests (12, 15 and 23) begin a conversation with the shared start of the one before: 0 tokens reused, 8.6, 8.0 and 11.6 s of reading.
+
+What it changes
+
+  1. A prompt is cut right before its first [INST] (`nc_shared_part_end`, `nc_next_chunk`), and the state there is saved like any other: the recurrent layers' state, the drafter's link to the trunk, and the tokens that the
+     K/V of the trunk and of the drafter must hold for the state to be good. `reuse_prefix` finds and restores it as it does the others.
+  2. That checkpoint stands outside the ring of the four newest (`nc_keep_checkpoint`), so the turns of a conversation, three saves each, do not push it out.
+  3. A shared start of fewer than 1,024 tokens (`NC_SHARED_PART_MIN`) is not cut and not kept: such a prompt is read in the chunks that it always was. The number is a choice and not a measurement.
+  4. With --elastic 1 a conversation that goes on from that checkpoint gives the K/V memory of the one before back to the experts (`nc_kv_kept_on_resume`), down to what its own length asks. Patch 0003 has this for a
+     prompt that matches nothing, which is what every new conversation was before this patch, and it lets a turn of the same conversation keep up to two steps of --kv-init more than its length, because the next turns
+     grow into them. The new conversation is no such turn: with --kv-init 65536, after one of 80,000 tokens, one of 16,000 has 65,536 tokens of K/V and not 131,072, and the experts the 306 MiB between them (4,896 bytes a token).
+  5. A prompt goes on from the longer of the live state and the best checkpoint (`nc_from_live_state`). `reuse_prefix` returned the live state before it looked at the checkpoints, and a read that was stopped early can leave
+     the live state before a checkpoint that is still good.
+
+Which shared start is kept
+
+  One: the newest that was read. The K/V on the card is one sequence, and a checkpoint is good only while the K/V under it is. A prompt with another shared start (another client, other tools, another effort: the effort is
+  written before the first [INST]) overwrites that K/V, the engine's tracker drops the checkpoint at that moment, as it drops any other, and the new prompt's shared start takes its place. So clients that take turns read
+  their start again at each change of client, as before; the conversations of one client that follow each other do not. A prompt with a short start or none drops it too.
+
+What it costs
+
+  RAM: 27.1 MiB for the one checkpoint (32 layers x 887,808 bytes: 786,432 of the running state, 101,376 of the three convolutions; plus 6 KiB of the drafter's link and 8 bytes for each token before the place, 94 KiB
+  for 12,058). It does not grow with --ctx: the same at 1,048,576 tokens. No VRAM. Time: one save (the copy of 27 MiB from the card) and one more chunk border in the read that first meets a shared start: no difference measured in the reading of w4 and ccn (below).
+  A turn that goes on from the live state now has its tokens compared with those of the five checkpoints too: 0.3 ms at 80,000 tokens and 5 ms at 1,000,000 (measured on the CPU).
+
+What it does to the numbers
+
+  A read that resumes at the place is cut from there on exactly as a whole read of the same engine is (`nc_next_chunk` measures from the place), so the two do the same arithmetic. Against the engine before this patch, the first read
+  of a prompt with a shared start has one more chunk border and the chunks after it begin elsewhere. The kernels round differently for another chunk length (the attention is on the matrix units from 24 tokens, the experts from 192, in groups
+  of up to 64), so its logits move in the last bits, as they do when --chunk changes. A prompt with no shared start has the borders that it had. The engine does not repeat itself bit for bit (its kernels add floats with atomicAdd: up
+  to 0.43 in a logit between two runs, patch 0001), so on the card a resumed read is judged against the engine's own repetition: scripts/lab/nemochonk-shared-start.py.
+
+How it was checked
+
+  Without a card. Three new unit tests (`test_split_before_first_inst`; `test_pinned_checkpoint_survives_five_conversations`: five conversations of three turns, then the changes between three clients;
+  `test_resumed_conversation_gives_kv_back`: the rules of 4 and 5 over all lengths up to six steps) and the two older ones of the checkpoints, compiled and run on the CPU; each of 13 wrong versions of the change (the
+  checkpoint counted in the ring, two kept, the place one token late, a chunk past the place, the slack of a turn for a new conversation, ...) fails them. The real nc_main.cpp and the real tracker around an NcEngine whose
+  "numbers" are hashes of the tokens, the K/V under them, the state and every chunk's length, fed over the pipe with the 31 requests of `ccn` as the server renders and tokenizes them: 12,058 tokens reused at requests 12, 15
+  and 23, where the engine before reuses 0; the same as before at the other 28; the answer and the chunks at the three places are those of a whole read by a fresh start. With one memory folder in the system text of every
+  request (`firemine claude --no-memory`), all 10 conversations after the first reuse it: 201,271 tokens read instead of 321,851.
+  The K/V memory: the whole nc_engine.cu compiled for the processor only and linked with a HIP runtime made up in ordinary memory, which keeps the card's 2 MiB pages as a list. `reuse_prefix`, `reset_state`,
+  `save_prefix_checkpoint`, `shrink_kv`, `ensure_kv_mapped`, the experts' slots and nc_elastic.hpp are the engine's; the load, the forward and the decode step are hashes as above. A conversation of 80,000 tokens and then one
+  of 16,000 with the same start: 65,536 tokens of K/V and 194 experts a layer for the second, as in the engine before, and 131,072 and 191 without rule 4. Then 16,000 random requests of four clients, 1,236
+  of them stopped while they were read: 3,147 went on from the kept start, 1,511 of these after a conversation with more memory, and none kept more than its own length asks; the 982 that could be compared with the engine
+  before (no stop, answers of one length) ended with the same memory; the 1,519 that were read whole by a fresh engine too had the same answer and chunks; no turn of a conversation lost its slack (147 had one).
+  The engine and `nc_unit_test` compile for gfx1100.
+  On the card (2026-12-30, RX 7900 XTX, the installed file, --ctx 1048576, against the build of 0001 to 0007):
+  - `nc_unit_test`: every test passes.
+  - `overgear same`: the two builds give the same distributions within the older one's own repetition (read path: mean KL20 0.00552 against 0.00556 between two runs of the older build, top-1 95.2 % against 94.6 %, no confident flip;
+    decode path: 0.00674 against 0.00734).
+  - `scripts/lab/nemochonk-shared-start.py`: ten prompts with a shared start of 12,000 tokens, each read whole twice and resumed twice: 12,000 tokens reused in all twenty resumed reads, the first after a conversation of about 79,000 tokens.
+    The read of the prompt: median 5.74 s whole, 0.16 s resumed. Two answers of one kind agree 1.3 tokens further than two of different kinds (chance 0.40); drafts taken 77.2 % whole, 76.4 % resumed (chance 0.28).
+  - Series `prefix1` (A-B-B-A, w4, u2, u5, ccn): no difference measured in w4 (+0.7 %), u2 (+0.9 %), u5 (-0.6 %), ccn (-1.3 % of the median request, +0.2 % of the decode time), w4.read (+0.3 %) and ccn.read (+1.1 %).
+    Requests 12, 15 and 23 of `ccn` reuse 12,058 tokens in both new arms and none in the old ones: the first token after 2.2, 2.1-2.4 and 5.0 s instead of 8.6-8.8, 8.0-8.1 and 11.6 s. All waits of `ccn` together: 148.1 and 155.2 s
+    against 168.6 and 166.3 s. The second new arm had 10 of its 30 `ccn` requests paused by the graphics driver (0 to 3 in the others), which the comparison leaves out and the sum of the waits does not.
+
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index 4793ab5..cf763eb 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -775,6 +775,7 @@ struct NcEngine::Impl {
+         std::vector<int> mtp_tokens;
+         std::vector<GdpLayerSnap> gdp;
+         std::vector<uint16_t> saved_last_h;
++        bool shared = false;   // the end of a prompt's shared part: outside the ring (nc_keep_checkpoint)
+     };
+     // ---- Elastic VRAM helpers (per-GPU VMM KV <-> MoE expert borrowing) ----
+     static int64_t kv_chunks_for_bytes(int tokens, size_t row_bytes, uint64_t gran) {
+@@ -4558,7 +4559,7 @@ void NcEngine::reset_state() {
+     }
+ }
+ 
+-bool NcEngine::save_prefix_checkpoint() {
++bool NcEngine::save_prefix_checkpoint(bool shared) {
+     std::string err;
+     if (cur_pos_ <= 0 || (int)active_tokens_.size() != cur_pos_) return false;
+     if ((int)impl_->prefix_kv.kv_tokens.size() < cur_pos_) return false;
+@@ -4571,6 +4572,7 @@ bool NcEngine::save_prefix_checkpoint() {
+     }
+ 
+     Impl::PrefixCheckpoint cp;
++    cp.shared = shared;
+     cp.pos = cur_pos_;
+     cp.mtp_pos = impl_->mtp.loaded ? impl_->mtp.pos : 0;
+     cp.tokens = active_tokens_;
+@@ -4613,16 +4615,7 @@ bool NcEngine::save_prefix_checkpoint() {
+         NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
+     }
+ 
+-    for (auto& existing : impl_->checkpoints) {
+-        if (existing.pos == cp.pos && existing.tokens == cp.tokens) {
+-            existing = std::move(cp);
+-            return true;
+-        }
+-    }
+-    if (impl_->checkpoints.size() >= Impl::kMaxCheckpoints) {
+-        impl_->checkpoints.erase(impl_->checkpoints.begin());
+-    }
+-    impl_->checkpoints.push_back(std::move(cp));
++    nc_keep_checkpoint(impl_->checkpoints, std::move(cp), Impl::kMaxCheckpoints);
+     return true;
+ }
+ 
+@@ -4635,6 +4628,7 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
+     const int max_match = prompt_len - 1; // leave >= 1 token to forward for output logits
+ 
+     // Fast path: exact append onto active KV + GDP state (zero copy, zero rollback)
++    int live = 0;
+     if (cur_pos_ > 0 && cur_pos_ <= max_match &&
+         (int)active_tokens_.size() == cur_pos_ &&
+         (int)impl_->prefix_kv.kv_tokens.size() >= cur_pos_ &&
+@@ -4648,7 +4642,7 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
+                 break;
+             }
+         }
+-        if (match) return cur_pos_;
++        if (match) live = cur_pos_;
+     }
+ 
+     // Search saved checkpoints for longest matching prefix <= max_match whose physical DSA & MTP KV is intact
+@@ -4656,6 +4650,7 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
+         token_ids, max_match, impl_->mtp.loaded, impl_->checkpoints);
+     const Impl::PrefixCheckpoint* best = (best_idx >= 0) ? &impl_->checkpoints[(size_t)best_idx] : nullptr;
+ 
++    if (nc_from_live_state(live, best ? best->pos : 0, best && best->shared)) return live;
+     if (!best) {
+         reset_state();
+         return 0;
+@@ -4700,10 +4695,9 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
+     if (impl_->mtp.loaded) impl_->mtp.pos = best->mtp_pos;
+     active_tokens_ = best->tokens;
+     const int reused = best->pos;
+-    // firemine's patch 0003: a shorter conversation takes over a long one's cache. What lies past the prompt belongs to the old one, which these tokens are about to overwrite from its
+-    // middle: with --elastic the experts get that memory back, as they do after a prompt that matches nothing.
+-    const int step = std::max(1024, opts_.kv_init_tokens), whole = std::max(prompt_len, whole_len);
+-    if (opts_.elastic && gl.kv_mapped_tokens > whole + 2 * step) impl_->shrink_kv(cfg_, opts_, stats_, (whole / step + 1) * step);   // in the steps of ensure_kv_mapped, with room for the answer
++    // firemine's patches 0003 and 0008: a shorter conversation takes over a long one's cache, and with --elastic the experts get the memory back that it does not need
++    const int kept = nc_kv_kept_on_resume(gl.kv_mapped_tokens, std::max(prompt_len, whole_len), std::max(1024, opts_.kv_init_tokens), best->shared);
++    if (opts_.elastic && kept < gl.kv_mapped_tokens) impl_->shrink_kv(cfg_, opts_, stats_, kept);   // `best` is not read any more: this may move the checkpoints
+     if (impl_->suffix_drafter) {
+         impl_->suffix_drafter->reset();
+         impl_->suffix_synced_len = 0;
+diff --git a/engine/src/nemochonk/nc_engine.hpp b/engine/src/nemochonk/nc_engine.hpp
+index de112be..efad9c2 100644
+--- a/engine/src/nemochonk/nc_engine.hpp
++++ b/engine/src/nemochonk/nc_engine.hpp
+@@ -15,6 +15,7 @@
+ 
+ #include <algorithm>
+ #include <cstdint>
++#include <functional>
+ #include <memory>
+ #include <random>
+ #include <string>
+@@ -254,6 +255,41 @@ struct NcPrefixKvTracker {
+     }
+ };
+ 
++// firemine's patch 0008: puts a checkpoint away. The ring holds the `recent` newest, the oldest going first, and beside it stands the one of a prompt's shared part (`shared`), which the
++// turns of a conversation do not push out. There is one: the K/V is one sequence, so a prompt with another shared part overwrites what the older checkpoint stands on (NcPrefixKvTracker
++// drops it then, as any other), and where both would still be good the newer one stays.
++template <typename CheckpointVec>
++void nc_keep_checkpoint(CheckpointVec& checkpoints, typename CheckpointVec::value_type cp, size_t recent) {
++    for (auto& existing : checkpoints) {
++        if (existing.pos == cp.pos && existing.tokens == cp.tokens) {
++            cp.shared = cp.shared || existing.shared;
++            existing = std::move(cp);
++            return;
++        }
++    }
++    const auto in_ring = [](const auto& c) { return !c.shared; };
++    if (cp.shared) {
++        checkpoints.erase(std::remove_if(checkpoints.begin(), checkpoints.end(), std::not_fn(in_ring)), checkpoints.end());
++    } else if ((size_t)std::count_if(checkpoints.begin(), checkpoints.end(), in_ring) >= recent) {
++        checkpoints.erase(std::find_if(checkpoints.begin(), checkpoints.end(), in_ring));
++    }
++    checkpoints.push_back(std::move(cp));
++}
++
++// firemine's patch 0008: true when a prompt goes on from the live state, which holds its first `live` tokens (0: none), and not from the best checkpoint, which stands at `place` (0: there is none).
++// A read that was stopped early can leave the live state before a checkpoint that is still good. Where both are at the kept shared start, the checkpoint serves: what follows is another conversation.
++inline bool nc_from_live_state(int live, int place, bool shared) {
++    return live > 0 && (live > place || (live == place && !shared));
++}
++
++// With --elastic: how many of the `mapped` tokens of K/V stay on the card when a prompt of `whole` tokens goes on from a checkpoint; the experts get the rest. What lies past the prompt belongs to what
++// was there before. A turn of the same conversation keeps up to two steps more than its length (patch 0003), because its next turns grow into them. A prompt that goes on from the kept shared start is a
++// new conversation (patch 0008): it keeps what its own length asks, in the steps of ensure_kv_mapped and with room for the answer's first token, as after a prompt that matches nothing.
++inline int nc_kv_kept_on_resume(int mapped, int whole, int step, bool new_conversation) {
++    const int asked = (whole / step + 1) * step;
++    return mapped > (new_conversation ? asked : whole + 2 * step) ? asked : mapped;
++}
++
+ // Host <-> GPU link of one CUDA device: a pinned 64 MiB H2D copy (median of 3) and a 4 KiB D2H round trip (median
+ // of 21, host clock, what a per-layer routing read pays). Used by --peer-auto (nc_main.cpp). Leaves `dev` current.
+ struct NcHostLink {
+@@ -302,8 +338,9 @@ public:
+     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
+     void reset_state();
+ 
+-    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4).
+-    bool save_prefix_checkpoint();
++    // Snapshot current KV+GDP state at cur_pos() into the prefix checkpoint ring (up to 4), or as the one checkpoint
++    // beside it that `shared` asks for: the end of the prompt's shared part (nc_shared_part_end).
++    bool save_prefix_checkpoint(bool shared = false);
+ 
+     // Reuse the longest matching KV+GDP prefix for `token_ids[0..prompt_len)` (always leaving >= 1
+     // token to evaluate for logits). Restores GDP state from a checkpoint if needed, or resets to 0.
+@@ -404,6 +441,23 @@ inline int nc_prefix_split_pos(const int* ids, int prompt_len, int reused, int i
+     return 0;
+ }
+ 
++// firemine's patch 0008: where the shared part of a prompt ends, right before its first [INST]: the system text, the tools and the settings, with which every conversation of one client
++// begins (12,058 tokens of Claude Code's). 0 when what was reused reaches it, and for a part of fewer than NC_SHARED_PART_MIN tokens: a short one spares little, and a prompt with none, or
++// with the settings alone, is read in the chunks that it always was. The number is a choice and not a measurement.
++constexpr int NC_SHARED_PART_MIN = 1024;
++inline int nc_shared_part_end(const int* ids, int prompt_len, int reused, int id_inst) {
++    const int end = ids ? (int)(std::find(ids, ids + prompt_len, id_inst) - ids) : 0;
++    return end < prompt_len && end > reused && end >= NC_SHARED_PART_MIN ? end : 0;
++}
++
++// The next chunk of a prompt that is read from `at` to `end`: `max_chunk` tokens at most, and none past a place where a checkpoint is taken (0: there is none). A read that resumes at such a
++// place is cut as the whole read was from there on.
++inline int nc_next_chunk(int at, int end, int max_chunk, int shared_end, int split_pos) {
++    int chunk = std::min(end - at, max_chunk);
++    for (int place : {shared_end, split_pos}) if (place > at) chunk = std::min(chunk, place - at);
++    return chunk;
++}
++
+ // Assign top VRAM + Peer VRAM expert slots from a priority-ordered expert list `ordered`.
+ // When `interleave_peer` is true (expert-profile hot-sorted order on 2-GPU Peer-Direct),
+ // alternate 1:1 between GPU 0 and Peer GPU 1 while both have free slots, then fill remaining
+diff --git a/engine/src/nemochonk/nc_main.cpp b/engine/src/nemochonk/nc_main.cpp
+index d4fd80b..4d0c5d9 100644
+--- a/engine/src/nemochonk/nc_main.cpp
++++ b/engine/src/nemochonk/nc_main.cpp
+@@ -728,6 +728,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+                 const int split_pos = nc_prefix_split_pos(
+                     ids.data(), (int)ids.size(), reused,
+                     TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END);
++                const int shared_end = nc_shared_part_end(ids.data(), (int)ids.size(), reused, TekkenTokenizer::ID_INST);
+ 
+                 eng.reset_stats();
+                 auto t0 = std::chrono::steady_clock::now();
+@@ -737,10 +738,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+                         stopped_prefill = true;
+                         break;
+                     }
+-                    int chunk = std::min(delta - off, step_chunk);
+-                    if (split_pos > reused + off && reused + off + chunk > split_pos) {
+-                        chunk = split_pos - (reused + off);
+-                    }
++                    const int chunk = nc_next_chunk(reused + off, (int)ids.size(), step_chunk, shared_end, split_pos);
+                     const bool is_last = (off + chunk == delta);
+                     const bool want_logits = is_last && (max_new > 0) && (temp > 0.0f);
+                     int* greedy_ptr = (is_last && max_new > 0) ? &next_id : nullptr;
+@@ -752,6 +750,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+                         break;
+                     }
+                     off += chunk;
++                    if (shared_end > 0 && reused + off == shared_end) eng.save_prefix_checkpoint(true);
+                     if (split_pos > 0 && reused + off == split_pos && eng.cur_pos() >= 16) {
+                         eng.save_prefix_checkpoint();
+                     }
+diff --git a/engine/src/nemochonk/nc_unit_test.cpp b/engine/src/nemochonk/nc_unit_test.cpp
+index 6222ecd..acfc0b1 100644
+--- a/engine/src/nemochonk/nc_unit_test.cpp
++++ b/engine/src/nemochonk/nc_unit_test.cpp
+@@ -3625,6 +3625,188 @@ static bool test_prefix_split_pos() {
+     return ok;
+ }
+ 
++// firemine's patch 0008: a prompt is read up to its first [INST] and then on, and what follows a checkpoint taken there is cut into the chunks of a full read
++static bool test_split_before_first_inst() {
++    constexpr int EOS = 2, INST = 3, INST_END = 4, SETTINGS_END = 37;
++    bool ok = true;
++    // <s>, 2,498 tokens of system text and tools, [/MODEL_SETTINGS], and two turns of a conversation
++    std::vector<int> ids = {1};
++    for (int i = 0; i < 2498; ++i) ids.push_back(1000 + i);
++    ids.push_back(SETTINGS_END);
++    const int shared = (int)ids.size();
++    for (int turn = 0; turn < 2; ++turn) {
++        ids.push_back(INST);
++        for (int i = 0; i < 1200; ++i) ids.push_back(9000 + turn);
++        ids.push_back(INST_END);
++        if (turn == 0) { ids.push_back(7000); ids.push_back(EOS); }
++    }
++    const int n = (int)ids.size();
++    ok &= nc_shared_part_end(ids.data(), n, 0, INST) == shared;
++    ok &= nc_shared_part_end(ids.data(), n, shared - 1, INST) == shared;
++    ok &= nc_shared_part_end(ids.data(), n, shared, INST) == 0;       // resumed there, or past it: it is not read again
++    ok &= nc_shared_part_end(ids.data(), n, shared + 700, INST) == 0;
++    ok &= nc_shared_part_end(ids.data(), shared + 1, 0, INST) == shared;   // the first [INST] is the last token
++    ok &= nc_shared_part_end(ids.data(), shared, 0, INST) == 0;            // no [INST] at all
++    ok &= nc_shared_part_end(nullptr, 0, 0, INST) == 0;
++    // A part under the least: no chunk of its own
++    std::vector<int> small(ids.begin(), ids.begin() + NC_SHARED_PART_MIN - 1);
++    small.push_back(INST);
++    small.push_back(7000);
++    ok &= nc_shared_part_end(small.data(), (int)small.size(), 0, INST) == 0;
++    small.insert(small.begin() + 1, 1000);
++    ok &= nc_shared_part_end(small.data(), (int)small.size(), 0, INST) == NC_SHARED_PART_MIN;
++
++    auto ends = [&](int from) {   // where each chunk of a read that begins at `from` ends
++        const int first = nc_shared_part_end(ids.data(), n, from, INST), split = nc_prefix_split_pos(ids.data(), n, from, EOS, INST_END);
++        std::vector<int> out;
++        for (int at = from; at < n;) { at += nc_next_chunk(at, n, 2048, first, split); out.push_back(at); }
++        return out;
++    };
++    const std::vector<int> whole = ends(0), resumed = ends(shared);
++    const int answer_end = shared + 1204;   // the split at the deepest turn boundary, as before
++    ok &= whole == std::vector<int>({2048, shared, answer_end, n});
++    ok &= resumed == std::vector<int>(whole.begin() + 2, whole.end());
++    ok &= nc_next_chunk(0, 5000, 2048, 0, 0) == 2048 && nc_next_chunk(4096, 5000, 2048, 0, 0) == 904;   // no such place: whole chunks
++    std::printf("[%s] A prompt is split before its first [INST]: %s\n", ok ? "PASS/CHECK" : "FAIL", ok ? "OK" : "FAIL");
++    return ok;
++}
++
++// firemine's patch 0008: the checkpoint before the first [INST] outlives the turns of a conversation and the next conversations of its client, and goes with the K/V that it stands on
++static bool test_pinned_checkpoint_survives_five_conversations() {
++    constexpr int EOS = 2, INST = 3, INST_END = 4;
++    struct MockCheckpoint {
++        int pos = 0;
++        int mtp_pos = 0;
++        std::vector<int> tokens;
++        std::vector<int> mtp_tokens;
++        bool shared = false;
++    };
++    constexpr size_t RECENT = 4;
++    NcPrefixKvTracker tr;
++    std::vector<MockCheckpoint> cps;
++    std::vector<int> active;
++    int mtp_pos = 0;
++    bool ok = true;
++
++    auto save = [&](bool shared) {
++        MockCheckpoint cp{(int)active.size(), mtp_pos, active, {tr.mtp_kv_tokens.begin(), tr.mtp_kv_tokens.begin() + mtp_pos}, shared};
++        nc_keep_checkpoint(cps, std::move(cp), RECENT);
++    };
++    auto write = [&](const int* ids, int T) {   // forward_input_impl: the trunk's K/V, then the drafter's, which is one token behind
++        const bool had_prev = !active.empty();
++        tr.on_trunk_write((int)active.size(), ids, T, cps);
++        active.insert(active.end(), ids, ids + T);
++        const int skip = had_prev ? 0 : 1;
++        tr.on_mtp_write(mtp_pos, ids + skip, T - skip, false, cps);
++        mtp_pos += T - skip;
++    };
++    // A request as run_serve reads and answers it. Returns what it reused.
++    auto request = [&](std::vector<int>& ids, int answer) {
++        const int n = (int)ids.size();
++        const int idx = tr.find_best_checkpoint_idx(ids.data(), n - 1, true, cps);
++        const int reused = idx < 0 ? 0 : cps[(size_t)idx].pos;
++        mtp_pos = idx < 0 ? 0 : cps[(size_t)idx].mtp_pos;
++        active.assign(ids.begin(), ids.begin() + reused);
++        const int first = nc_shared_part_end(ids.data(), n, reused, INST), split = nc_prefix_split_pos(ids.data(), n, reused, EOS, INST_END);
++        for (int at = reused; at < n;) {
++            const int T = nc_next_chunk(at, n, 2048, first, split);
++            write(ids.data() + at, T);
++            at += T;
++            if (at == first) save(true);
++            if (at == split) save(false);
++        }
++        save(false);
++        for (int i = 0; i < 8; ++i) {   // the answer, a token and two drafts a step, of which the drafter keeps none
++            const int drafts[2] = {answer + 500, answer + 501};
++            const int tok = i < 7 ? answer + i : EOS;
++            write(&tok, 1);
++            tr.on_mtp_write(mtp_pos, drafts, 2, true, cps);
++            ids.push_back(tok);
++        }
++        save(false);
++        return reused;
++    };
++    auto client = [&](int name, int tokens) {
++        std::vector<int> ids = {1};
++        for (int i = 1; i < tokens; ++i) ids.push_back(name + i);
++        return ids;
++    };
++    auto say = [&](std::vector<int>& ids, int what) {
++        ids.push_back(INST);
++        for (int i = 0; i < 30; ++i) ids.push_back(what + i);
++        ids.push_back(INST_END);
++    };
++    auto pinned = [&]() {   // the place of the one checkpoint of a shared part, 0 for none, -1 for more than one
++        int at = 0;
++        for (const auto& c : cps) if (c.shared) at = at ? -1 : c.pos;
++        return at;
++    };
++
++    const std::vector<int> agent = client(100000, 12058), page = client(200000, 5000), plain = client(300000, 200);
++    for (int c = 0; c < 5; ++c) {
++        std::vector<int> ids = agent;
++        for (int turn = 0; turn < 3; ++turn) {   // three saves a turn: the ring turns over twice in each conversation
++            say(ids, 1000 * (c + 1) + 100 * turn);
++            const int before = (int)ids.size(), reused = request(ids, 50000 + 1000 * c + 100 * turn);
++            ok &= turn > 0 ? reused > (int)agent.size() && reused < before : reused == (c == 0 ? 0 : (int)agent.size());
++            ok &= pinned() == (int)agent.size() && cps.size() <= RECENT + 1;
++        }
++        ok &= cps.size() == RECENT + 1;
++    }
++    // Another client takes the card: its own part is the one that is kept
++    std::vector<int> ids = page;
++    say(ids, 1);
++    ok &= request(ids, 60000) == 0 && pinned() == (int)page.size();
++    ids = page;
++    say(ids, 2);
++    ok &= request(ids, 61000) == (int)page.size() && pinned() == (int)page.size();
++    ids = agent;   // the first one again: its K/V was overwritten, so it reads its part and has it from then on
++    say(ids, 3);
++    ok &= request(ids, 62000) == 0 && pinned() == (int)agent.size();
++    ids = plain;   // a client whose part is under the least: nothing is kept for it, and the K/V of the one before is gone
++    say(ids, 4);
++    ok &= request(ids, 63000) == 0 && pinned() == 0;
++
++    // A checkpoint of the ring at the place of the shared part takes its state and leaves it what it is; a second shared part puts the first one out
++    std::vector<MockCheckpoint> kept;
++    nc_keep_checkpoint(kept, MockCheckpoint{2, 1, {5, 6}, {6}, true}, RECENT);
++    nc_keep_checkpoint(kept, MockCheckpoint{2, 1, {5, 6}, {6}, false}, RECENT);
++    ok &= kept.size() == 1 && kept[0].shared;
++    for (int p = 3; p < 12; ++p) nc_keep_checkpoint(kept, MockCheckpoint{p, 0, std::vector<int>((size_t)p, 7), {}, false}, RECENT);
++    ok &= kept.size() == RECENT + 1 && kept[0].shared && kept[1].pos == 8 && kept[4].pos == 11;
++    nc_keep_checkpoint(kept, MockCheckpoint{3, 2, {5, 6, 7}, {6, 7}, true}, RECENT);
++    ok &= kept.size() == RECENT + 1 && kept[0].pos == 8 && kept[4].pos == 3 && kept[4].shared;
++    std::printf("[%s] The checkpoint before the first [INST] over five conversations and three clients: %s\n", ok ? "PASS/CHECK" : "FAIL", ok ? "OK" : "FAIL");
++    return ok;
++}
++
++// firemine's patch 0008: where a prompt goes on, and what of the K/V stays on the card (--elastic) for it. A conversation that begins at the kept shared start gives the memory of the one before back
++static bool test_resumed_conversation_gives_kv_back() {
++    bool ok = true;
++    // The live state serves unless a checkpoint reaches further; as far as the kept shared start, it is the checkpoint: the prompt is another conversation's
++    ok &= nc_from_live_state(16000, 0, false) && nc_from_live_state(16000, 12058, true) && nc_from_live_state(16000, 16000, false);
++    ok &= !nc_from_live_state(0, 0, false) && !nc_from_live_state(0, 12058, true);
++    ok &= !nc_from_live_state(2048, 12058, true) && !nc_from_live_state(2048, 16000, false) && !nc_from_live_state(12058, 12058, true);
++
++    constexpr int STEP = 65536;   // --kv-init 65536: a conversation of 80,000 tokens has 131,072 on the card
++    ok &= nc_kv_kept_on_resume(131072, 16000, STEP, true) == 65536;     // the next conversation, 16,000 tokens long, has what it had without the patch
++    ok &= nc_kv_kept_on_resume(131072, 16000, STEP, false) == 131072;   // a turn of the same conversation keeps its two steps of slack (patch 0003)
++    ok &= nc_kv_kept_on_resume(196608, 16000, STEP, false) == 65536;    // and no more than those
++    ok &= nc_kv_kept_on_resume(131072, 80000, STEP, true) == 131072;    // as long as the one before: nothing moves
++    ok &= nc_kv_kept_on_resume(65536, 80000, STEP, true) == 65536;      // it only gives back: the read takes what it lacks (ensure_kv_mapped)
++    for (int step : {1024, 32768, STEP}) {
++        for (int whole = 2; whole < 6 * step; whole += step / 7) {
++            const int asked = (whole + 1 + step - 1) / step * step;     // ensure_kv_mapped for the prompt and the first token of its answer
++            for (int mapped = step; mapped <= 9 * step; mapped += step) {
++                ok &= nc_kv_kept_on_resume(mapped, whole, step, true) == std::min(mapped, asked);
++                ok &= nc_kv_kept_on_resume(mapped, whole, step, false) == (mapped > whole + 2 * step ? asked : mapped);
++            }
++        }
++    }
++    std::printf("[%s] A conversation that begins at the kept shared start gives the K/V memory of the one before back: %s\n", ok ? "PASS/CHECK" : "FAIL", ok ? "OK" : "FAIL");
++    return ok;
++}
++
+ static bool test_decode_serve_path() {
+     bool ok = true;
+     ok &= (nc_decode_serve_path("/tmp/a.png") == "/tmp/a.png");
+@@ -3757,6 +3939,9 @@ int main() {
+     ok &= test_max_verify_drafts();
+     ok &= test_rollback_copy();
+     ok &= test_prefix_split_pos();
++    ok &= test_split_before_first_inst();
++    ok &= test_pinned_checkpoint_survives_five_conversations();
++    ok &= test_resumed_conversation_gives_kv_back();
+     ok &= test_decode_serve_path();
+     ok &= test_top_logprobs();
+     std::printf("ALL UNIT TESTS: %s\n", ok ? "PASS" : "FAIL");

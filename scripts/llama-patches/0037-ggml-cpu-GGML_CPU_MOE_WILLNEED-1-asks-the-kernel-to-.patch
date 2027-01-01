@@ -1,0 +1,83 @@
+From 1946103aab8df01e9a914e302f19025633bd18d9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 14:33:03 +0100
+Subject: [PATCH] ggml-cpu: GGML_CPU_MOE_WILLNEED=1 asks the kernel to read the
+ used experts ahead
+
+The experts of a memory-mapped model larger than the RAM are read by page faults: a few pages at a time and one
+fault per thread in flight, about 127 MB/s on this machine's SATA disk. With GGML_CPU_MOE_WILLNEED=1, mul_mat_id
+issues MADV_WILLNEED on the slice of every expert the batch uses, in 4 MiB steps, before the threads touch them:
+the kernel queues all those reads at once. The values do not change; the hint only decides when the pages are
+read. Without the variable nothing runs but one getenv. Linux only.
+
+DeepSeek-V4.1-Flash-1214 UD-IQ1_S on llama-vulkan at 524288 tokens of context (95.8 GiB of routed experts on the host,
+of 107.3 GiB, against about 55 GiB of page cache, --n-cpu-moe 36 -nr), A-B-B-A of 2026-12-16 on ten unseen 256-token and
+ten unseen 512-token requests, medians base1/base2 -> wn1/wn2: 3.5/3.8 -> 5.5/5.0 tok/s (+43.7 %) and
+3.5/3.3 -> 5.2/4.7 tok/s (+45.3 %). Exact: the x3 probe of the same day (this build with the variable) answers
+token for token as the build without it, 6 of 6 prompts, 128 of 128 tokens each.
+---
+ ggml/src/ggml-cpu/ggml-cpu.c | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 56943f0..d3fc57d 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -200,6 +200,7 @@ typedef void * thread_ret_t;
+ 
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#include <sys/mman.h>
+ #include <unistd.h>
+ 
+ #endif
+@@ -1690,6 +1691,18 @@ static void ggml_compute_forward_mul_mat_id_scale(
+     }
+ }
+ 
++#if defined(__linux__)
++// firemine: whether mul_mat_id hints the kernel to read the used experts (GGML_CPU_MOE_WILLNEED=1), read once
++static bool ggml_cpu_moe_willneed(void) {
++    static int state = -1;
++    if (state < 0) {
++        const char * value = getenv("GGML_CPU_MOE_WILLNEED");
++        state = (value != NULL && atoi(value) != 0) ? 1 : 0;
++    }
++    return state == 1;
++}
++#endif
++
+ static void ggml_compute_forward_mul_mat_id(
+         const struct ggml_compute_params * params,
+               struct ggml_tensor * dst) {
+@@ -1809,6 +1822,27 @@ static void ggml_compute_forward_mul_mat_id(
+                 matrix_row_counts[i02] += 1;
+             }
+         }
++#if defined(__linux__)
++        // firemine: GGML_CPU_MOE_WILLNEED=1 asks the kernel to read the slices of the experts this batch uses before the threads
++        // touch them. Experts of a memory-mapped model larger than the RAM are otherwise read by page faults, a few pages at a time
++        // and one fault per thread in flight; MADV_WILLNEED over each used expert slice, one call per 4 MiB step (the kernel reads at
++        // most one read-ahead window per call), queues all those reads at once. Values do not change: the hint only decides when the
++        // pages are read.
++        if (ggml_cpu_moe_willneed()) {
++            const uintptr_t page = 4096;
++            const uintptr_t step = 4u << 20; // the kernel reads at most one read-ahead window per call
++            for (int cur_a = 0; cur_a < n_as; ++cur_a) {
++                if (matrix_row_counts[cur_a] == 0) {
++                    continue;
++                }
++                const uintptr_t beg = (uintptr_t) ((const char *) src0->data + (size_t) cur_a*nb02) & ~(page - 1);
++                const uintptr_t end = (uintptr_t) ((const char *) src0->data + (size_t) (cur_a + 1)*nb02);
++                for (uintptr_t p = beg; p < end; p += step) {
++                    madvise((void *) p, (size_t) MIN(step, end - p), MADV_WILLNEED);
++                }
++            }
++        }
++#endif
+     }
+ 
+     // reset current_chunk
+-- 
+2.56.0
+

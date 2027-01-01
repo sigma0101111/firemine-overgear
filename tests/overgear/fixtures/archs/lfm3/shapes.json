@@ -1,0 +1,21 @@
+{
+ "model.embed_tokens.weight": ["BF16", [128000, 2048]],
+ "model.embedding_norm.weight": ["BF16", [2048]],
+ "model.layers.{0-1,3,5,7,9,11,13,15,17,19,21,23}.conv.conv.weight": ["BF16", [2048, 1, 7]],
+ "model.layers.{0-1,3,5,7,9,11,13,15,17,19,21,23}.conv.in_proj.weight": ["BF16", [6144, 2048]],
+ "model.layers.{0-1,3,5,7,9,11,13,15,17,19,21,23}.conv.out_proj.weight": ["BF16", [2048, 2048]],
+ "model.layers.{0-23}.feed_forward.w1.weight": ["BF16", [7680, 2048]],
+ "model.layers.{0-23}.feed_forward.w2.weight": ["BF16", [2048, 7680]],
+ "model.layers.{0-23}.feed_forward.w3.weight": ["BF16", [7680, 2048]],
+ "model.layers.{0-23}.ffn_norm.weight": ["BF16", [2048]],
+ "model.layers.{0-23}.operator_norm.weight": ["BF16", [2048]],
+ "model.layers.{0-23}.post_ffn_norm.weight": ["BF16", [2048]],
+ "model.layers.{0-23}.post_operator_norm.weight": ["BF16", [2048]],
+ "model.layers.{2,4,6,8,10,12,14,16,18,20,22}.self_attn.gate_proj.weight": ["BF16", [16, 2048]],
+ "model.layers.{2,4,6,8,10,12,14,16,18,20,22}.self_attn.k_norm.weight": ["BF16", [128]],
+ "model.layers.{2,4,6,8,10,12,14,16,18,20,22}.self_attn.k_proj.weight": ["BF16", [512, 2048]],
+ "model.layers.{2,4,6,8,10,12,14,16,18,20,22}.self_attn.o_proj.weight": ["BF16", [2048, 2048]],
+ "model.layers.{2,4,6,8,10,12,14,16,18,20,22}.self_attn.q_norm.weight": ["BF16", [128]],
+ "model.layers.{2,4,6,8,10,12,14,16,18,20,22}.self_attn.q_proj.weight": ["BF16", [2048, 2048]],
+ "model.layers.{2,4,6,8,10,12,14,16,18,20,22}.self_attn.v_proj.weight": ["BF16", [512, 2048]]
+}

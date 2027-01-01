@@ -1,0 +1,214 @@
+From fc09f6af231d065d3a6fdaaa501d7d95f0a84f0a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 21:54:10 +0100
+Subject: [PATCH 21/26] vulkan: DSV4_HC_PRE writes the q8_1 quantization the
+ MMVQ mat-vecs after it read
+
+The mix of the hc streams (gated DSV4_HC_PRE, 80 per token) feeds the MMVQ mat-vecs of the gated delta net
+(the qkv|z projection, q5_K) and of the routed experts (gate and up of the iq4_xs layers), each of which
+quantizes it into prealloc_y first: a quantize dispatch and a barrier. dsv4_hc_pre_gated_q8 writes the
+quantization itself, with quantize_q8_1.comp's x4 layout and arithmetic, through ggml_vk_feeds_mmvq and
+ggml_vk_q8_producer_begin/end of the previous commit. An invocation owns 4 consecutive values of a token's
+row (the same per-value arithmetic: the sigmoid of the gate, 4 fma, the scale) and blocks of 8 invocations
+quantize them, in workgroups of 64 so that a token still takes 8 of them.
+
+Exactness: 6 answers (quick, italiano, a 10819-token prompt; first request and the cached one; 512
+tokens, MTP 1 draft, -ub 256, draft vocabulary) are byte-identical with the q4-fuse build, with the same
+draft counts.
+
+MTP verification graph (T=2), dispatches 2107 -> 2061, barriers 1429 -> 1383 (46 quantize dispatches and
+their barriers: the 30 qkv|z projections and 16 expert gate/up). GGML_VK_PERF_LOGGER's op time of the graph
+(it serializes every node) 8890 -> 8770 us; DSV4_HC_PRE itself 1.6 -> 1.8 us a dispatch.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-common.h     |  2 +-
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |  2 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 21 +++++-
+ .../vulkan-shaders/dsv4_hc_pre.comp           | 64 +++++++++++++++++++
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |  1 +
+ 5 files changed, 87 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-common.h b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+index 242504b..07306a9 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -107,7 +107,7 @@ vk_pipeline ggml_vk_get_cpy_pipeline(ggml_backend_vk_context * ctx, const ggml_t
+ vk_pipeline ggml_vk_get_quantize_pipeline(ggml_backend_vk_context * ctx, ggml_type type);
+ void ggml_vk_quantize_q8_1(ggml_backend_vk_context * ctx, vk_context& subctx, const vk_subbuffer & in, const vk_subbuffer & out, uint32_t ne);
+ void ggml_vk_dsv4_hc_comb(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * mixes, const ggml_tensor * scale, const ggml_tensor * base, ggml_tensor * dst);
+-void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * weights, ggml_tensor * dst);
++void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx);
+ void ggml_vk_dsv4_hc_post(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * residual, const ggml_tensor * post, const ggml_tensor * comb, ggml_tensor * dst, const ggml_tensor * gate_scale_in = nullptr);
+ void ggml_vk_top_k_mask(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst);
+ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx);
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index a7bbb84..da9bb66 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -999,6 +999,8 @@ struct vk_device_struct {
+ 
+     // SWIGLU (split, f32, contiguous) that also writes the q8_1 quantization of its result into prealloc_y
+     vk_pipeline pipeline_swiglu_q8_1;
++    // DSV4_HC_PRE (gated) that also writes the q8_1 quantization of its result into prealloc_y
++    vk_pipeline pipeline_dsv4_hc_pre_gated_q8_f32;
+     vk_pipeline pipeline_silu_back_f32;
+     vk_pipeline pipeline_soft_max_f32, pipeline_soft_max_f32_f16;
+     vk_pipeline pipeline_soft_max_short_f32, pipeline_soft_max_short_f32_f16;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index ef1f34b..53d3869 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4316,6 +4316,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+ 
+     ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_pre_f32,        "dsv4_hc_pre_f32",        dsv4_hc_pre_f32_len,  dsv4_hc_pre_f32_data,  "main", 3, sizeof(vk_op_dsv4_hc_pre_push_constants),  {256, 1, 1}, { 256, 0 }, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_pre_gated_f32,  "dsv4_hc_pre_gated_f32",  dsv4_hc_pre_f32_len,  dsv4_hc_pre_f32_data,  "main", 3, sizeof(vk_op_dsv4_hc_pre_push_constants),  {256, 1, 1}, { 256, 1 }, 1);
++    if (device->subgroup_clustered && device->subgroup_shuffle && device->subgroup_require_full_support) {
++        ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_pre_gated_q8_f32, "dsv4_hc_pre_gated_q8_f32", dsv4_hc_pre_q8_f32_len, dsv4_hc_pre_q8_f32_data, "main", 4, sizeof(vk_op_dsv4_hc_pre_push_constants), {64, 1, 1}, { 64, 1 }, 1, true, true);
++    }
+     ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_post_f32,       "dsv4_hc_post_f32",       dsv4_hc_post_f32_len, dsv4_hc_post_f32_data, "main", 5, sizeof(vk_op_dsv4_hc_post_push_constants), {256, 1, 1}, { 256, 1 }, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_dsv4_hc_post_nocomb_f32,"dsv4_hc_post_nocomb_f32",dsv4_hc_post_f32_len, dsv4_hc_post_f32_data, "main", 5, sizeof(vk_op_dsv4_hc_post_push_constants), {256, 1, 1}, { 256, 0 }, 1);
+ 
+@@ -8533,7 +8536,10 @@ void ggml_vk_dsv4_hc_comb(ggml_backend_vk_context * ctx, vk_context& subctx, con
+     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { mixes_buf, scale_buf, base_buf, dst_buf }, pc, { n_tokens, 1, 1 });
+ }
+ 
+-void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * x, const ggml_tensor * weights, ggml_tensor * dst) {
++void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    ggml_tensor * dst = cgraph->nodes[node_idx];
++    const ggml_tensor * x = dst->src[0];
++    const ggml_tensor * weights = dst->src[1];
+     VK_LOG_DEBUG("ggml_vk_dsv4_hc_pre(" << x << ", " << weights << ", " << dst << ")");
+ 
+     const float scale = ggml_get_op_params_f32(dst, 0);
+@@ -8561,6 +8567,17 @@ void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, cons
+     };
+     init_pushconst_tensor_offsets(ctx, pc, x, weights, nullptr, nullptr, dst);
+ 
++    // the mix feeds MMVQ mat-vecs (the projections of the gated delta net, the routed experts' gate and up): hc_pre_gated_q8
++    // also writes the quantization they would do themselves, one dispatch and one barrier less
++    if (gated && ctx->device->pipeline_dsv4_hc_pre_gated_q8_f32 && ggml_is_contiguous(dst) && ggml_vk_feeds_mmvq(ctx, cgraph, node_idx, dst)) {
++        vk_pipeline q8_pipeline = ctx->device->pipeline_dsv4_hc_pre_gated_q8_f32;
++        ggml_pipeline_request_descriptor_sets(ctx, q8_pipeline, 1);
++        const vk_subbuffer q8 = ggml_vk_q8_producer_begin(ctx, subctx);
++        ggml_vk_dispatch_pipeline(ctx, subctx, q8_pipeline, { x_buf, w_buf, d_buf, q8 }, pc, { CEIL_DIV(n_embd, 4u), n_tokens, 1 });
++        ggml_vk_q8_producer_end(ctx, dst);
++        return;
++    }
++
+     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, w_buf, d_buf }, pc, { n_embd, n_tokens, 1 });
+ }
+ 
+@@ -14892,7 +14909,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+ 
+         break;
+     case GGML_OP_DSV4_HC_PRE:
+-        ggml_vk_dsv4_hc_pre(ctx, compute_ctx, src0, src1, node);
++        ggml_vk_dsv4_hc_pre(ctx, compute_ctx, cgraph, node_idx);
+ 
+         break;
+     case GGML_OP_DSV4_HC_POST:
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/dsv4_hc_pre.comp b/ggml/src/ggml-vulkan/vulkan-shaders/dsv4_hc_pre.comp
+index fa30154..d3603e4 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/dsv4_hc_pre.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/dsv4_hc_pre.comp
+@@ -10,6 +10,16 @@
+ //
+ //   dst[i0, it] = scale * sum_ih x[i0, ih, it] * sigmoid(gate[i0, ih, it])
+ 
++// Q8_1 (gated only): the result also written as the q8_1 quantization the MMVQ mat-vecs that read it need, in
++// quantize_q8_1.comp's x4 layout and arithmetic (4 consecutive values per invocation, blocks of 8 invocations), so they
++// skip their own quantize dispatch and barrier. The result is a contiguous [n_embd, n_tokens], n_embd a multiple of 128.
++#if Q8_1
++#extension GL_EXT_shader_16bit_storage : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_clustered : require
++#include "types.glsl"
++#endif
++
+ layout(constant_id = 0) const uint BLOCK_SIZE = 256;
+ layout(constant_id = 1) const uint GATED = 0;
+ 
+@@ -34,11 +44,63 @@ layout(push_constant) uniform parameter
+ layout(binding = 0, std430) readonly buffer X { float data_x[]; };
+ layout(binding = 1, std430) readonly buffer W { float data_w[]; };
+ layout(binding = 2, std430) writeonly buffer D { float data_d[]; };
++#if Q8_1
++layout(binding = 3, std430) writeonly buffer Q { block_q8_1_x4 data_q[]; };
++#endif
+ 
+ const uint hc = 4;
+ 
+ shared float w[hc];
+ 
++#if Q8_1
++
++void main() {
++    const uint it = gl_WorkGroupID.y;
++    // the vec4 of the token's row this invocation owns; the clustered operations below need every invocation of the
++    // subgroup to get there
++    const uint v     = gl_WorkGroupID.x * BLOCK_SIZE + gl_LocalInvocationID.x;
++    const bool valid = 4 * v < n_embd;
++
++    vec4 vals = vec4(0.0f);
++    if (valid) {
++        [[unroll]]
++        for (uint e = 0; e < 4; ++e) {
++            const uint i0 = 4 * v + e;
++            const uint xb = x_offset + i0 * nbx0 + it * nbx2;
++            const uint wb = w_offset + i0 * nbw0 + it * nbw2;
++
++            float result = 0.0f;
++            [[unroll]]
++            for (uint ih = 0; ih < hc; ++ih) {
++                const float wv = 1.0f / (1.0f + exp(-data_w[wb + ih * nbw1]));
++                result = fma(data_x[xb + ih * nbx1], wv, result);
++            }
++
++            vals[e] = scale * result;
++            data_d[d_offset + i0 * nbd0 + it * nbd1] = vals[e];
++        }
++    }
++
++    const vec4 abs_vals = abs(vals);
++    const float amax = subgroupClusteredMax(max(max(abs_vals.x, abs_vals.y), max(abs_vals.z, abs_vals.w)), 8);
++    const float d = amax / 127.0;
++    const float d_inv = d != 0.0 ? 1.0 / d : 0.0;
++    vals = round(vals * d_inv);
++
++    const uint vf = it * (n_embd / 4) + v; // the vec4 in the flattened result
++    const uint ib = vf / 8;                // 32-value block
++    if (valid) {
++        data_q[ib / 4].qs[(ib % 4) * 8 + vf % 8] = pack32(i8vec4(round(vals)));
++    }
++
++    const float sum = subgroupClusteredAdd(vals.x + vals.y + vals.z + vals.w, 8);
++    if (valid && vf % 8 == 0) {
++        data_q[ib / 4].ds[ib % 4] = f16vec2(vec2(d, sum * d));
++    }
++}
++
++#else
++
+ void main() {
+     const uint tid = gl_LocalInvocationID.x;
+     const uint it  = gl_WorkGroupID.y;
+@@ -73,3 +135,5 @@ void main() {
+ 
+     data_d[d_offset + i0 * nbd0 + it * nbd1] = scale * result;
+ }
++
++#endif
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index ebea822..184c8df 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1117,6 +1117,7 @@ void process_shaders() {
+     string_to_spv("count_equal_i32", "count_equal.comp", merge_maps(base_dict, {{"A_TYPE", "int"}, {"B_TYPE", "int"}, {"D_TYPE", "int"}}));
+     string_to_spv("dsv4_hc_comb_f32", "dsv4_hc_comb.comp", {});
+     string_to_spv("dsv4_hc_pre_f32",  "dsv4_hc_pre.comp",  {});
++    string_to_spv("dsv4_hc_pre_q8_f32", "dsv4_hc_pre.comp", {{"Q8_1", "1"}});
+     string_to_spv("dsv4_hc_post_f32", "dsv4_hc_post.comp", {});
+     string_to_spv("top_k_mask_f16", "top_k_mask.comp", {{"MASK_TYPE", "uint16_t"}});
+     string_to_spv("top_k_mask_f32", "top_k_mask.comp", {{"MASK_TYPE", "uint"}});
+-- 
+2.56.0
+

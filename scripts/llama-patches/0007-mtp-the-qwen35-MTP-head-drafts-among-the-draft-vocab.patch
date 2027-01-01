@@ -1,0 +1,46 @@
+From f5f76476885555d683ddc07e5c97502d0c44c9dc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 18:00:18 +0100
+Subject: [PATCH 7/8] mtp: the qwen35 MTP head drafts among the draft
+ vocabulary too
+
+Qwen3.8-27B's MTP block (qwen35, dense) multiplies by the same 248320-row LM head as
+Qwen3.6-35B-A3B's; with LLAMA_MTP_DRAFT_VOCAB_FILE it now uses the copied rows the
+same way (see the qwen35moe MTP graph).
+
+Ported to 1579b025: build_lora_mm has no scale argument any more.
+---
+ src/models/qwen35.cpp | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
+index 129f6dd..2ef1db3 100644
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -664,7 +664,22 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
+ 
+     ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+     GGML_ASSERT(head_w && "QWEN35 MTP: missing LM head (nextn.shared_head_head or model.output)");
+-    cur = build_lora_mm(head_w, cur);
++    if (model.draft_head != nullptr) {
++        // the drafts choose among the token ids of model.draft_ids only (llama_model_load_draft_vocab)
++        cur = build_lora_mm(model.draft_head, cur);
++        if (samplers.empty()) {
++            // raw logits leave the graph n_vocab per row: the drafted ids get their logits, all others -inf
++            const int64_t n_vocab = head_w->ne[1];
++            ggml_tensor * all  = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_vocab, cur->ne[1]), -INFINITY);
++            ggml_tensor * part = ggml_reshape_3d(ctx0, cur, 1, cur->ne[0], cur->ne[1]);
++            cur = ggml_reshape_2d(ctx0, ggml_set_rows(ctx0, all, part, model.draft_ids), n_vocab, cur->ne[1]);
++        } else {
++            // the backend samplers take each logit's token id from here
++            res->t_logits_ids = model.draft_ids;
++        }
++    } else {
++        cur = build_lora_mm(head_w, cur);
++    }
+     cb(cur, "result_output", -1);
+ 
+     res->t_logits = cur;
+-- 
+2.56.0
+

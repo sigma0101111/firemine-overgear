@@ -1,0 +1,770 @@
+firemine patch 0002 for strata-nemochonk: the experts held in RAM are computed with AVX-512 and BF16, and each weight is read once a chunk
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied after 0001 by
+scripts/build-strata-nemochonk.sh with `git apply`; the lines before the first diff are this note, which `git apply` skips. It touches the CPU side of
+engine/src/nemochonk only (nc_cpu_mxfp4.cpp and .hpp, the new nc_cpu_mxfp4_avx512.cpp, its lines in CMakeLists.txt, one unit test): no kernel of the card, no option.
+
+What was found (2026-12-19, Ryzen 9 9950X)
+
+  Reading a prompt of Mistral 5 Nano, three experts of four are computed by the CPU, and that was most of the time of a chunk. Two reasons in the source: the MXFP4
+  kernels are AVX2 (nc_cpu_mxfp4_avx2.cpp: four 8-wide multiply-adds for a block of 32 weights and a token), and the activation between an expert's two matrices calls
+  the scalar std::tanh once for each of its 4,096 values.
+
+What it does
+
+  1. Weights, latents and activations are multiplied as bf16 with vdpbf16ps, one instruction for a block of 32 weights and a token. Nothing is rounded for it: an MXFP4
+     weight is +-{0, 0.5, 1, 1.5, 2, 3, 4, 6} times a power of two, which bf16 holds exactly (but for denormals, and for scales above 252, which no file has); the latent is the card's bf16 tensor widened to f32 (nc_bf16_to_f32); the
+     activation is rounded to bf16 by the model's own definition (clamped_relu2). Only the order of the f32 additions differs from the AVX2 kernels, as it differs
+     between two runs of them. The pool checks that every latent is a bf16 value and takes the f32 kernels for the call when one is not.
+  2. clamped_relu2 for 16 values at a time, with the rational tanh of Eigen: over 44,341,786 values of the positive f32 range, 240 differ from the scalar definition after
+     its rounding to bf16 (the two sides of a tie), 23 of them by more than two bf16 steps (c is squared).
+  3. The work of a call is cut by expert and tile of rows, not by group of 8 tokens and tile: a chunk gives an expert two or three groups, and the second group's tiles
+     read the same weights from the memory again when the first group's had left the L3 of that core (this CPU has two).
+  4. The experts of a chunk go in windows of 256 token-experts, w1 then w2, so that the activations between the two matrices (45 MB a layer and chunk) stay in the L3
+     instead of going to the memory and back. A decode step is one window.
+  5. Each thread's output buffer (3 MB for a chunk) is neither cleared nor summed whole: a map of the cells a thread wrote says where to start from the product and
+     what to add. The bf16 latents and activations start on a 64-byte line, so that a 64-byte load is one line.
+  6. A thread takes its next piece of work before it computes the one it has, and prefetches its weights meanwhile: the second and third groups of an expert find
+     their weights in the cache, and the memory would wait while they are computed. The last piece of w1 fetches the first one of w2. The weights' values are looked up
+     in a table made for each scale byte.
+  The kernels are chosen at run time (avx512f, bw, vl, dq and bf16 of the CPU); the log's `mxfp4=` says `avx512-bf16`. STRATA_NC_CPU_ISA=avx2 goes back to the AVX2 kernels
+  and the old cut of the work, for an A/B of one binary.
+
+How it was checked
+
+  The engine's own tests (nc_unit_test, all on the card) and one added here: experts of 20, 3 and 1 tokens on bf16 latents, more than one window of them and a group with no
+  token, against the definition, one scalar row at a time. One layer of a 1,024-token chunk on the CPU alone (370 experts of random weights, 5,528 token-experts): 92 ms with
+  AVX2 on 12 threads, 28.5 with points 1 to 3, 24.5 with points 4 and 5, 23.1 with all six (26.9, 23.3 and 22.2 on 16 threads); the outputs differ from AVX2's by 3.8e-5 (rms,
+  relative), and points 4 to 6 change no byte of them on one thread. With one token an expert, which is the memory and little else, the layer takes 19.8 ms; tried and of no
+  use: prefetching the whole next tile at once (26.6), a token's values loaded once for two rows (no difference). A decode step's share (4 tokens, 8 experts of one or two
+  tokens, none in a cache): 383 us a layer, 414 before the first piece of w2 was fetched early and the read-ahead spread over the blocks.
+  overgear's series avx512p (A-B-B-A against the pin, 1,048,576 tokens of context, the patch before that last step): prompt reading by the client's clock 564 to 1,064 tok/s
+  on the user's coding prompts and 594 to 1,024 on one of 78,703 tokens; decode +4.2 % on the coding prompts, no difference on prose and code.
+  With points 1 to 3 only, the engine's own benchmark at the launcher's start (1,048,576 tokens of context, K/V q4_0, MTP, promote 8), an exploration and not overgear's verdict: prompt reading at 16,384
+  tokens 1,132 tok/s on 12 threads and 1,145 on 16, against 805 to 827 for the pin the same morning; at 65,536 tokens 1,020 and 1,027 against 802 to 825; decode the same.
+
+diff --git a/engine/src/nemochonk/CMakeLists.txt b/engine/src/nemochonk/CMakeLists.txt
+index 89a5c2d..9e767bc 100644
+--- a/engine/src/nemochonk/CMakeLists.txt
++++ b/engine/src/nemochonk/CMakeLists.txt
+@@ -113,6 +113,8 @@ else()
+   list(APPEND _nc_core_srcs ${_engine_root}/src/quant/sk_codecs.cpp)
+ endif()
+ 
++# Every build links it: without the AVX-512 flags below (another ISA, MSVC) it holds stubs that are never called
++list(APPEND _nc_core_srcs nc_cpu_mxfp4_avx512.cpp)
+ list(APPEND _nc_core_srcs ${_engine_root}/src/spec/suffix_drafter.cpp)
+ add_library(nemochonk_core STATIC ${_nc_core_srcs})
+ target_include_directories(nemochonk_core PUBLIC
+@@ -147,6 +149,10 @@ if(_nc_is_x86)
+     set_source_files_properties(${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+   else()
+     set_source_files_properties(nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c")
++    # AVX-512 + BF16 isolated in its own TU too, called only when the CPU has them (nc_cpu_has_avx512_bf16)
++    target_compile_definitions(nemochonk_core PRIVATE NC_HAVE_AVX512_TU=1)
++    set_source_files_properties(nc_cpu_mxfp4_avx512.cpp PROPERTIES
++                                COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c;-mavx512f;-mavx512bw;-mavx512vl;-mavx512dq;-mavx512bf16")
+     set_source_files_properties(${_engine_root}/src/quant/sk_codecs_base.cpp PROPERTIES
+                                 COMPILE_OPTIONS "-O3;-ffp-contract=off;-mno-avx;-mno-avx2;-mno-fma;-mno-f16c")
+     set_source_files_properties(${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp PROPERTIES
+diff --git a/engine/src/nemochonk/nc_cpu_mxfp4.cpp b/engine/src/nemochonk/nc_cpu_mxfp4.cpp
+index 73cad5d..3d91c7b 100644
+--- a/engine/src/nemochonk/nc_cpu_mxfp4.cpp
++++ b/engine/src/nemochonk/nc_cpu_mxfp4.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ 
+ #if defined(__linux__)
+@@ -62,7 +63,22 @@ bool nc_cpu_has_avx2() noexcept {
+ #endif
+ }
+ 
++bool nc_cpu_has_avx512_bf16() noexcept {
++#if defined(NC_HAVE_AVX512_TU) && (defined(__GNUC__) || defined(__clang__))
++    static const bool has = [] {
++        const char* isa = std::getenv("STRATA_NC_CPU_ISA");
++        if (isa && std::strcmp(isa, "avx2") == 0) return false;
++        return nc_avx512_tu_built() && nc_cpu_has_avx2() && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
++               __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512bf16");
++    }();
++    return has;
++#else
++    return false;
++#endif
++}
++
+ const char* active_mxfp4_cpu_isa() noexcept {
++    if (nc_cpu_has_avx512_bf16()) return "avx512-bf16";
+     if (nc_cpu_has_avx2()) return "avx2-fma";
+ #if defined(__aarch64__) || defined(_M_ARM64)
+     return "neon";
+@@ -902,6 +918,7 @@ int nc_auto_cpu_threads() {
+ 
+ CpuMxfp4Pool::CpuMxfp4Pool(int num_threads) {
+     use_avx2_ = nc_cpu_has_avx2();
++    use_bf16_ = nc_cpu_has_avx512_bf16();
+     if (num_threads <= 0) {
+         num_threads_ = nc_auto_cpu_threads();
+     } else {
+@@ -1053,8 +1070,87 @@ void CpuMxfp4Pool::worker_loop(int tid) {
+     }
+ }
+ 
++// A prefill chunk gives one expert two or three groups of 8 tokens. Cut by group, the tiles of the second group read the same weights again after a whole
++// expert of other tiles, and on a CPU with more than one L3 half of them come from the memory once more. Here a piece of work is one tile of rows for every
++// group of the expert, so each weight is read from the memory once for a chunk.
++void CpuMxfp4Pool::run_bf16_range(int tid, int phase) {
++    const int H = cur_latent_dim_, I = cur_inter_dim_;
++    const int K = phase == 0 ? H : I, rows = phase == 0 ? I : H, tile_rows = phase == 0 ? 64 : kOutTile;
++    const size_t pstride = static_cast<size_t>(K >> 1), sstride = static_cast<size_t>(K >> 5);
++    const int tiles = (rows + tile_rows - 1) / tile_rows;
++    const int total = win_end_ * tiles, inter0 = grp_inter_off_[static_cast<size_t>(run_start_[static_cast<size_t>(win_begin_)])];
++    float* my_out = tls_out_.data() + static_cast<size_t>(tid) * static_cast<size_t>(cur_n_tokens_) * static_cast<size_t>(H);
++    uint8_t* touched = phase == 1 ? tls_touched_.data() + static_cast<size_t>(tid) * static_cast<size_t>(cur_n_tokens_) * static_cast<size_t>(tiles) : nullptr;
++    alignas(64) float out[8 * 64];
++    // A thread takes its next piece of work before it computes the one it has, and reads its weights from the memory meanwhile: an expert's second and third groups
++    // find their weights in the cache, and without this the memory waits while they are computed.
++    // Its first piece of a phase is fixed (the window's tid-th), so that the last piece of w1 can read the first one of w2.
++    for (int w = win_begin_ * tiles + tid, next; w < total; w = next) {
++        const bool reserve = total - w > num_threads_;   // near the end another thread may be free before this one is
++        next = reserve ? next_work_.fetch_add(1, std::memory_order_relaxed) : total;
++        const int n_groups = run_start_[static_cast<size_t>(w / tiles) + 1] - run_start_[static_cast<size_t>(w / tiles)];
++        NcReadAhead ahead;
++        if (next < total) ahead = tile_bytes(phase, next);
++        else if (phase == 0) ahead = tile_bytes(1, win_begin_ * ((H + kOutTile - 1) / kOutTile) + tid);
++        const size_t ahead_share = ahead.packed_bytes / static_cast<size_t>(n_groups);
++        const int run = w / tiles, r0 = (w % tiles) * tile_rows, n = std::min(tile_rows, rows - r0);
++        for (int g = run_start_[static_cast<size_t>(run)]; g < run_start_[static_cast<size_t>(run) + 1]; ++g) {
++            const auto& grp = cur_groups_[g];
++            const size_t ioff = static_cast<size_t>(grp_inter_off_[static_cast<size_t>(g)] - inter0);   // every window writes the same activations' buffer
++            const uint16_t* xb[8];
++            for (int m = 0; m < grp.count; ++m)
++                xb[m] = phase == 0 ? x_bf16_.data() + static_cast<size_t>(grp.token_idx[m]) * H : inter_bf16_.data() + (ioff + m) * I;
++            const uint8_t* packed = phase == 0 ? grp.w1_packed : grp.w2_packed;
++            const uint8_t* scale = phase == 0 ? grp.w1_scale : grp.w2_scale;
++            nc_mxfp4_tile_avx512_impl(packed + static_cast<size_t>(r0) * pstride, pstride, scale + static_cast<size_t>(r0) * sstride, sstride,
++                                      xb, grp.count, K, n, out, 64, {ahead.packed, ahead_share, ahead.scale, ahead.scale_bytes});
++            ahead.packed += ahead_share;
++            ahead.scale_bytes = 0;
++            for (int m = 0; m < grp.count; ++m) {
++                if (phase == 0) nc_clamped_relu2_bf16_avx512_impl(out + m * 64, inter_bf16_.data() + (ioff + m) * I + r0, n, cur_clamp_);
++                else {
++                    uint8_t& cell = touched[static_cast<size_t>(grp.token_idx[m]) * static_cast<size_t>(tiles) + static_cast<size_t>(w % tiles)];
++                    nc_axpy_avx512_impl(out + m * 64, grp.weight[m], my_out + static_cast<size_t>(grp.token_idx[m]) * H + r0, n, cell != 0);
++                    cell = 1;
++                }
++            }
++        }
++        if (!reserve) next = next_work_.fetch_add(1, std::memory_order_relaxed);
++    }
++}
++
++// The weights of a piece of work of the bf16 path, for the read-ahead; nothing when the window has no such piece.
++NcReadAhead CpuMxfp4Pool::tile_bytes(int phase, int w) const {
++    const size_t K = static_cast<size_t>(phase == 0 ? cur_latent_dim_ : cur_inter_dim_), rows = static_cast<size_t>(phase == 0 ? cur_inter_dim_ : cur_latent_dim_);
++    const size_t tile_rows = phase == 0 ? 64 : kOutTile, tiles = (rows + tile_rows - 1) / tile_rows, run = static_cast<size_t>(w) / tiles;
++    if (run >= static_cast<size_t>(win_end_)) return {};
++    const auto& g = cur_groups_[run_start_[run]];
++    const size_t r0 = static_cast<size_t>(w) % tiles * tile_rows, n = std::min(tile_rows, rows - r0);
++    return {(phase == 0 ? g.w1_packed : g.w2_packed) + r0 * (K >> 1), n * (K >> 1), (phase == 0 ? g.w1_scale : g.w2_scale) + r0 * (K >> 5), n * (K >> 5)};
++}
++
++void CpuMxfp4Pool::sum_touched(size_t cell0, size_t cell1) {
++    const size_t H = static_cast<size_t>(cur_latent_dim_), tiles = (H + kOutTile - 1) / kOutTile, cells = static_cast<size_t>(cur_n_tokens_) * tiles;
++    for (size_t c = cell0; c < cell1; ++c) {
++        const size_t at = c / tiles * H + c % tiles * kOutTile;
++        const int n = static_cast<int>(std::min<size_t>(kOutTile, H - c % tiles * kOutTile));
++        for (size_t t = 0; t < static_cast<size_t>(num_threads_); ++t)
++            if (tls_touched_[t * cells + c]) nc_axpy_avx512_impl(tls_out_.data() + t * static_cast<size_t>(cur_n_tokens_) * H + at, 1.0f, cur_out_ + at, n, true);
++    }
++}
++
+ void CpuMxfp4Pool::run_single_range(int tid) {
+     const int p = phase_.load(std::memory_order_relaxed);
++    if (!run_start_.empty() && p <= 1) {
++        run_bf16_range(tid, p);
++        return;
++    }
++    if (!run_start_.empty() && p == 3) {
++        const size_t cells = static_cast<size_t>(cur_n_tokens_) * static_cast<size_t>((cur_latent_dim_ + kOutTile - 1) / kOutTile);
++        const size_t span = (cells + static_cast<size_t>(num_threads_) - 1) / static_cast<size_t>(num_threads_), c0 = std::min(static_cast<size_t>(tid) * span, cells);
++        sum_touched(c0, std::min(c0 + span, cells));
++        return;
++    }
+     const int n_groups = cur_n_groups_;
+     const int H = cur_latent_dim_;
+     const int I = cur_inter_dim_;
+@@ -1081,7 +1177,15 @@ void CpuMxfp4Pool::run_single_range(int tid) {
+             const int cnt = grp.count;
+             const int ioff = grp_inter_off_[g_i];
+ 
+-            if (grp.fmt == ExpertFmt::MXFP4) {
++            if (grp.fmt == ExpertFmt::MXFP4 && cur_bf16_) {
++                const uint16_t* xb[8];
++                for (int m = 0; m < cnt; ++m) xb[m] = x_bf16_.data() + static_cast<size_t>(grp.token_idx[m]) * H;
++                alignas(64) float out[8 * TILE];
++                nc_mxfp4_tile_avx512_impl(grp.w1_packed + static_cast<size_t>(r0) * w1_pstride, w1_pstride,
++                                          grp.w1_scale + static_cast<size_t>(r0) * w1_sstride, w1_sstride, xb, cnt, H, r1 - r0, out, TILE);
++                for (int m = 0; m < cnt; ++m)
++                    nc_clamped_relu2_bf16_avx512_impl(out + m * TILE, inter_bf16_.data() + static_cast<size_t>(ioff + m) * I + r0, r1 - r0, cur_clamp_);
++            } else if (grp.fmt == ExpertFmt::MXFP4) {
+                 if (cnt == 1) {
+                     const float* x = cur_latent_all_ + static_cast<size_t>(grp.token_idx[0]) * H;
+                     float* dst = inter_buf_.data() + static_cast<size_t>(ioff) * I;
+@@ -1209,7 +1313,15 @@ void CpuMxfp4Pool::run_single_range(int tid) {
+             const int cnt = grp.count;
+             const int ioff = grp_inter_off_[g_i];
+ 
+-            if (grp.fmt == ExpertFmt::MXFP4) {
++            if (grp.fmt == ExpertFmt::MXFP4 && cur_bf16_) {
++                const uint16_t* xb[8];
++                for (int m = 0; m < cnt; ++m) xb[m] = inter_bf16_.data() + static_cast<size_t>(ioff + m) * I;
++                alignas(64) float out[8 * TILE];
++                nc_mxfp4_tile_avx512_impl(grp.w2_packed + static_cast<size_t>(r0) * w2_pstride, w2_pstride,
++                                          grp.w2_scale + static_cast<size_t>(r0) * w2_sstride, w2_sstride, xb, cnt, I, r1 - r0, out, TILE);
++                for (int m = 0; m < cnt; ++m)
++                    nc_axpy_avx512_impl(out + m * TILE, grp.weight[m], my_out + static_cast<size_t>(grp.token_idx[m]) * H + r0, r1 - r0, true);
++            } else if (grp.fmt == ExpertFmt::MXFP4) {
+                 if (cnt == 1) {
+                     const float* x = inter_buf_.data() + static_cast<size_t>(ioff) * I;
+                     float* dst = my_out + static_cast<size_t>(grp.token_idx[0]) * H;
+@@ -1318,14 +1430,43 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+     int total_toks = 0;
+     has_sk_groups_ = false;
+     has_kq_groups_ = false;
++    bool has_mx_groups = false;
+     for (int g = 0; g < n_groups; ++g) {
+         grp_inter_off_[static_cast<size_t>(g)] = total_toks;
+         total_toks += groups[g].count;
+         if (groups[g].fmt == ExpertFmt::KQUANT) has_kq_groups_ = true;
+         else if (groups[g].fmt != ExpertFmt::MXFP4) has_sk_groups_ = true;
++        else has_mx_groups = true;
+     }
+     cur_total_group_toks_ = total_toks;
+ 
++    // MXFP4 groups take the bf16 kernels when every latent value is a bf16 value (the engine's always are: nc_bf16_to_f32) and the rows are whole blocks.
++    cur_bf16_ = false;
++    if (use_bf16_ && has_mx_groups && latent_dim % 32 == 0 && inter_dim % 32 == 0) {
++        const size_t n_x = static_cast<size_t>(n_tokens) * static_cast<size_t>(latent_dim);
++        if (x_bf16_.size() < n_x) x_bf16_.resize(n_x);
++        cur_bf16_ = nc_f32_to_bf16_exact_avx512_impl(latent_in_all, x_bf16_.data(), n_x);
++    }
++    run_start_.clear();
++    windows_.clear();
++    int bf16_toks = cur_bf16_ ? total_toks : 0;   // token-experts whose activations inter_bf16_ holds at a time: a window's, or all of a mixed call
++    if (cur_bf16_ && !has_sk_groups_ && !has_kq_groups_) {
++        for (int g = 0; g < n_groups; ++g)
++            if (g == 0 || groups[g].w1_packed != groups[g - 1].w1_packed) run_start_.push_back(g);
++        run_start_.push_back(n_groups);
++        const size_t n_t = static_cast<size_t>(num_threads_) * static_cast<size_t>(n_tokens) * static_cast<size_t>((latent_dim + kOutTile - 1) / kOutTile);
++        // The experts go in windows, w1 then w2, so that the activations between the two stay in the L3; a decode step is one window.
++        const auto first_token = [&](int r) { return r + 1 < static_cast<int>(run_start_.size()) ? grp_inter_off_[static_cast<size_t>(run_start_[static_cast<size_t>(r)])] : total_toks; };
++        const int n_runs = static_cast<int>(run_start_.size()) - 1;
++        bf16_toks = 0;
++        for (int r = 0, end; r < n_runs; r = end) {
++            for (end = r + 1; end < n_runs && first_token(end) - first_token(r) < kWindowTokens; ++end) {}
++            windows_.push_back({r, end});
++            bf16_toks = std::max(bf16_toks, first_token(end) - first_token(r));
++        }
++        tls_touched_.assign(n_t, 0);   // cleared instead of the threads' buffers: 3 MB each for a chunk of 1,024 tokens
++    }
++
+     if (has_sk_groups_) {
+         const size_t q8_per_H = static_cast<size_t>(latent_dim >> 6);
+         sk_x_q8_.resize(static_cast<size_t>(n_tokens) * q8_per_H);
+@@ -1347,14 +1488,16 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+         if (kq_inter_q8_.size() < need_ki) kq_inter_q8_.resize(need_ki);
+     }
+ 
+-    const size_t need_inter = static_cast<size_t>(total_toks) * static_cast<size_t>(inter_dim);
++    const size_t need_bf16 = static_cast<size_t>(bf16_toks) * static_cast<size_t>(inter_dim);
++    if (inter_bf16_.size() < need_bf16) inter_bf16_.resize(need_bf16);
++    const size_t need_inter = run_start_.empty() ? static_cast<size_t>(total_toks) * static_cast<size_t>(inter_dim) : 0;
+     if (inter_buf_.size() < need_inter) inter_buf_.resize(need_inter);
+     const size_t need_tls = static_cast<size_t>(num_threads_) * static_cast<size_t>(n_tokens) * static_cast<size_t>(latent_dim);
+     if (tls_out_.size() < need_tls) tls_out_.resize(need_tls);
+ 
+-    auto run_phase = [&](int ph) {
++    auto run_phase = [&](int ph, int first_work = 0) {
+         phase_.store(ph, std::memory_order_relaxed);
+-        next_work_.store(0, std::memory_order_relaxed);
++        next_work_.store(first_work, std::memory_order_relaxed);
+         done_count_.store(0, std::memory_order_release);
+         if (num_threads_ > 1) {
+             epoch_.fetch_add(1, std::memory_order_seq_cst);
+@@ -1369,7 +1512,13 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+         }
+     };
+ 
+-    run_phase(0);
++    for (const auto& win : windows_) {
++        win_begin_ = win.first;
++        win_end_ = win.second;
++        run_phase(0, win_begin_ * ((inter_dim + 63) / 64) + num_threads_);
++        run_phase(1, win_begin_ * ((latent_dim + kOutTile - 1) / kOutTile) + num_threads_);
++    }
++    if (run_start_.empty()) run_phase(0);
+     if (has_kq_groups_) {
+         if (total_toks >= 4 && num_threads_ > 1) {
+             run_phase(2);
+@@ -1381,11 +1530,13 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+             }
+         }
+     }
+-    run_phase(1);
++    if (run_start_.empty()) run_phase(1);
+ 
+     const size_t out_elems = static_cast<size_t>(n_tokens) * static_cast<size_t>(latent_dim);
+     if (out_elems >= 4096 && num_threads_ > 1) {
+         run_phase(3);
++    } else if (!run_start_.empty()) {
++        sum_touched(0, static_cast<size_t>(n_tokens) * static_cast<size_t>((latent_dim + kOutTile - 1) / kOutTile));
+     } else {
+         for (int t = 0; t < num_threads_; ++t) {
+             const float* src = tls_out_.data() + static_cast<size_t>(t) * out_elems;
+diff --git a/engine/src/nemochonk/nc_cpu_mxfp4.hpp b/engine/src/nemochonk/nc_cpu_mxfp4.hpp
+index f9b67b9..2f100fc 100644
+--- a/engine/src/nemochonk/nc_cpu_mxfp4.hpp
++++ b/engine/src/nemochonk/nc_cpu_mxfp4.hpp
+@@ -8,6 +8,8 @@
+ #include <condition_variable>
+ #include <cstdint>
+ #include <mutex>
++#include <new>
++#include <utility>
+ #include <thread>
+ #include <vector>
+ 
+@@ -56,6 +58,9 @@ struct CpuExpertTask {
+ // Active CPU ISA name ("avx2-fma", "neon", or "scalar")
+ const char* active_mxfp4_cpu_isa() noexcept;
+ bool nc_cpu_has_avx2() noexcept;
++// True when the CPU and this build have the AVX-512 + AVX512_BF16 kernels and STRATA_NC_CPU_ISA is not "avx2" (the one way back to the
++// AVX2 kernels: an A/B of one binary).
++bool nc_cpu_has_avx512_bf16() noexcept;
+ 
+ // Logical CPUs this process may run on: its affinity mask on Linux (a container cpuset, taskset, numactl),
+ // std::thread::hardware_concurrency() elsewhere. Always >= 1.
+@@ -71,6 +76,29 @@ float nc_kquant_dot_q8_1_cpu(NcQuantType qt, const uint8_t* row, const NcCpuActQ
+ void nc_kquant_row_multi_tok_cpu(NcQuantType qt, const uint8_t* row,
+                                  const NcCpuActQ8_1* const* act_ptrs, int cnt, int K, float* out_m) noexcept;
+ 
++// Weights that a thread needs next: the tile kernel reads them from the memory into the cache while it computes (nothing when the sizes are 0).
++struct NcReadAhead {
++    const uint8_t* packed = nullptr;
++    size_t packed_bytes = 0;
++    const uint8_t* scale = nullptr;
++    size_t scale_bytes = 0;
++};
++
++// A std::vector whose data starts on a 64-byte line: every 64-byte load of a token is one line and no two tiles of rows share one.
++template <class T>
++struct NcAlign64 {
++    using value_type = T;
++    NcAlign64() = default;
++    template <class U>
++    NcAlign64(const NcAlign64<U>&) noexcept {}
++    T* allocate(std::size_t n) { return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(64))); }
++    void deallocate(T* p, std::size_t) noexcept { ::operator delete(p, std::align_val_t(64)); }
++    template <class U>
++    bool operator==(const NcAlign64<U>&) const noexcept { return true; }
++    template <class U>
++    bool operator!=(const NcAlign64<U>&) const noexcept { return false; }
++};
++
+ class CpuMxfp4Pool {
+ public:
+     explicit CpuMxfp4Pool(int num_threads = 0);
+@@ -104,6 +132,8 @@ private:
+ 
+     int num_threads_ = 1;
+     bool use_avx2_ = false;
++    bool use_bf16_ = false;       // AVX-512 + BF16 kernels available (nc_cpu_has_avx512_bf16)
++    bool cur_bf16_ = false;       // ... and taken by this call: it has MXFP4 groups and every latent value is a bf16 value
+     std::vector<std::thread> workers_;
+     std::atomic<bool> stop_{false};
+     std::atomic<uint64_t> epoch_{0};
+@@ -130,6 +160,18 @@ private:
+     std::vector<NcCpuActQ8_1> kq_inter_q8_;
+     std::vector<int> grp_inter_off_;
+     std::vector<float> inter_buf_;
++    void run_bf16_range(int tid, int phase);   // phases 0 and 1 of a call whose groups are all MXFP4 (run_start_ not empty)
++    std::vector<int> run_start_;         // first group of each run of groups of one expert, and n_groups at the end; empty: the work is cut by group
++    static constexpr int kWindowTokens = 256;   // token-experts after which the bf16 path goes from w1 to w2: 2 MB of activations, which stay in the L3 (more when one
++    // expert has more tokens: a window ends after the expert that reaches it)
++    std::vector<std::pair<int, int>> windows_;   // the windows of this call: first run and the one after the last
++    int win_begin_ = 0, win_end_ = 0;   // the runs (run_start_) of the window at work
++    NcReadAhead tile_bytes(int phase, int w) const;
++    void sum_touched(size_t cell0, size_t cell1);   // add the tiles [cell0, cell1) (token * tiles a row + tile) of the threads' buffers that were written to cur_out_
++    static constexpr int kOutTile = 32;   // rows of w2 that one piece of phase 1 writes
++    std::vector<uint8_t> tls_touched_;   // for each thread, token and tile of kOutTile outputs, whether the thread wrote it in this call (the rest of tls_out_ is stale)
++    std::vector<uint16_t, NcAlign64<uint16_t>> x_bf16_;       // the latents of this call as bf16 (cur_bf16_)
++    std::vector<uint16_t, NcAlign64<uint16_t>> inter_bf16_;   // the activations between w1 and w2 of the MXFP4 groups as bf16 (cur_bf16_)
+     std::vector<float> tls_out_;
+     std::atomic<int> phase_{0};
+     std::atomic<int> next_work_{0};
+@@ -155,6 +197,14 @@ private:
+ float mxfp4_dot_f32_avx2(const uint8_t* packed_row, const uint8_t* scale_row,
+                          const float* x, int K) noexcept;
+ 
++// Internal AVX-512 + BF16 hooks (compiled in nc_cpu_mxfp4_avx512.cpp, called only when nc_cpu_has_avx512_bf16())
++bool nc_avx512_tu_built() noexcept;
++bool nc_f32_to_bf16_exact_avx512_impl(const float* src, uint16_t* dst, size_t n) noexcept;
++void nc_mxfp4_tile_avx512_impl(const uint8_t* packed, size_t packed_stride, const uint8_t* scale, size_t scale_stride,
++                               const uint16_t* const* x_ptrs, int cnt, int K, int rows, float* out, size_t ldo, NcReadAhead ahead = {}) noexcept;
++void nc_clamped_relu2_bf16_avx512_impl(const float* in, uint16_t* out, int n, float clamp) noexcept;
++void nc_axpy_avx512_impl(const float* in, float w, float* out, int n, bool add) noexcept;
++
+ // Internal AVX2+FMA hooks (compiled in nc_cpu_mxfp4_avx2.cpp, called only when nc_cpu_has_avx2())
+ #if defined(NC_HAVE_AVX2_TU)
+ float nc_mxfp4_dot_f32_avx2_impl(const uint8_t* packed_row, const uint8_t* scale_row,
+diff --git a/engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp b/engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp
+new file mode 100644
+index 0000000..b126e0e
+--- /dev/null
++++ b/engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp
+@@ -0,0 +1,239 @@
++// engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp - AVX-512 + AVX512_BF16 kernels of the MXFP4 CPU experts (firemine's patch 0002).
++// Compiled with AVX-512 flags and called only when nc_cpu_has_avx512_bf16() is true.
++//
++// Why bf16 loses nothing here. The two inputs of an expert are bf16 values already: the latent is the GPU's bf16 tensor widened to f32
++// (nc_bf16_to_f32), and the activation between the two matrices is rounded to bf16 by the model's own definition (clamped_relu2). An MXFP4
++// weight is one of +-{0, 0.5, 1, 1.5, 2, 3, 4, 6} times a power of two: a bf16 value too. So vdpbf16ps multiplies the same numbers as the
++// f32 kernels; only the order of the additions differs. nc_f32_to_bf16_exact_avx512_impl says when an input is not bf16, and the pool then
++// takes the f32 kernels.
++#include "nc_cpu_mxfp4.hpp"
++
++#include <cmath>
++#include <cstring>
++#include <utility>
++
++#if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512DQ__) && defined(__AVX512BF16__)
++#include <immintrin.h>
++#define NC_AVX512_TU 1
++#endif
++
++namespace strata::nemochonk {
++
++#if defined(NC_AVX512_TU)
++namespace {
++
++// For each scale byte e, the bf16 bits of the 16 nibble codes times 2^(e-127), twice: vpermw reads five bits of an index and the fifth is the
++// neighbour nibble's. A file uses a few tens of the 256 scales, so what a thread reads of it stays in its L1.
++struct ScaledCodes {
++    alignas(64) uint16_t of[256][32];
++    ScaledCodes() noexcept {
++        const float codes[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
++        for (int e = 0; e < 256; ++e)
++            for (int i = 0; i < 32; ++i) {
++                const uint32_t scale = static_cast<uint32_t>(e) << 23;
++                float f;
++                std::memcpy(&f, &scale, 4);
++                f = e == 0 ? 0.0f : ((i & 8) != 0 ? -codes[i & 7] : codes[i & 7]) * f;
++                uint32_t bits;
++                std::memcpy(&bits, &f, 4);
++                of[e][i] = static_cast<uint16_t>(bits >> 16);
++            }
++    }
++};
++inline const ScaledCodes& scaled_codes() noexcept {
++    static const ScaledCodes t;   // made at the first call and not when the program starts: this file's code may not run on another CPU
++    return t;
++}
++
++// The 32 weights of a block as bf16: 16 bytes of nibbles (low nibble first) times the block's scale.
++inline __m512i block_bf16(const uint8_t* packed, uint8_t e, const uint16_t (*scaled)[32]) noexcept {
++    const __m512i bytes = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(packed)));
++    const __m512i idx = _mm512_or_si512(bytes, _mm512_slli_epi32(bytes, 12));   // word 2i: the low nibble of byte i; word 2i+1: the high one
++    return _mm512_permutexvar_epi16(idx, _mm512_load_si512(scaled[e]));
++}
++
++// The sums of 16 registers, in order.
++inline __m512 sums16(const __m512 a[16]) noexcept {
++    const auto four = [](__m512 a0, __m512 a1, __m512 a2, __m512 a3) noexcept {
++        const __m512 ab = _mm512_add_ps(_mm512_unpacklo_ps(a0, a1), _mm512_unpackhi_ps(a0, a1));
++        const __m512 cd = _mm512_add_ps(_mm512_unpacklo_ps(a2, a3), _mm512_unpackhi_ps(a2, a3));
++        const __m512d x = _mm512_castps_pd(ab), y = _mm512_castps_pd(cd);
++        return _mm512_add_ps(_mm512_castpd_ps(_mm512_unpacklo_pd(x, y)), _mm512_castpd_ps(_mm512_unpackhi_pd(x, y)));
++    };
++    const __m512 q[4] = {four(a[0], a[1], a[2], a[3]), four(a[4], a[5], a[6], a[7]), four(a[8], a[9], a[10], a[11]), four(a[12], a[13], a[14], a[15])};
++    const __m512 u = _mm512_add_ps(_mm512_shuffle_f32x4(q[0], q[1], 0x88), _mm512_shuffle_f32x4(q[0], q[1], 0xDD));
++    const __m512 v = _mm512_add_ps(_mm512_shuffle_f32x4(q[2], q[3], 0x88), _mm512_shuffle_f32x4(q[2], q[3], 0xDD));
++    return _mm512_add_ps(_mm512_shuffle_f32x4(u, v, 0x88), _mm512_shuffle_f32x4(u, v, 0xDD));
++}
++
++template <int R, int C, int... I>
++inline __attribute__((always_inline)) void add_row(__m512* acc, __m512i w, const uint16_t* const* x, size_t at, std::integer_sequence<int, I...>) noexcept {
++    ((acc[R * C + I] = _mm512_dpbf16_ps(acc[R * C + I], (__m512bh)w, (__m512bh)_mm512_loadu_si512(x[I] + at))), ...);
++}
++template <int C, int... Q>
++inline __attribute__((always_inline)) void add_block(__m512* acc, const uint8_t* packed, size_t pstride, const uint8_t* scale, size_t sstride, const uint16_t (*table)[32],
++                                                     const uint16_t* const* x, size_t b, std::integer_sequence<int, Q...>) noexcept {
++    (add_row<Q, C>(acc, block_bf16(packed + static_cast<size_t>(Q) * pstride + (b << 4), scale[static_cast<size_t>(Q) * sstride + b], table), x, b << 5,
++                   std::make_integer_sequence<int, C>{}), ...);
++}
++// Asks the memory for `lines` more lines of [at, end).
++struct ReadAhead {
++    const uint8_t *at, *end;
++    int lines;
++    inline __attribute__((always_inline)) void step() noexcept {
++        for (int i = 0; i < lines && at < end; ++i, at += 64) _mm_prefetch(reinterpret_cast<const char*>(at), _MM_HINT_T0);
++    }
++};
++template <int R, int C>
++inline void rows_by_tokens(const uint8_t* packed, size_t pstride, const uint8_t* scale, size_t sstride,
++                           const uint16_t* const* x, int blocks, float* out, size_t ldo, ReadAhead& ahead) noexcept {
++    static_assert(R * C <= 16, "16 accumulators");
++    const uint16_t (*const table)[32] = scaled_codes().of;
++    const __m512 z = _mm512_setzero_ps();
++    __m512 acc[16] = {z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z};
++    const uint16_t* xs[C];
++    for (int m = 0; m < C; ++m) xs[m] = x[m];
++    for (int b = 0; b < blocks; ++b) {
++        add_block<C>(acc, packed, pstride, scale, sstride, table, xs, static_cast<size_t>(b), std::make_integer_sequence<int, R>{});
++        if constexpr (C <= 2) ahead.step();
++    }
++    if constexpr (C > 2) ahead.step();
++    alignas(64) float s[16];
++    _mm512_store_ps(s, sums16(acc));
++    for (int r = 0; r < R; ++r)
++        for (int m = 0; m < C; ++m) out[static_cast<size_t>(m) * ldo + static_cast<size_t>(r)] = s[r * C + m];
++}
++
++template <int C>
++void tile(const uint8_t* packed, size_t pstride, const uint8_t* scale, size_t sstride,
++          const uint16_t* const* x, int blocks, int rows, float* out, size_t ldo, const NcReadAhead& next) noexcept {
++    constexpr int R = 16 / C;
++    for (size_t i = 0; i < next.scale_bytes; i += 64) _mm_prefetch(reinterpret_cast<const char*>(next.scale + i), _MM_HINT_T0);
++    // The lines of the next weights, spread over this tile: by block for one or two tokens, whose tile is a few long steps, else by step of rows (by block was slower there)
++    const size_t steps = static_cast<size_t>(rows / R + rows % R) * (C <= 2 ? static_cast<size_t>(blocks) : 1);
++    ReadAhead ahead{next.packed, next.packed + next.packed_bytes, static_cast<int>((next.packed_bytes / 64 + steps - 1) / steps)};
++    int r = 0;
++    for (; r + R <= rows; r += R)
++        rows_by_tokens<R, C>(packed + static_cast<size_t>(r) * pstride, pstride, scale + static_cast<size_t>(r) * sstride, sstride, x, blocks, out + r, ldo, ahead);
++    for (; r < rows; ++r)
++        rows_by_tokens<1, C>(packed + static_cast<size_t>(r) * pstride, pstride, scale + static_cast<size_t>(r) * sstride, sstride, x, blocks, out + r, ldo, ahead);
++}
++
++// tanh for x >= 0: the rational approximation of Eigen's generic_fast_tanh_float (13th over 6th degree), a few units in the last place of f32.
++// The caller rounds to bf16, 16 bits coarser.
++inline __m512 tanh_positive(__m512 x) noexcept {
++    const __m512 small = x;
++    x = _mm512_min_ps(x, _mm512_set1_ps(7.90531110763549805f));
++    const __m512 x2 = _mm512_mul_ps(x, x);
++    __m512 p = _mm512_fmadd_ps(x2, _mm512_set1_ps(-2.76076847742355e-16f), _mm512_set1_ps(2.00018790482477e-13f));
++    p = _mm512_fmadd_ps(x2, p, _mm512_set1_ps(-8.60467152213735e-11f));
++    p = _mm512_fmadd_ps(x2, p, _mm512_set1_ps(5.12229709037114e-08f));
++    p = _mm512_fmadd_ps(x2, p, _mm512_set1_ps(1.48572235717979e-05f));
++    p = _mm512_fmadd_ps(x2, p, _mm512_set1_ps(6.37261928875436e-04f));
++    p = _mm512_fmadd_ps(x2, p, _mm512_set1_ps(4.89352455891786e-03f));
++    p = _mm512_mul_ps(x, p);
++    __m512 q = _mm512_fmadd_ps(x2, _mm512_set1_ps(1.19825839466702e-06f), _mm512_set1_ps(1.18534705686654e-04f));
++    q = _mm512_fmadd_ps(x2, q, _mm512_set1_ps(2.26843463243900e-03f));
++    q = _mm512_fmadd_ps(x2, q, _mm512_set1_ps(4.89352518554385e-03f));
++    const __mmask16 tiny = _mm512_cmp_ps_mask(small, _mm512_set1_ps(0.0004f), _CMP_LT_OQ);
++    return _mm512_mask_mov_ps(_mm512_div_ps(p, q), tiny, small);
++}
++
++// Round to bf16, ties to even, as bf16_round_f32 does; the result is in the high halves.
++inline __m512i bf16_round(__m512 x) noexcept {
++    __m512i u = _mm512_castps_si512(x);
++    const __m512i lsb = _mm512_and_si512(_mm512_srli_epi32(u, 16), _mm512_set1_epi32(1));
++    u = _mm512_add_epi32(u, _mm512_add_epi32(lsb, _mm512_set1_epi32(0x7FFF)));
++    return _mm512_and_si512(u, _mm512_set1_epi32(static_cast<int>(0xFFFF0000u)));
++}
++
++}  // namespace
++#endif
++
++bool nc_avx512_tu_built() noexcept {
++#if defined(NC_AVX512_TU)
++    return true;
++#else
++    return false;
++#endif
++}
++
++// f32 to bf16 for values that are bf16 already (their low 16 bits are zero): false, with dst undefined, when one is not.
++bool nc_f32_to_bf16_exact_avx512_impl(const float* src, uint16_t* dst, size_t n) noexcept {
++#if defined(NC_AVX512_TU)
++    const __m512i low = _mm512_set1_epi32(0xFFFF);
++    __m512i seen = _mm512_setzero_si512();
++    size_t i = 0;
++    for (; i + 16 <= n; i += 16) {
++        const __m512i u = _mm512_loadu_si512(src + i);
++        seen = _mm512_or_si512(seen, u);
++        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm512_cvtepi32_epi16(_mm512_srli_epi32(u, 16)));
++    }
++    uint32_t rest = 0;
++    for (; i < n; ++i) {
++        uint32_t u;
++        std::memcpy(&u, src + i, 4);
++        rest |= u;
++        dst[i] = static_cast<uint16_t>(u >> 16);
++    }
++    return _mm512_test_epi32_mask(seen, low) == 0 && (rest & 0xFFFFu) == 0;
++#else
++    (void)src; (void)dst; (void)n;
++    return false;
++#endif
++}
++
++// `rows` consecutive rows of an MXFP4 matrix times `cnt` (1..8) bf16 vectors of K values (K a multiple of 32): out[m * ldo + r].
++// `ahead`: what this thread needs next.
++void nc_mxfp4_tile_avx512_impl(const uint8_t* packed, size_t packed_stride, const uint8_t* scale, size_t scale_stride,
++                               const uint16_t* const* x_ptrs, int cnt, int K, int rows, float* out, size_t ldo, NcReadAhead ahead) noexcept {
++#if defined(NC_AVX512_TU)
++    const int blocks = K >> 5;
++    switch (cnt) {
++        case 1: tile<1>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        case 2: tile<2>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        case 3: tile<3>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        case 4: tile<4>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        case 5: tile<5>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        case 6: tile<6>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        case 7: tile<7>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        case 8: tile<8>(packed, packed_stride, scale, scale_stride, x_ptrs, blocks, rows, out, ldo, ahead); return;
++        default: return;   // no token, nothing to compute
++    }
++#else
++    (void)packed; (void)packed_stride; (void)scale; (void)scale_stride; (void)x_ptrs; (void)cnt; (void)K; (void)rows; (void)out; (void)ldo; (void)ahead;
++#endif
++}
++
++// clamped_relu2 of n values, as bf16: c = bf16(clamp * tanh(x / clamp)), then bf16(c * c); 0 for x <= 0 (and for a NaN, as the scalar code's two comparisons give).
++void nc_clamped_relu2_bf16_avx512_impl(const float* in, uint16_t* out, int n, float clamp) noexcept {
++#if defined(NC_AVX512_TU)
++    const __m512 vc = _mm512_set1_ps(clamp), zero = _mm512_setzero_ps();
++    for (int i = 0; i < n; i += 16) {
++        const __mmask16 live = n - i >= 16 ? static_cast<__mmask16>(0xFFFF) : static_cast<__mmask16>((1u << (n - i)) - 1u);
++        const __m512 x = _mm512_maskz_loadu_ps(live, in + i);
++        const __mmask16 pos = _mm512_cmp_ps_mask(x, zero, _CMP_GT_OQ);
++        const __m512 c = _mm512_castsi512_ps(bf16_round(_mm512_mul_ps(vc, tanh_positive(_mm512_maskz_div_ps(pos, x, vc)))));
++        const __m512i y = _mm512_maskz_mov_epi32(pos, bf16_round(_mm512_mul_ps(c, c)));
++        _mm512_mask_cvtepi32_storeu_epi16(out + i, live, _mm512_srli_epi32(y, 16));
++    }
++#else
++    (void)in; (void)out; (void)n; (void)clamp;
++#endif
++}
++
++// out = in * w, plus what out holds when `add`: the first tile that a thread writes to a cell of its buffer finds no zeros there (CpuMxfp4Pool::run_bf16_range).
++void nc_axpy_avx512_impl(const float* in, float w, float* out, int n, bool add) noexcept {
++#if defined(NC_AVX512_TU)
++    const __m512 vw = _mm512_set1_ps(w);
++    for (int i = 0; i < n; i += 16) {
++        const __mmask16 live = n - i >= 16 ? static_cast<__mmask16>(0xFFFF) : static_cast<__mmask16>((1u << (n - i)) - 1u);
++        const __m512 before = add ? _mm512_maskz_loadu_ps(live, out + i) : _mm512_setzero_ps();
++        _mm512_mask_storeu_ps(out + i, live, _mm512_fmadd_ps(_mm512_maskz_loadu_ps(live, in + i), vw, before));
++    }
++#else
++    (void)in; (void)w; (void)out; (void)n; (void)add;
++#endif
++}
++
++}  // namespace strata::nemochonk
+diff --git a/engine/src/nemochonk/nc_unit_test.cpp b/engine/src/nemochonk/nc_unit_test.cpp
+index 61e5671..b15fba9 100644
+--- a/engine/src/nemochonk/nc_unit_test.cpp
++++ b/engine/src/nemochonk/nc_unit_test.cpp
+@@ -378,6 +378,88 @@ static bool test_grouped_cpu_mxfp4() {
+     return rel < 1e-5;
+ }
+ 
++static bool test_cpu_bf16_experts() {
++    // firemine's patch 0002: CpuMxfp4Pool on bf16 latents (what the engine gives it) takes the AVX-512 BF16 kernels where the CPU has them. Three experts with 20, 3 and 1 tokens
++    // (groups of 8, 8, 4, 3 and 1, as a prefill chunk cuts them) against the definition: one f32 dot product a row, the scalar clamped_relu2, the weights of the router.
++    // The three come twelve times, 288 token-experts, so that the pool goes through more than one window of experts; a group with no token adds nothing.
++    std::mt19937 rng(8086);
++    const int T = 20, L = 768, I = 4096, hits[3] = {20, 3, 1};
++    std::vector<uint8_t> w1p[3], w1s[3], w2p[3], w2s[3];
++    for (int e = 0; e < 3; ++e) {
++        w1p[e].resize(I * (L / 2)); w1s[e].resize(I * (L / 32)); w2p[e].resize(L * (I / 2)); w2s[e].resize(L * (I / 32));
++        for (auto& b : w1p[e]) b = (uint8_t)(rng() & 0xFF);
++        for (auto& b : w2p[e]) b = (uint8_t)(rng() & 0xFF);
++        for (auto& b : w1s[e]) b = (uint8_t)(rng() % 50 == 0 ? 0 : 118 + (rng() % 8));   // a scale of 0 is a block of zeros
++        for (auto& b : w2s[e]) b = (uint8_t)(rng() % 50 == 0 ? 0 : 118 + (rng() % 8));
++    }
++    std::normal_distribution<float> nd(0.0f, 2.0f);
++    auto to_bf16 = [](float x) { uint32_t u; std::memcpy(&u, &x, 4); u += 0x7FFFu + ((u >> 16) & 1u); u &= 0xFFFF0000u; std::memcpy(&x, &u, 4); return x; };
++    std::vector<float> lat(T * L), got(T * L, 0.0f), ref(T * L, 0.0f), inter(I);
++    for (auto& x : lat) x = to_bf16(nd(rng));
++    std::vector<CpuExpertGroup> groups;
++    for (int e = 0; e < 3; ++e) {
++        for (int t = 0; t < hits[e]; ++t) {
++            if (t % 8 == 0) {
++                CpuExpertGroup g;
++                g.w1_packed = w1p[e].data(); g.w1_scale = w1s[e].data(); g.w2_packed = w2p[e].data(); g.w2_scale = w2s[e].data();
++                groups.push_back(g);
++            }
++            auto& g = groups.back();
++            const float w = 0.05f * (float)(1 + t % 7);
++            g.token_idx[g.count] = t; g.weight[g.count++] = w;
++            for (int r = 0; r < I; ++r) {
++                const float y = mxfp4_dot_f32_avx2(w1p[e].data() + (size_t)r * (L / 2), w1s[e].data() + (size_t)r * (L / 32), lat.data() + (size_t)t * L, L);
++                const float c = y > 0.0f ? to_bf16(16.0f * std::tanh(y / 16.0f)) : 0.0f;
++                inter[r] = c > 0.0f ? to_bf16(c * c) : 0.0f;
++            }
++            for (int r = 0; r < L; ++r)
++                ref[(size_t)t * L + r] += w * mxfp4_dot_f32_avx2(w2p[e].data() + (size_t)r * (I / 2), w2s[e].data() + (size_t)r * (I / 32), inter.data(), I);
++        }
++    }
++    const std::vector<CpuExpertGroup> once = groups;
++    std::vector<CpuExpertGroup> few;   // the same experts for the first three tokens only: a decode step
++    for (CpuExpertGroup g : once) {
++        int n = 0;
++        for (int m = 0; m < g.count; ++m)
++            if (g.token_idx[m] < 3) { g.token_idx[n] = g.token_idx[m]; g.weight[n++] = g.weight[m]; }
++        g.count = n;
++        if (n > 0) few.push_back(g);
++    }
++    for (int again = 1; again < 12; ++again) groups.insert(groups.end(), once.begin(), once.end());
++    groups.push_back(once.back());
++    groups.back().count = 0;
++    std::vector<float> odd = lat;
++    odd[(size_t)7 * L + 5] *= 1.0f + 1.0f / 4096.0f;   // not a bf16 value: the call takes the f32 kernels
++    double max_d = 0, top = 0;
++    auto call = [&](CpuMxfp4Pool& pool, const std::vector<CpuExpertGroup>& gs, const std::vector<float>& in, int tokens, float times, bool async) {
++        std::fill(got.begin(), got.end(), 0.0f);
++        if (async) {
++            pool.start_groups_async(gs.data(), (int)gs.size(), in.data(), got.data(), tokens, L, I, 16.0f);
++            pool.wait_groups_async();
++        } else {
++            pool.run_groups(gs.data(), (int)gs.size(), in.data(), got.data(), tokens, L, I, 16.0f);
++        }
++        for (int i = 0; i < tokens * L; ++i) {
++            max_d = std::max(max_d, (double)std::abs(got[i] - times * ref[i]) / times);
++            top = std::max(top, (double)std::abs(ref[i]));
++        }
++    };
++    CpuMxfp4Pool pool(4), alone(1);
++    call(pool, groups, lat, T, 12.0f, false);
++    call(pool, few, lat, 3, 1.0f, false);   // what the call before left in the buffers must not show
++    call(pool, groups, odd, T, 12.0f, false);
++    call(pool, groups, lat, T, 12.0f, true);
++    call(alone, few, lat, 3, 1.0f, false);
++    std::vector<uint16_t> b(64);
++    std::vector<float> half(lat.begin(), lat.begin() + 64);
++    half[40] = 1.0f + 1.0f / 4096.0f;   // not a bf16 value: the pool must not take the bf16 kernels for it
++    const bool guard = !nc_cpu_has_avx512_bf16() || (nc_f32_to_bf16_exact_avx512_impl(lat.data(), b.data(), 64) && !nc_f32_to_bf16_exact_avx512_impl(half.data(), b.data(), 64));
++    const bool ok = max_d / (top + 1e-12) < 2e-3 && guard;   // the activation is rounded to 8 bits twice: a value at a tie may go the other way
++    std::printf("[%s] CPU experts (%s) on bf16 latents against the definition: max_abs=%.3e of %.3e, exactness guard %s\n", ok ? "PASS/CHECK" : "FAIL", active_mxfp4_cpu_isa(),
++                max_d, top, guard ? "ok" : "WRONG");
++    return ok;
++}
++
+ static bool test_grouped_gpu_vs_cpu_mxfp4() {
+     // Verify 0B-SMEM uint4 grouped GPU MXFP4 (w1 8-lane + w2 32-lane) matches AVX2 CPU ref across 5 tokens!
+     std::mt19937 rng(27182);
+@@ -3069,6 +3151,7 @@ int main() {
+     ok &= test_fp8_block32_linear();
+     ok &= test_prefill_bf16_f16_linear();
+     ok &= test_grouped_cpu_mxfp4();
++    ok &= test_cpu_bf16_experts();
+     ok &= test_sk_gpu_vs_cpu_parity();
+     ok &= test_parallel_moe_router();
+     ok &= test_kquant_cuda_and_cpu_parity();

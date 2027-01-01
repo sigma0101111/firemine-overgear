@@ -1,0 +1,217 @@
+{"knobs": [
+ {
+  "id": "adapt_swaps",
+  "engines": ["strata-q4"],
+  "what": "How many experts the adaptive tier swaps per round, `--adapt-swaps N` in the engine's arguments: 12 or 48 (the launcher passes 24 in the resident mode with either drafter, which these come after; the engine's default is 96).",
+  "cost": "The swap volume per adapt round: the GPU-reach wait against the hit rate. Each swap adds a copy-back and a copy-in, about 0.11 to 0.13 ms in the wait.",
+  "exact": "rounding",
+  "evidence": "Inferred: placement only (which experts sit in VRAM). It cannot be checked bitwise: the reproducible mode fixes it at 0.",
+  "numerics": "kl",
+  "requires": ["resident"],
+  "excludes": [],
+  "values": [
+   {"name": "swaps12", "change": {"config_patch": {"strata_q4": {"extra_args": ["--adapt-swaps", "12"]}}}},
+   {"name": "swaps48", "change": {"config_patch": {"strata_q4": {"extra_args": ["--adapt-swaps", "48"]}}}}
+  ],
+  "history": "The lab, resident mode with DFlash2: 48 against 96, w5 167.7 -> 177.8 and u5 155.0 -> 160.8 tok/s. overgear's campaign qwen4-q8-1m (2026-12-08, 1,048,576 tokens, A-B-B-A): with MTP, 24 against 96 u5 127.7 -> 136.6 tok/s (+7.0 %), u2 and w4 no difference (c1); with DFlash2, 24 against 48 w5 182.1 -> 193.7 (+6.4 %), u5 and w4 no difference (c6). 24 became the launcher's value on 2026-12-09. 12 was never run.",
+  "source": "docs/amd-rdna3.md (the resident mode, step 2); ~/.cache/firemine/qwen4-2026-12-04/speed/STEP2.md; firemine/engines/strata_q4.py:92 (ADAPT_SWAPS); ~/.cache/firemine/overgear/qwen4-q8-1m/series/c1-swaps24 and c6-df2-swaps24; ~/.cache/firemine/strata-q4/engine/src/program/generate.cpp:1115 (the default 96) and :4447 (the option; the numbers are those of the pinned checkout, v0.2.31)."
+ },
+ {
+  "id": "pcie_direct",
+  "engines": ["strata-q4"],
+  "what": "Takes the missed experts over the PCIe link with the direct mode, `--pcie-mode direct` (the engine's default is auto).",
+  "cost": "The cost of a missed expert (the PCIe transfer path).",
+  "exact": "bitwise",
+  "evidence": "Inferred: placement of a transfer, the same bytes. Claimed, never checked on Qwen4.",
+  "numerics": "not asked: a bitwise class is claimed, not probed (a Strata engine has no exactness probe: its answers differ run to run outside the reproducible mode), and `overgear numerics` can check the claim only with a fixed share on both sides. Its reproducible mode passes `--pcie-frac 0`, which empties the share of the misses that the link carries (the engine says `always none at pcie_frac 0`, and a given `--pcie-frac` also turns PcieAuto off), so an arm that differs from the base in `--pcie-mode` alone has nothing to move and would read exactly 0 whatever direct mode does: `overgear numerics` refuses such a pair before anything runs, because its pass would say nothing of the mode. Give the base and the arm the same `--pcie-frac 0.15` in the `extra_args` of their `config_patch` (an arm's own flags win over the mode's); the arm must then read exactly 0 against the base (ratio 1.0), and a pass inside the absolute limits only says the change is small. In production PcieAuto sets a share that depends on timing, where direct mode does act",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "pcie_direct", "change": {"config_patch": {"strata_q4": {"extra_args": ["--pcie-mode", "direct"]}}}}
+  ],
+  "history": "Flash-Next: -0.41 ms a window, adopted there. None on Qwen4. `--pcie-frac` 0 pins the share to 0; on Flash-Next direct needed a pcie_frac of 0.15 or less.",
+  "source": "~/.cache/firemine/qwen4-2026-12-04/speed/LEVERS.json; ~/.cache/firemine/strata-q4/engine/src/program/generate.cpp:1073-1075 (`pcie_frac_auto`, `pcie_mode`), :4275 and :4287 (`--pcie-frac`, `--pcie-mode`) and engine/src/core/verify.cpp:3876 (\"always none at pcie_frac 0\"); firemine/engines/strata.py:78."
+ },
+ {
+  "id": "fuse_wait",
+  "engines": ["strata-q4"],
+  "what": "Fuses the wait nodes of the one-token and the window graphs, `STRATA_FUSE_WAIT=1` (on by default only for gfx12 on HIP, so off here).",
+  "cost": "The GPU-reach wait of a window: graph nodes (0.9 to 1.7 microseconds each in production).",
+  "exact": "bitwise",
+  "evidence": "Claimed in the lab's LEVERS.json and never checked on Qwen4: reproducible-mode engine runs are the check.",
+  "numerics": "not asked: a bitwise class is claimed, not probed (a Strata engine has no exactness probe: its answers differ run to run outside the reproducible mode), and `overgear numerics` run by hand on the arm checks the claim: it must read exactly 0 against the base in the reproducible mode (ratio 1.0); a pass inside the absolute limits only says the change is small",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "fuse_wait", "change": {"config_patch": {"strata_q4": {"env": {"STRATA_FUSE_WAIT": "1"}}}}}
+  ],
+  "history": "None on Qwen4.",
+  "source": "~/.cache/firemine/qwen4-2026-12-04/speed/PLAN-critic.md and LEVERS.json; the strata-q4 checkout's engine/src/core/verify.cpp:511, :527 and :537."
+ },
+ {
+  "id": "fuse_hits",
+  "engines": ["strata-q4"],
+  "what": "Fuses the VRAM-hit path, `STRATA_FUSE_HITS=1`.",
+  "cost": "Graph nodes of the hit path.",
+  "exact": "bitwise",
+  "evidence": "Claimed in the lab's LEVERS.json and never checked on Qwen4.",
+  "numerics": "not asked: a bitwise class is claimed, not probed (a Strata engine has no exactness probe: its answers differ run to run outside the reproducible mode), and `overgear numerics` run by hand on the arm checks the claim: it must read exactly 0 against the base in the reproducible mode (ratio 1.0); a pass inside the absolute limits only says the change is small",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "fuse_hits", "change": {"config_patch": {"strata_q4": {"env": {"STRATA_FUSE_HITS": "1"}}}}}
+  ],
+  "history": "None on Qwen4.",
+  "source": "~/.cache/firemine/qwen4-2026-12-04/speed/LEVERS.json; the strata-q4 checkout's engine/src/core/verify.cpp:555."
+ },
+ {
+  "id": "lookahead_off",
+  "engines": ["strata-q4"],
+  "what": "Turns the window loop's lookahead off, `STRATA_LOOKAHEAD=0`.",
+  "cost": "Host work between windows.",
+  "exact": "bitwise",
+  "evidence": "Measured on Flash-Next: bit-identical in the reproducible mode. Not checked on Qwen4.",
+  "numerics": "not asked: a bitwise class is claimed, not probed (a Strata engine has no exactness probe: its answers differ run to run outside the reproducible mode), and `overgear numerics` run by hand on the arm checks the claim: it must read exactly 0 against the base in the reproducible mode (ratio 1.0); a pass inside the absolute limits only says the change is small",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "lookahead_off", "change": {"config_patch": {"strata_q4": {"env": {"STRATA_LOOKAHEAD": "0"}}}}}
+  ],
+  "history": "Flash-Next: -0.64 ms a window. None on Qwen4.",
+  "source": "~/.cache/firemine/qwen4-2026-12-04/speed/LEVERS.json; ~/.cache/firemine/strata-q4/engine/src/program/generate.cpp:11293."
+ },
+ {
+  "id": "gdn_split_off",
+  "engines": ["strata-q4"],
+  "what": "Turns the gated-delta-net layer's launch split off, `STRATA_GDN_SPLIT=0` (on by default in the gfx11 list).",
+  "cost": "Launches of the GDN layers.",
+  "exact": "bitwise",
+  "evidence": "Listed by the engine under its exact switches. Not checked on Qwen4.",
+  "numerics": "not asked: a bitwise class is claimed, not probed (a Strata engine has no exactness probe: its answers differ run to run outside the reproducible mode), and `overgear numerics` run by hand on the arm checks the claim: it must read exactly 0 against the base in the reproducible mode (ratio 1.0); a pass inside the absolute limits only says the change is small",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "gdn_split_off", "change": {"config_patch": {"strata_q4": {"env": {"STRATA_GDN_SPLIT": "0"}}}}}
+  ],
+  "history": "Flash-Next: 0.45 to 0.63 ms, left out. None on Qwen4.",
+  "source": "~/.cache/firemine/qwen4-2026-12-04/speed/LEVERS.json."
+ },
+ {
+  "id": "no_mmvq_rows2",
+  "engines": ["strata-q4"],
+  "what": "Does not use the two-row MMVQ kernel, `STRATA_NO_MMVQ_ROWS2=1`.",
+  "cost": "The mat-vec kernel the window's small batches use.",
+  "exact": "bitwise",
+  "evidence": "Claimed bitwise in the lab's plan. Not checked on Qwen4.",
+  "numerics": "not asked: a bitwise class is claimed, not probed (a Strata engine has no exactness probe: its answers differ run to run outside the reproducible mode), and `overgear numerics` run by hand on the arm checks the claim: it must read exactly 0 against the base in the reproducible mode (ratio 1.0); a pass inside the absolute limits only says the change is small",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "no_mmvq_rows2", "change": {"config_patch": {"strata_q4": {"env": {"STRATA_NO_MMVQ_ROWS2": "1"}}}}}
+  ],
+  "history": "Flash-Next: -0.55 ms on the fork, on upstream -0.06 +/- 0.12 (no difference). None on Qwen4.",
+  "source": "~/.cache/firemine/qwen4-2026-12-04/speed/LEVERS.json; the strata-q4 checkout's engine/src/kernels/cuda/native_mmvq.cu:1395 and :1699."
+ },
+ {
+  "id": "adapt_overlap",
+  "engines": ["strata-q4"],
+  "what": "Overlaps the adaptive tier's work with the window, `STRATA_ADAPT_OVERLAP=1`. It excludes `--adapt-async` and `STRATA_VERIFY_DEVICE_HITS`, and the resident mode refuses it unless `STRATA_ADAPT_OVERLAP_RESIDENT=1`, so it is for the arena.",
+  "cost": "The adapt wait (about 2.5 ms a window), by another mechanism than the async tier.",
+  "exact": "changes",
+  "evidence": "Claimed token-exact, but it failed on 1 of 3 prompts in the reproducible mode (wx_italiano, token 6, a 0.6 nat shift) and was not investigated.",
+  "numerics": "kl",
+  "requires": ["arena"],
+  "excludes": [],
+  "values": [
+   {"name": "adapt_overlap", "change": {"config_patch": {"strata_q4": {"env": {"STRATA_ADAPT_OVERLAP": "1"}}}}}
+  ],
+  "history": "DFlash2 w5 +5.2 %, u5 +5.4 %; u5 133.64 is below the baseline's 134.53. The async tier was kept on the tie-break.",
+  "source": "~/.cache/firemine/qwen4-2026-12-04/speed/STEP1.md; ~/.cache/firemine/strata-q4/engine/src/program/generate.cpp:15592-15599 and :15666-15671."
+ },
+ {
+  "id": "q4_spec",
+  "engines": ["strata-q4"],
+  "what": "The verify window of the drafter, option `spec` (`--spec N`): 2 or 6 (the launcher uses 4 with the MTP layer and 8 with DFlash2).",
+  "cost": "Tokens per window against the window's cost.",
+  "exact": "rounding",
+  "evidence": "Lossless at greedy by construction, but the window's width picks the MoE kernel path: windows of 5 to 9 rows take the f16 matrix-core path, which the KL windows used so far (one row) did not cover.",
+  "numerics": "kl",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "q4spec2", "change": {"options": {"spec": 2}}},
+   {"name": "q4spec6", "change": {"options": {"spec": 6}}}
+  ],
+  "history": "DFlash2 with `--spec 4` gave 146 against 166 tok/s on code (with 8); `--spec 6` gave no gain on Flash-Next's MTP drafter and was not rerun on Qwen4. The matrix does not size the window, so it stays a start option: it takes the configured `spec` into the drafting record (firemine/matrix.py:697-698, from firemine/httpd.py:148) and copies it into the row's `spec` (matrix.py:722, 811), and no gate, cache room or estimate of strata-q4 reads it.",
+  "source": "docs/amd-rdna3.md (DFlash2 on Qwen4); ~/.cache/firemine/qwen4-2026-12-04/speed/STEP0.md; firemine/engines/strata_q4.py:289-290."
+ },
+ {
+  "id": "spec_min_p",
+  "engines": ["strata-q4"],
+  "what": "The MTP drafter's confidence floor, `--spec-min-p P` in the engine's arguments: 0.3 or 0.7 (the adapter's own 0.5 comes earlier and the engine takes the last of a repeated flag).",
+  "cost": "Draft acceptance against the window's width.",
+  "exact": "rounding",
+  "evidence": "Lossless at greedy by construction, as the spec knob.",
+  "numerics": "kl",
+  "requires": [],
+  "excludes": ["dflash2"],
+  "values": [
+   {"name": "minp03", "change": {"config_patch": {"strata_q4": {"extra_args": ["--spec-min-p", "0.3"]}}}},
+   {"name": "minp07", "change": {"config_patch": {"strata_q4": {"extra_args": ["--spec-min-p", "0.7"]}}}}
+  ],
+  "history": "0.3 and 0.7 gave no gain on Flash-Next and were not rerun on Qwen4. At the default 0.5 on Qwen4: calibration 160.05 / 160.94 tok/s (all experts cached), Italian 133.3.",
+  "source": "firemine/engines/strata_q4.py:80; ~/.cache/firemine/strata-q4/engine/src/program/generate.cpp:4281."
+ },
+ {
+  "id": "draft_conf",
+  "engines": ["strata-q4"],
+  "what": "The DFlash2 drafter's confidence threshold, `--draft-conf C` in the engine's arguments: 0.4 or 0.6 (the adapter's 0.5 comes earlier and the engine takes the last of a repeated flag).",
+  "cost": "Tokens per window on predictable text against wasted drafts.",
+  "exact": "rounding",
+  "evidence": "Lossless at greedy by construction. The numerics of the 5 to 9 row windows are unchecked.",
+  "numerics": "kl",
+  "requires": ["dflash2"],
+  "excludes": [],
+  "values": [
+   {"name": "conf04", "change": {"config_patch": {"strata_q4": {"extra_args": ["--draft-conf", "0.4"]}}}},
+   {"name": "conf06", "change": {"config_patch": {"strata_q4": {"extra_args": ["--draft-conf", "0.6"]}}}}
+  ],
+  "history": "No value beat 0.5; 0.3 and 0.7 gave no gain on Flash-Next. Through the launcher at 1M with 0.5 (2026-12-06): code frozen 181.2, unseen 163.1 greedy, Italian 93.1.",
+  "source": "docs/amd-rdna3.md (DFlash2 `--spec 8` and `--draft-conf` 0.3 / 0.7, no gain); firemine/engines/strata_q4.py:81-89, :402-407."
+ },
+ {
+  "id": "prefill",
+  "engines": ["strata-q4"],
+  "what": "The prompt chunk, option `prefill` (`--prefill N`): 2048 or 8192 (the launcher's is 4096).",
+  "cost": "Prompt reading speed against the compute buffer of a chunk. It acts at a filled context: a chunk is a share of the reading of a long prompt, and the prompts of u2 and u5 are shorter than one chunk, so only w4 or cc can show it.",
+  "acts_at_fill": true,
+  "exact": "rounding",
+  "evidence": "Inferred: chunking changes the order of accumulation only in principle.",
+  "numerics": "kl",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "prefill2048", "change": {"options": {"prefill": "2048"}}},
+   {"name": "prefill8192", "change": {"options": {"prefill": "8192"}}}
+  ],
+  "history": "Not swept in the lab.",
+  "source": "firemine/engines/strata_q4.py:78; ~/.cache/firemine/strata-q4/engine/src/program/generate.cpp:4218."
+ },
+ {
+  "id": "kv_fp16",
+  "engines": ["strata-q4"],
+  "what": "The K/V cache in fp16, `config_patch` `strata_q4.kv_type` (`--kv fp16`; the configured type is q4_0).",
+  "cost": "K/V read bandwidth and VRAM: fp16 costs expert cache slots. It acts at a filled context: the K/V read bandwidth grows with the context, which only w4 or cc fill.",
+  "acts_at_fill": true,
+  "exact": "changes",
+  "evidence": "Measured on a Q8 file: Strata's continuation KL20 was 1.65 and 1.87 times llama.cpp Vulkan's, about two thirds of the excess coming from the q4_0 K/V (1.25 times with fp16 K/V).",
+  "numerics": "kl",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "kv_fp16", "change": {"config_patch": {"strata_q4": {"kv_type": "fp16"}}}}
+  ],
+  "history": "Int8 K/V gave no gain on Flash-Next. Not measured on Qwen4 in the lab. It goes through `config_patch` and not through the start option `kv` because the matrix sizes the K/V from the adapter's configured `kv_type` (firemine/httpd.py:147 hands `q4.kv_type` to the matrix, firemine/matrix.py:706 reads it): with the option the arm would be judged on the configured q4_0 K/V, and an fp16 arm that does not fit the context would not be left out when the screen is planned. An arm that sets the option `kv` is refused (`overgear.arms.check_spec`).",
+  "source": "docs/amd-rdna3.md; ~/.cache/firemine/strata-q4/engine/src/program/generate.cpp:4124."
+ }
+]}

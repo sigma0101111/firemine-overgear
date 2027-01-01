@@ -1,0 +1,80 @@
+{
+  "branch": "main",
+  "paths": [
+    "engine/src/**",
+    "terminal/serve/**",
+    "engine/include/**"
+  ],
+  "skip_paths": [
+    "docs/**",
+    "**/*.md",
+    "engine/src/**/*_test.cpp",
+    "engine/src/**/*parity*.cpp",
+    "engine/tests/**",
+    "terminal/serve/test_*.py",
+    "terminal/serve/fixtures/**"
+  ],
+  "skip_subjects": [
+    "^(docs|ci|readme)\\b"
+  ],
+  "max_files": 30,
+  "max_lines": 1500,
+  "not_built": {},
+  "checks": [
+    {
+      "name": "reaches-build",
+      "argv": [
+        "python3",
+        "-m",
+        "overgear.reach",
+        "{build}",
+        "{bin}",
+        "{base_bin}"
+      ],
+      "took_effect": true,
+      "base_exit": 3,
+      "timeout_s": 900,
+      "env": {
+        "PYTHONPATH": "{repo}"
+      }
+    },
+    {
+      "name": "parity",
+      "argv": [
+        "python3",
+        "-I",
+        "{repo}/engines/strata/bench/ctest_cover.py",
+        "--build",
+        "{build}",
+        "--tree",
+        "{tree}",
+        "--diff",
+        "{diff}",
+        "--kernels",
+        "{kernels}",
+        "--base-build",
+        "{base_bin}",
+        "--always",
+        "^(gdn_parity|gdn_parity_split|qsa_parity|native_expert_parity_new_.*)$"
+      ],
+      "gpu": true,
+      "sources": [
+        "engines/strata/bench/ctest_cover.py"
+      ],
+      "timeout_s": 3600,
+      "expect": {
+        "exit": 0,
+        "stdout_matches": "^parity: [1-9][0-9]* tests passed$"
+      }
+    }
+  ],
+  "check_paths": {},
+  "after_faster": [],
+  "drafter_paths": [],
+  "about": {},
+  "workloads": [
+    "u2",
+    "u5",
+    "w4"
+  ]
+}

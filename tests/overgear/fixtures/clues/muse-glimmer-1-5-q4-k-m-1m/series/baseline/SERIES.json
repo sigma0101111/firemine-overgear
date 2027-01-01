@@ -1,0 +1,32 @@
+{
+ "sid": "baseline",
+ "kind": "sweep",
+ "arms": [
+  {
+   "name": "llama-vulkan",
+   "model_id": "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+   "engine": "llama-vulkan",
+   "options": {
+    "max_context": 1048576
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "w1",
+    "w2",
+    "w5",
+    "w4",
+    "u2",
+    "u5"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  }
+ ],
+ "order": [
+  "llama-vulkan"
+ ],
+ "compare": []
+}

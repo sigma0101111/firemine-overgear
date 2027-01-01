@@ -1,0 +1,272 @@
+{
+ "model": {
+  "id": "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+  "name": "Muse-Glimmer-1.5-30B-Heretic",
+  "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+  "arch": "muse-glimmer"
+ },
+ "base": "Muse-Glimmer-1.5-30B",
+ "queries": [
+  "Muse-Glimmer-1.5-30B dflash",
+  "Muse-Glimmer-1.5-30B eagle",
+  "Muse-Glimmer-1.5-30B draft",
+  "Muse-Glimmer-1.5-30B mtp"
+ ],
+ "mtp": {
+  "head": false,
+  "vocab_name": "gpt2-llama4-202048.txt",
+  "vocab": null,
+  "builds": {
+   "patched": [
+    "llama-vulkan",
+    "llama-hip"
+   ],
+   "unpatched": []
+  },
+  "unpatched_only": false,
+  "command": null
+ },
+ "dflash2": {
+  "drafter": {
+   "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+   "bytes": 1870902272,
+   "hidden_size": 6656,
+   "block_size": 16,
+   "target_layers": [
+    2,
+    14,
+    26,
+    38,
+    50
+   ]
+  },
+  "problem": null
+ },
+ "published": [
+  {
+   "repo": "kaisers/Muse-Glimmer-1.5-30B-DFlash2-MLX-4bit",
+   "sha": "5cff2e6493d8983b9d8510efc8163f3bd4696238",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": true,
+   "ggufs": [],
+   "fetch": [],
+   "find": null,
+   "other": [],
+   "incomplete": []
+  },
+  {
+   "repo": "seudonym/Muse-Glimmer-1.5-30B-QAT-INT4-DFlash2-MLX-4bit",
+   "sha": "dc2988fdaf882d71c08d2e9e3ec186c68cf1a207",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": true,
+   "ggufs": [],
+   "fetch": [],
+   "find": null,
+   "other": [],
+   "incomplete": []
+  },
+  {
+   "repo": "kaisers/Muse-Glimmer-1.5-30B-DFlash2-MLX-8bit",
+   "sha": "e41f58f9ea653d96daf9f52b6f57e0632de79f0d",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": true,
+   "ggufs": [],
+   "fetch": [],
+   "find": null,
+   "other": [],
+   "incomplete": []
+  },
+  {
+   "repo": "prakharprasad/Muse-Glimmer-1.5-30B-DFlash2-Q2_K_S-MIX-GGUF",
+   "sha": "869a2d285e7893e58b43cb9e0a9683730fd1247f",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": false,
+   "ggufs": [
+    {
+     "path": "dflash-Muse-Glimmer-1.5-30B-Q2_K_S-MIX.gguf",
+     "size": 930578688,
+     "quant": "Q2_K_S",
+     "on_disk": null,
+     "dflash2": null,
+     "fits": null
+    }
+   ],
+   "fetch": [
+    {
+     "quant": "Q2_K_S",
+     "size": 930578688,
+     "command": "scripts/overgear fetch muse-glimmer-1-5-30b-heretic-q4-k-m-drafters prakharprasad/Muse-Glimmer-1.5-30B-DFlash2-Q2_K_S-MIX-GGUF Q2_K_S"
+    }
+   ],
+   "find": "scripts/overgear find muse-glimmer-1-5-30b-heretic-q4-k-m-drafters prakharprasad/Muse-Glimmer-1.5-30B-DFlash2-Q2_K_S-MIX-GGUF",
+   "other": [],
+   "incomplete": []
+  },
+  {
+   "repo": "PokeBench/Muse-Glimmer-1.5-30B-DFlash2-Mix2-MLX",
+   "sha": "dfbfea9a100dd0e35b12be9e6ad5503402b7b323",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": true,
+   "ggufs": [],
+   "fetch": [],
+   "find": null,
+   "other": [],
+   "incomplete": []
+  },
+  {
+   "repo": "lube8163/Muse-Glimmer-1.5-30B-DFlash2-JA-Volta-GGUF",
+   "sha": "b88af9bb0806cc2e0ff0c226f6d27a04789dea55",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": false,
+   "ggufs": [
+    {
+     "path": "ja-dflash2.gguf",
+     "size": 2177221120,
+     "quant": null,
+     "on_disk": null,
+     "dflash2": null,
+     "fits": null
+    }
+   ],
+   "fetch": [],
+   "find": null,
+   "other": [
+    "ja-dflash2.gguf"
+   ],
+   "incomplete": []
+  },
+  {
+   "repo": "spiritbuun/Muse-Glimmer-1.5-30B-DFlash-GGUF",
+   "sha": "0891023969281531cb960323902a5282ef8cd0fd",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": false,
+   "ggufs": [
+    {
+     "path": "Muse-Glimmer-1.5-30B-DFlash-Q2_K_smart.gguf",
+     "size": 1425655552,
+     "quant": "Q2_K",
+     "on_disk": null,
+     "dflash2": null,
+     "fits": null
+    }
+   ],
+   "fetch": [
+    {
+     "quant": "Q2_K",
+     "size": 1425655552,
+     "command": "scripts/overgear fetch muse-glimmer-1-5-30b-heretic-q4-k-m-drafters spiritbuun/Muse-Glimmer-1.5-30B-DFlash-GGUF Q2_K"
+    }
+   ],
+   "find": "scripts/overgear find muse-glimmer-1-5-30b-heretic-q4-k-m-drafters spiritbuun/Muse-Glimmer-1.5-30B-DFlash-GGUF",
+   "other": [],
+   "incomplete": []
+  },
+  {
+   "repo": "Ninnix96/Muse-Glimmer-1.5-30B-DFlash2-GGUF",
+   "sha": "f7b559e8644bde6fad82c05508e315049975f124",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": false,
+   "ggufs": [
+    {
+     "path": "Muse-Glimmer-1.5-30B-DFlash2-Q2-600M.gguf",
+     "size": 596810112,
+     "quant": null,
+     "on_disk": null,
+     "dflash2": null,
+     "fits": null
+    },
+    {
+     "path": "Muse-Glimmer-1.5-30B-DFlash2-Q2.gguf",
+     "size": 787304832,
+     "quant": null,
+     "on_disk": null,
+     "dflash2": null,
+     "fits": null
+    }
+   ],
+   "fetch": [],
+   "find": null,
+   "other": [
+    "Muse-Glimmer-1.5-30B-DFlash2-Q2-600M.gguf",
+    "Muse-Glimmer-1.5-30B-DFlash2-Q2.gguf"
+   ],
+   "incomplete": []
+  },
+  {
+   "repo": "roman220220/Muse-Glimmer-1.5-30B-DFlash2-mlx",
+   "sha": "bc663c03a35fa3918ee46e66062d8495161a6833",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": true,
+   "ggufs": [],
+   "fetch": [],
+   "find": null,
+   "other": [],
+   "incomplete": []
+  },
+  {
+   "repo": "reezex00001/Muse-Glimmer-1.5-30B-DFlash2-KO-v3-GGUF",
+   "sha": "08373c4076a65057350b7514c2bd1c11b762dcba",
+   "queries": [
+    "Muse-Glimmer-1.5-30B dflash"
+   ],
+   "config_json": false,
+   "ggufs": [
+    {
+     "path": "dflash-Muse-Glimmer-1.5-30B-KO-v3-Q4_K_M-convQ8.gguf",
+     "size": 1780155008,
+     "quant": "Q4_K_M",
+     "on_disk": null,
+     "dflash2": null,
+     "fits": null
+    },
+    {
+     "path": "dflash-Muse-Glimmer-1.5-30B-KO-v3-Q4_K_M.gguf",
+     "size": 1883988608,
+     "quant": "Q4_K_M",
+     "on_disk": null,
+     "dflash2": null,
+     "fits": null
+    }
+   ],
+   "fetch": [
+    {
+     "quant": "Q4_K_M",
+     "size": 1883988608,
+     "command": "scripts/overgear fetch muse-glimmer-1-5-30b-heretic-q4-k-m-drafters reezex00001/Muse-Glimmer-1.5-30B-DFlash2-KO-v3-GGUF Q4_K_M"
+    },
+    {
+     "quant": "Q4_K_M (dflash-Muse-Glimmer-1.5-30B-KO-v3-Q4_K_M-convQ8.gguf)",
+     "size": 1780155008,
+     "command": "scripts/overgear fetch muse-glimmer-1-5-30b-heretic-q4-k-m-drafters reezex00001/Muse-Glimmer-1.5-30B-DFlash2-KO-v3-GGUF 'Q4_K_M (dflash-Muse-Glimmer-1.5-30B-KO-v3-Q4_K_M-convQ8.gguf)'"
+    }
+   ],
+   "find": "scripts/overgear find muse-glimmer-1-5-30b-heretic-q4-k-m-drafters reezex00001/Muse-Glimmer-1.5-30B-DFlash2-KO-v3-GGUF",
+   "other": [],
+   "incomplete": []
+  }
+ ],
+ "errors": [],
+ "arms": [
+  {
+   "drafter": "dflash2"
+  }
+ ]
+}

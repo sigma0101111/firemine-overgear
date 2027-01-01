@@ -1,0 +1,53 @@
+{
+  "engine": "plain",
+  "reader": "plain",
+  "section": "plain",
+  "thresholds": {},
+  "groups": [],
+  "not_a_speed_switch": ["--temp", "--top-p", "--min-p", "--top-k", "--seed", "--ctx-size", "--cache-type-k", "--cache-type-v", "--model", "--predict", "--keep", "--prompt", "--grammar", "--mmproj", "--reasoning-budget", "--system-prompt", "--reasoning", "--gen", "--system", "--ctx", "--kv", "--chat", "--ids", "--image"],
+  "switch_parts": [],
+  "findings": [
+    {
+      "id": "steps-trial",
+      "part": "any",
+      "rule": "steps_trial",
+      "direction": "trial",
+      "min": null,
+      "says": "larger steps for a prompt than the micro-batch fit in the buffers of this start while few cells of its context are in use (`{value}`: the tokens of a step, up to so many cells); this engine has no logger, so nothing says that they are faster: they are a try",
+      "cures": [
+        {"kind": "arm", "knob": "{knob}", "value": "{knob}", "what": "read the prompt in larger steps while few cells of the context are in use, in the buffers that are there"}
+      ]
+    },
+    {
+      "id": "ladder-trial",
+      "part": "any",
+      "rule": "ladder_trial",
+      "direction": "trial",
+      "min": null,
+      "says": "the start runs `{name}` {now}, and the catalog's knob `{knob}` has other numbers for it; this engine has no logger, so nothing says that one of them is faster: they are tries",
+      "cures": [
+        {"kind": "arm", "knob": "{knob}", "what": "`{name}` along the ladder of its knob, up from the start's"},
+        {"kind": "arm", "knob": "{knob}", "towards": "below", "when": "lower", "what": "`{name}` along the ladder of its knob, down from the start's"}
+      ]
+    },
+    {
+      "id": "unused-switch",
+      "part": "any",
+      "rule": "unused_switch",
+      "direction": "trial",
+      "min": null,
+      "says": "{flags} is a switch of the engine that nothing in firemine passes, and its own help recommends {value}: \"{help}\"",
+      "cures": [
+        {
+          "kind": "arm",
+          "extra_args": [
+            "{flag}",
+            "{value}"
+          ],
+          "exact": "rounding",
+          "what": "try the value that the engine's help recommends"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,2947 @@
+From 1220fa095e5a9c13b6ea7b0a569a6e040bed569d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 11:18:01 +0100
+Subject: [PATCH] feat(models): one general graph steered by keys
+
+An architecture `fm-composed` made of the blocks that the other model files have, each chosen by a key of the file: kind and place of the
+norms, norm of query and key, biases, heads and head size per layer, window and rope per layer, scales, soft caps, gates, sinks, dense
+parts, experts, residuals, output. Every key is required: a missing key, an unknown value, two values that exclude each other, a key or
+a tensor that nobody reads stop the load with a message that names it.
+
+- src/models/fm-composed.{h,cpp}: the keys, the tensors, and the graph in ten virtual blocks. A file with one block of its own inherits
+  from it and is registered with one line in src/models/fm-archs.def.
+- conversion/fm_composed.py: one converter steered by a table in JSON (--fm-table, or fm-table.json in the model's folder). It refuses
+  what the table does not say: a tensor, a shape, a key of the configuration.
+- llama_hparams: a head size per layer; the guard against large numbers in the last matrix of the experts can be asked for by the file.
+  build_moe_ffn() knows a norm with one weight for each expert by its shape and not by the architecture.
+- llama_rope_params::shift_factor: a cached key whose position moves keeps the factor on cos and sin once.
+- llama_model_saver writes the keys and the tensors of such a model back as they were read.
+- tests/test-llama-archs.cpp: two configurations with as many of the options as they can hold.
+
+The other architectures compute the same bits as before.
+---
+ conversion/__init__.py     |    1 +
+ conversion/fm_composed.py  | 1003 ++++++++++++++++++++++++++++++++
+ convert_hf_to_gguf.py      |   10 +
+ gguf-py/gguf/constants.py  |   37 ++
+ src/llama-arch.cpp         |   11 +
+ src/llama-arch.h           |    5 +
+ src/llama-graph.cpp        |    6 +-
+ src/llama-hparams.cpp      |    6 +
+ src/llama-hparams.h        |    4 +
+ src/llama-kv-cache.cpp     |    4 +-
+ src/llama-model-saver.cpp  |   21 +
+ src/llama-model.cpp        |   10 +
+ src/llama-model.h          |    5 +
+ src/models/fm-archs.def    |    5 +
+ src/models/fm-composed.cpp | 1110 ++++++++++++++++++++++++++++++++++++
+ src/models/fm-composed.h   |  219 +++++++
+ tests/test-llama-archs.cpp |  151 +++++
+ 17 files changed, 2603 insertions(+), 5 deletions(-)
+ create mode 100644 conversion/fm_composed.py
+ create mode 100644 src/models/fm-archs.def
+ create mode 100644 src/models/fm-composed.cpp
+ create mode 100644 src/models/fm-composed.h
+
+diff --git a/conversion/__init__.py b/conversion/__init__.py
+index b354d8f..53a2412 100644
+--- a/conversion/__init__.py
++++ b/conversion/__init__.py
+@@ -17,6 +17,7 @@ __all__ = [
+ 
+ 
+ TEXT_MODEL_MAP: dict[str, str] = {
++    "FmComposed": "fm_composed",   # any model, by a table (--fm-table)
+     "NEOChatModel": "sensenova_u1",
+     "AfmoeForCausalLM": "afmoe",
+     "AionInstructForCausalLM": "aion",
+diff --git a/conversion/fm_composed.py b/conversion/fm_composed.py
+new file mode 100644
+index 0000000..e6442d9
+--- /dev/null
++++ b/conversion/fm_composed.py
+@@ -0,0 +1,1003 @@
++"""One converter for every model that is a combination of known blocks (src/models/fm-composed.cpp).
++
++A table in JSON says what the maker's configuration and tensors mean; nothing here knows a model:
++
++    python convert_hf_to_gguf.py MODEL_DIR --fm-table TABLE.json --outfile OUT.gguf        (or a file fm-table.json in MODEL_DIR)
++
++    {"format": 1, "architecture": "fm-composed", "class": "<the maker's class>", "vocabulary": "gpt2",
++     "options":  {"n_layer": {"expr": "num_hidden_layers"}, "norm": "rms", ...},                       every option of OPTIONS below: a constant, or an expression over the configuration
++     "tensors":  [{"from": "model.layers.{bid}.mlp.up_proj.weight", "to": "blk.{bid}.ffn_up.weight"}, ...],
++     "not_read": {"use_cache": "<why this key does not change what the model computes>", ...},
++     "own_keys": {"<name>": {"type": "f32", "value": ...}, ...}}                                       only for a file with a block of its own: the numbers that the block reads
++
++Nothing is guessed and nothing is left out in silence: what the table does not say stops the conversion, with all the reasons at once.
++"""
++from __future__ import annotations
++
++import ast
++import copy
++import json
++import math
++import operator
++import re
++
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any, Callable, Iterable, Iterator, TYPE_CHECKING
++
++import torch
++
++if TYPE_CHECKING:
++    from torch import Tensor
++
++from .base import ModelBase, TextModel, gguf, logger
++
++
++@dataclass(frozen=True)
++class Option:
++    """One choice of the graph. The names are those of the table, the keys those of the file (behind the architecture's name)."""
++    name: str
++    key: str
++    kind: str                                # "u32", "f32", "bool", "word"
++    layers: str = "one"                      # "one": a value for the model. "list": one for each layer. "either": one for each layer, written as a single value when all are equal
++    words: tuple[str, ...] = ()              # what a "word" can be
++    numbers: dict[str, int] | None = None    # the file holds these numbers instead of the words
++    when: str = ""                           # the condition under which the option exists: an expression over the options before it
++
++
++ROPE, EXPERTS = "any(rope_size)", "any(expert_layers)"
++SCALED = "(rope_scaling != 'none' or rope_factors or rope_attention_factor != 1.0)"
++
++OPTIONS = (
++    Option("own_blocks",               "compose.own_blocks",                     "word", "names"),
++    # sizes
++    Option("n_layer",                  "block_count",                            "u32"),
++    Option("n_ctx",                    "context_length",                         "u32"),
++    Option("n_embd",                   "embedding_length",                       "u32"),
++    Option("n_head",                   "attention.head_count",                   "u32",  "either"),
++    Option("n_head_kv",                "attention.head_count_kv",                "u32",  "either"),
++    Option("head_size",                "compose.head_size",                      "u32",  "list"),
++    Option("n_ff",                     "feed_forward_length",                    "u32",  "either"),
++    # norms of the stream
++    Option("norm",                     "compose.norm",                           "word", words=("rms", "rms_no_weight", "layer", "layer_bias", "layer_no_weight")),
++    Option("norm_eps",                 "attention.layer_norm_rms_epsilon",       "f32"),   # or attention.layer_norm_epsilon
++    Option("attention_norm_place",     "compose.attention_norm_place",           "word", words=("before", "after", "both")),
++    Option("ffn_norm_place",           "compose.ffn_norm_place",                 "word", words=("before", "after", "both", "shared")),
++    Option("parallel",                 "use_parallel_residual",                  "bool"),
++    Option("embedding_norm",           "compose.embedding_norm",                 "word", words=("none", "weight", "no_weight")),
++    # query, key, value
++    Option("qk_norm",                  "compose.qk_norm",                        "word", words=("none", "head", "width")),
++    Option("q_norm_weight",            "compose.q_norm_weight",                  "bool", when="qk_norm != 'none'"),
++    Option("k_norm_weight",            "compose.k_norm_weight",                  "bool", when="qk_norm != 'none'"),
++    Option("q_bias",                   "compose.q_bias",                         "bool"),
++    Option("k_bias",                   "compose.k_bias",                         "bool"),
++    Option("v_bias",                   "compose.v_bias",                         "bool"),
++    Option("o_bias",                   "compose.o_bias",                         "bool"),
++    # window and rope
++    Option("window",                   "attention.sliding_window",               "u32"),
++    Option("window_layers",            "attention.sliding_window_pattern",       "bool", "list", when="window > 0"),
++    Option("rope_size",                "compose.rope_size",                      "u32",  "list"),
++    Option("rope_kind",                "compose.rope_kind",                      "word", words=("halves", "pairs"), when=ROPE),
++    Option("rope_base",                "rope.freq_base",                         "f32",  when="rope_outside_window"),
++    Option("rope_base_window",         "rope.freq_base_swa",                     "f32",  when="rope_inside_window"),
++    Option("rope_scaling",             "rope.scaling.type",                      "word", words=("none", "linear", "yarn"), when=ROPE),
++    Option("rope_scaling_factor",      "rope.scaling.factor",                    "f32",  when=ROPE + " and rope_scaling != 'none'"),
++    Option("rope_scaling_context",     "rope.scaling.original_context_length",   "u32",  when=ROPE + " and rope_scaling == 'yarn'"),
++    Option("rope_yarn_beta_fast",      "rope.scaling.yarn_beta_fast",            "f32",  when=ROPE + " and rope_scaling == 'yarn'"),
++    Option("rope_yarn_beta_slow",      "rope.scaling.yarn_beta_slow",            "f32",  when=ROPE + " and rope_scaling == 'yarn'"),
++    Option("rope_yarn_ext_factor",     "rope.scaling.yarn_ext_factor",           "f32",  when=ROPE + " and rope_scaling == 'yarn'"),
++    Option("rope_attention_factor",    "rope.scaling.attn_factor",               "f32",  when=ROPE),
++    Option("rope_factors",             "compose.rope_factors",                   "bool", when=ROPE),
++    Option("rope_scaling_layers",      "compose.rope_scaling_layers",            "word", words=("full", "all"), when="rope_outside_window and rope_inside_window and " + SCALED),
++    # attention
++    Option("attention_scale",          "attention.scale",                        "f32"),
++    Option("attention_scale_position", "compose.attention_scale_position",       "word", words=("none", "log", "power")),
++    Option("attention_scale_layers",   "compose.attention_scale_layers",         "word", words=("all", "no_rope"), when="attention_scale_position != 'none'"),
++    Option("attention_scale_length",   "attention.temperature_length",           "u32",  when="attention_scale_position != 'none'"),
++    Option("attention_scale_strength", "attention.temperature_scale",            "f32",  when="attention_scale_position != 'none'"),
++    Option("attention_scale_offset",   "compose.attention_scale_offset",         "f32",  when="attention_scale_position != 'none'"),
++    Option("attention_soft_cap",       "attn_logit_softcapping",                 "f32"),
++    Option("attention_gate",           "compose.attention_gate",                 "word", words=("none", "head", "number")),
++    Option("attention_gate_place",     "compose.attention_gate_place",           "word", words=("before_output", "after_output"), when="attention_gate != 'none' or 'attention_gate' in own_blocks"),
++    Option("attention_gate_input",     "compose.attention_gate_input",           "word", words=("normed", "stream"), when="attention_gate != 'none'"),
++    Option("attention_gate_bias",      "compose.attention_gate_bias",            "bool", when="attention_gate != 'none'"),
++    Option("attention_sinks",          "compose.attention_sinks",                "bool"),
++    # feed-forward
++    Option("ffn_activation",           "hidden_activation",                      "word", words=("silu", "gelu", "gelu_pytorch_tanh", "relu", "relu2", "swiglu_oai")),
++    Option("ffn_gate",                 "compose.ffn_gate",                       "bool"),
++    Option("ffn_bias",                 "compose.ffn_bias",                       "bool"),
++    Option("ffn_clamp",                "swiglu_clamp_shexp",                     "f32",  "either"),
++    Option("f16_guard_matrices",       "compose.f16_guard_matrices",             "bool"),
++    # experts
++    Option("expert_layers",            "compose.expert_layers",                  "bool", "list"),
++    Option("n_expert",                 "expert_count",                           "u32"),
++    Option("n_expert_used",            "expert_used_count",                      "u32",  "either", when=EXPERTS),
++    Option("n_expert_groups",          "expert_group_count",                     "u32",  when=EXPERTS),
++    Option("n_expert_groups_used",     "expert_group_used_count",                "u32",  when=EXPERTS + " and n_expert_groups > 1"),
++    Option("n_ff_expert",              "expert_feed_forward_length",             "u32",  "either", when=EXPERTS),
++    Option("expert_clamp",             "swiglu_clamp_exp",                       "f32",  "either", when=EXPERTS),
++    Option("router",                   "expert_gating_func",                     "word", words=("softmax", "sigmoid", "softmax_chosen", "sqrtsoftplus"), when=EXPERTS,
++           numbers={"softmax": 1, "sigmoid": 2, "softmax_chosen": 3, "sqrtsoftplus": 4}),
++    Option("router_bias",              "compose.router_bias",                    "word", words=("none", "scores", "choice_probs", "choice_logits"), when=EXPERTS),
++    Option("router_norm",              "expert_weights_norm",                    "bool", when=EXPERTS),
++    Option("router_scale",             "expert_weights_scale",                   "f32",  when=EXPERTS),
++    Option("expert_bias",              "compose.expert_bias",                    "bool", when=EXPERTS),
++    Option("expert_output_norm",       "compose.expert_output_norm",             "bool", when=EXPERTS),
++    Option("f16_guard_experts",        "compose.f16_guard_experts",              "bool", when=EXPERTS),
++    Option("expert_latent_size",       "expert_latent_length",                   "u32",  when=EXPERTS),
++    Option("router_input",             "compose.router_input",                   "word", words=("full", "latent"), when=EXPERTS + " and expert_latent_size > 0"),
++    Option("n_expert_shared",          "expert_shared_count",                    "u32",  when=EXPERTS),
++    Option("n_ff_shared",              "expert_shared_feed_forward_length",      "u32",  when=EXPERTS + " and n_expert_shared > 0"),
++    Option("shared_gate",              "compose.shared_expert_gate",             "bool", when=EXPERTS + " and n_expert_shared > 0"),
++    Option("shared_output_norm",       "compose.shared_expert_output_norm",      "bool", when=EXPERTS + " and n_expert_shared > 0"),
++    # stream and output
++    Option("embedding_scale",          "embedding_scale",                        "f32"),
++    Option("residual",                 "compose.residual",                       "word", words=("plain", "scaled", "depth")),
++    Option("residual_scale",           "residual_scale",                         "f32",  when="residual == 'scaled'"),
++    Option("logit_scale",              "logit_scale",                            "f32"),
++    Option("logit_soft_cap",           "final_logit_softcapping",                "f32"),
++    Option("output",                   "compose.output",                         "word", words=("separate", "tied")),
++    Option("output_bias",              "compose.output_bias",                    "bool"),
++)
++BY_NAME = {option.name: option for option in OPTIONS}
++
++# the blocks that a file of its own can replace: the functions block_<name> of src/models/fm-composed.h
++BLOCKS = ("embedding", "norm", "attention", "query", "attention_gate", "ffn", "experts", "shared_experts", "residual", "head")
++
++# configuration keys that never change what a model computes from its tokens
++BOOKKEEPING = {
++    "_attn_implementation", "_name_or_path", "architectures", "auto_map", "chunk_size_feed_forward", "dtype", "finetuning_task", "id2label", "is_decoder", "is_encoder_decoder", "keys_to_ignore_at_inference", "label2id",
++    "model_type", "name_or_path", "output_attentions", "output_hidden_states", "pretraining_tp", "problem_type", "return_dict", "task_specific_params", "tokenizer_class", "torch_dtype", "transformers_version", "use_cache",
++    "quantization_config",   # read by the base class
++}
++BOOKKEEPING_LIKE = re.compile(r"(^|_)(dropout|pdrop|initializer|init_std|token_id|token_index)(_|$)")
++
++
++class Refused(ValueError):
++    """What is wrong with a table, one reason a line. Reasons that differ only in the number of a layer or of an expert are said once."""
++
++    def __init__(self, reasons: list[str]):
++        alike: dict[str, list[str]] = {}
++        for reason in reasons:
++            alike.setdefault(re.sub(r"\.\d+(?=\.)", ".N", reason), []).append(reason)
++        self.reasons = [same[0] + (f" (and {len(same) - 1} more like this)" if len(same) > 1 else "") for same in alike.values()]
++        super().__init__("the table is refused:\n" + "\n".join(f"- {reason}" for reason in self.reasons))
++
++
++class Expression:
++    """A small part of Python's expressions, read here and never given to the interpreter: a table cannot run anything."""
++
++    FUNCTIONS: dict[str, Callable] = {
++        "len": len, "range": range, "min": min, "max": max, "sum": sum, "int": int, "float": float, "bool": bool, "str": str, "list": list, "zip": zip, "enumerate": enumerate,
++        "any": any, "all": all, "abs": abs, "round": round, "sqrt": math.sqrt, "log": math.log, "exp": math.exp, "floor": math.floor, "ceil": math.ceil,
++    }
++    BINARY: dict[type, Callable] = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
++    UNARY: dict[type, Callable] = {ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Not: operator.not_}
++    COMPARE: dict[type, Callable] = {
++        ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge, ast.Is: operator.is_, ast.IsNot: operator.is_not,
++        ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b,
++    }
++
++    def __init__(self, text: Any):
++        if not isinstance(text, str):
++            raise ValueError(f"an expression is a text, not {text!r}")
++        self.text = text
++        try:
++            self.tree = ast.parse(text.strip(), mode="eval").body
++        except SyntaxError as error:
++            raise ValueError(f"'{text}' is no expression: {error.msg}") from None
++
++    def paths(self) -> set[str]:
++        """Every name in the text, also on the side of an "if" that does not run: "a", and "a.b" for a['b'] and a.get('b')."""
++        found = set()
++
++        def path(node: ast.AST) -> str | None:
++            if isinstance(node, ast.Name):
++                return node.id
++            if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
++                inside, key = path(node.value), node.slice.value
++            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args and isinstance(node.args[0], ast.Constant):
++                inside, key = path(node.func.value), node.args[0].value
++            else:
++                return None
++            return f"{inside}.{key}" if inside else None
++
++        for node in ast.walk(self.tree):
++            if (name := path(node)) is not None:
++                found.add(name)
++        return found
++
++    def value(self, names: Callable[[str], Any]) -> Any:
++        try:
++            return self._value(self.tree, names)
++        except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError, AttributeError) as error:
++            if isinstance(error, Refused):
++                raise
++            raise ValueError(f"'{self.text}': {type(error).__name__}: {error}") from None
++
++    def _value(self, node: ast.AST, names: Callable[[str], Any]) -> Any:
++        def of(child: ast.AST) -> Any:
++            return self._value(child, names)
++
++        if isinstance(node, ast.Constant):
++            return node.value
++        if isinstance(node, ast.Name):
++            return names(node.id)
++        if isinstance(node, (ast.List, ast.Tuple)):
++            return [of(child) for child in node.elts]
++        if isinstance(node, ast.Dict) and None not in node.keys:
++            return {of(key): of(value) for key, value in zip(node.keys, node.values) if key is not None}
++        if isinstance(node, ast.Subscript):
++            if isinstance(node.slice, ast.Slice):
++                return of(node.value)[slice(*(of(part) if part else None for part in (node.slice.lower, node.slice.upper, node.slice.step)))]
++            return of(node.value)[of(node.slice)]
++        if isinstance(node, ast.BinOp) and type(node.op) in self.BINARY:
++            return self.BINARY[type(node.op)](of(node.left), of(node.right))
++        if isinstance(node, ast.UnaryOp) and type(node.op) in self.UNARY:
++            return self.UNARY[type(node.op)](of(node.operand))
++        if isinstance(node, ast.BoolOp):
++            value: Any = None
++            for child in node.values:
++                value = of(child)
++                if bool(value) == isinstance(node.op, ast.Or):
++                    break
++            return value
++        if isinstance(node, ast.Compare) and all(type(op) in self.COMPARE for op in node.ops):
++            left = of(node.left)
++            for op, child in zip(node.ops, node.comparators):
++                right = of(child)
++                if not self.COMPARE[type(op)](left, right):
++                    return False
++                left = right
++            return True
++        if isinstance(node, ast.IfExp):
++            return of(node.body) if of(node.test) else of(node.orelse)
++        if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
++            return list(self._loop(node.elt, node.generators, names))
++        if isinstance(node, ast.Call) and not node.keywords:
++            if isinstance(node.func, ast.Name) and node.func.id in self.FUNCTIONS:
++                return self.FUNCTIONS[node.func.id](*(of(child) for child in node.args))
++            if isinstance(node.func, ast.Attribute) and node.func.attr == "get" and isinstance(place := of(node.func.value), dict):
++                return place.get(*(of(child) for child in node.args))
++        raise ValueError(f"'{ast.unparse(node)}' is not among the forms that a table can use")
++
++    def _loop(self, element: ast.AST, loops: list[ast.comprehension], names: Callable[[str], Any]) -> Iterator[Any]:
++        if not loops:
++            yield self._value(element, names)
++            return
++        loop, more = loops[0], loops[1:]
++        for item in self._value(loop.iter, names):
++            if isinstance(loop.target, ast.Name):
++                own = {loop.target.id: item}
++            elif isinstance(loop.target, ast.Tuple) and all(isinstance(t, ast.Name) for t in loop.target.elts):
++                own = {t.id: part for t, part in zip(loop.target.elts, item) if isinstance(t, ast.Name)}
++            else:
++                raise ValueError(f"'{ast.unparse(loop.target)}' cannot be the variable of a loop")
++
++            def inner(name: str, own: dict[str, Any] = own) -> Any:
++                return own[name] if name in own else names(name)
++
++            if all(self._value(test, inner) for test in loop.ifs):
++                yield from self._loop(element, more, inner)
++
++
++def leaves(values: dict[str, Any], before: str = "") -> Iterator[tuple[str, Any]]:
++    """The paths of all the values of a configuration, "a.b" for those inside another, with the values."""
++    for key, value in values.items():
++        if isinstance(value, dict) and value:
++            yield from leaves(value, f"{before}{key}.")
++        else:
++            yield f"{before}{key}", value
++
++
++class Table:
++    """The table, the configuration, and what follows from the two: the value of every option, the tensors that the file must hold. Every method adds to `reasons` what it cannot accept."""
++
++    FIELDS = ("format", "architecture", "class", "vocabulary", "options", "tensors", "not_read")
++    MAY = ("own_keys",)   # with a block of the file's own
++    VOCABULARIES = {"gpt2": ("pre",), "sentencepiece": ("add_space_prefix",), "llama_hf": (), "none": ()}   # with what each may say
++
++    def __init__(self, table: dict[str, Any], config: dict[str, Any]):
++        self.reasons: list[str] = []
++        self.config = config
++        self.table = table
++        self.read: set[str] = set()              # the paths of the configuration that somebody asked for
++        self.options: dict[str, Any] = {}        # the values that go into the file, one for each layer where an option has layers
++        self.given: dict[str, Any] = {}          # the values as the table gives them: what an expression sees
++        self.pending: list[str] = []             # the options whose expressions are being computed
++
++        for field in self.FIELDS:
++            if field not in table:
++                self.reasons.append(f"'{field}' is missing")
++        for field in table:
++            if field not in self.FIELDS + self.MAY:
++                self.reasons.append(f"'{field}' is no part of a table")
++        self.check()
++
++        if table["format"] != 1:
++            self.reasons.append(f"format {table['format']!r}: this converter reads format 1")
++        self.architecture = table["architecture"]
++        if not isinstance(self.architecture, str) or not re.fullmatch(r"fm-[a-z0-9-]+", self.architecture):
++            self.reasons.append(f"architecture {self.architecture!r}: it must be fm-composed, or the name of a file of its own, fm-<name>")
++        classes = config.get("architectures") or []
++        if classes and table["class"] not in classes:
++            self.reasons.append(f"class {table['class']!r}: the model's configuration says {', '.join(classes)}")
++        self.check_vocabulary()
++
++        self.lines = [Line(line, self) for line in table["tensors"]]
++        self.resolve_options()
++        self.check()
++        self.resolve_own_keys()
++        self.check_read()
++        self.check()
++
++    def check(self) -> None:
++        if self.reasons:
++            raise Refused(self.reasons)
++
++    def check_vocabulary(self) -> None:
++        given = self.table["vocabulary"]
++        self.vocabulary = {"kind": given} if isinstance(given, str) else dict(given)
++        kind = self.vocabulary.get("kind")
++        if kind not in self.VOCABULARIES:
++            self.reasons.append(f"vocabulary {given!r}: it must be one of {', '.join(self.VOCABULARIES)}")
++        elif more := set(self.vocabulary) - {"kind", *self.VOCABULARIES[kind]}:
++            self.reasons.append(f"vocabulary: {kind} has no {', '.join(sorted(more))}")
++        elif not isinstance(self.vocabulary.get("pre", ""), str):
++            self.reasons.append("vocabulary: \"pre\" is the name of the rules that cut a text before the merges, one of those that src/llama-vocab.cpp knows")
++        elif kind == "sentencepiece" and not isinstance(self.vocabulary.get("add_space_prefix"), bool):
++            self.reasons.append('vocabulary: sentencepiece needs {"kind": "sentencepiece", "add_space_prefix": true or false}: whether a text gets a space in front (Llama: true, Gemma: false; the model\'s tokenizer.json or tokenizer_config.json says it)')
++
++    # expressions
++
++    def expression(self, value: Any, place: str) -> Expression | None:
++        """The expression in {"expr": "..."}, or None for a constant."""
++        if not isinstance(value, dict) or place == "rope_factors" and "expr" not in value:
++            return None
++        if set(value) != {"expr"}:
++            raise ValueError(f'{place}: {json.dumps(value)} is neither a constant nor {{"expr": "..."}}')
++        return Expression(value["expr"])
++
++    def mark(self, expression: Expression, own: str = "") -> None:
++        """The keys of the configuration that an expression names are read: the table has a use for them, whatever their values are."""
++        for path in expression.paths():
++            if path.split(".")[0] == own or path.split(".")[0] not in BY_NAME:
++                self.read.add(path.removeprefix("config."))
++
++    def names(self, own: str = "", bid: int | None = None) -> Callable[[str], Any]:
++        """What a name in an expression means: the layer, another option, a key of the configuration. In the expression of an option its own name is the configuration's key."""
++        def lookup(name: str) -> Any:
++            if name == "bid" and bid is not None:
++                return bid
++            if name == "config":
++                return self.config
++            if name in BY_NAME and name != own:
++                resolved = self.options.get(name)
++                if bid is not None and isinstance(resolved, list) and bid < len(resolved) and BY_NAME[name].layers != "names":
++                    return resolved[bid]   # in a line of "tensors": the value of its layer
++                return self.option(name)
++            if name in self.config:
++                return self.config[name]
++            raise ValueError(f"the configuration has no key '{name}'")
++        return lookup
++
++    # options
++
++    def option(self, name: str) -> Any:
++        """The value of an option as the table gives it."""
++        if name not in self.given:
++            if name not in self.table["options"]:
++                raise ValueError(f"the option '{name}' is missing")
++            if name in self.pending:
++                raise ValueError(f"the option '{name}' depends on itself")
++            self.pending.append(name)
++            try:
++                value = self.table["options"][name]
++                expression = self.expression(value, name)
++                self.given[name] = expression.value(self.names(own=name)) if expression else value
++            finally:
++                self.pending.remove(name)
++        return self.given[name]
++
++    def resolve_options(self) -> None:
++        given = self.table["options"]
++        self.reasons += [f"option '{name}': there is no such option" for name in given if name not in BY_NAME]
++        derived = {
++            "rope_outside_window": lambda: any(size and not window for size, window in self.rope_and_window()),
++            "rope_inside_window":  lambda: any(size and window for size, window in self.rope_and_window()),
++        }
++
++        def known(name: str) -> Any:
++            return derived[name]() if name in derived else self.options[name]
++
++        for option in OPTIONS:
++            self.options[option.name] = None
++            try:
++                needed = Expression(option.when).value(known) if option.when else True
++            except ValueError:
++                continue   # an option before this one is wrong or missing, and has its reason already
++            value = given.get(option.name)
++            if not needed:
++                if option.name in given and not (isinstance(value, dict) and "expr" in value):
++                    self.reasons.append(f"option '{option.name}' has no effect here: it exists only when {option.when}")
++                continue
++            if option.name not in given:
++                self.reasons.append(f"option '{option.name}' is missing" + (f": it is needed when {option.when}" if option.when else ""))
++                continue
++            try:
++                if expression := self.expression(value, option.name):
++                    self.mark(expression, own=option.name)
++                self.options[option.name] = self.checked(option, self.option(option.name))
++            except ValueError as error:
++                self.reasons.append(f"option '{option.name}': {error}")
++
++        if self.reasons:
++            return
++        o = self.options
++        if o["rope_factors"]:
++            self.mark_rope_factors(o["rope_factors"])
++        if "vocab_size" in self.config:
++            self.read.add("vocab_size")   # compared with the embedding's rows
++        for name in o["own_blocks"]:
++            if name not in BLOCKS:
++                self.reasons.append(f"own_blocks: '{name}' is no block, the blocks are {', '.join(BLOCKS)}")
++        if (self.architecture == "fm-composed") != (not o["own_blocks"]):
++            self.reasons.append("own_blocks: fm-composed has none, and a file of its own has at least one")
++        groups, used = o["n_expert_groups"], o["n_expert_groups_used"]
++        if groups == 0 or groups and groups > 1 and (o["n_expert"] % groups or o["n_expert"] < 2 * groups or not 0 < used < groups):
++            self.reasons.append(f"n_expert_groups {groups}, n_expert_groups_used {used}: {o['n_expert']} experts must fall into equal groups of two or more, not all of them open to a token; without groups, or when all are open, n_expert_groups is 1")
++
++    def resolve_own_keys(self) -> None:
++        """"own_keys": {"<name>": {"type": "f32", "value": ...}}: numbers of the configuration that only the block of the file's own reads, as "own.<name>" in load_own_hparams()."""
++        self.own_keys: dict[str, tuple[str, Any]] = {}
++        given = self.table.get("own_keys", {})
++        if given and not self.options["own_blocks"]:
++            self.reasons.append("own_keys: only a file with a block of its own has such keys")
++        for name, entry in given.items():
++            try:
++                if not re.fullmatch(r"[a-z0-9_]+", name) or not isinstance(entry, dict) or set(entry) != {"type", "value"} or entry["type"] not in ("u32", "f32", "bool", "word"):
++                    raise ValueError(f'{json.dumps(entry)}: it is {{"type": "u32", "f32", "bool" or "word", "value": a constant or {{"expr": "..."}}, one for the model or a list with one for each layer}}, under a name of a-z, 0-9 and _')
++                value = entry["value"]
++                if expression := self.expression(value, name):
++                    self.mark(expression)
++                    value = expression.value(self.names())
++                self.own_keys[name] = entry["type"], self.checked(Option(name, f"own.{name}", entry["type"], "list" if isinstance(value, list) else "one"), value)
++            except ValueError as error:
++                self.reasons.append(f"own_keys '{name}': {error}")
++
++    def rope_and_window(self) -> list[tuple[int, bool]]:
++        return list(zip(self.options["rope_size"], self.options["window_layers"] or [False] * self.options["n_layer"]))
++
++    def checked(self, option: Option, value: Any) -> Any:
++        """The value with its type and its layers right."""
++        def one(value: Any) -> Any:
++            if option.kind == "word":
++                if not isinstance(value, str) or option.words and value not in option.words:
++                    raise ValueError(f"{value!r} is not one of {', '.join(option.words)}" if option.words else f"{value!r} is no text")
++            elif option.kind == "bool":
++                if not isinstance(value, bool):
++                    raise ValueError(f"{value!r} is neither true nor false")
++            elif option.kind == "u32":
++                if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < 2**32:
++                    raise ValueError(f"{value!r} is no whole number from 0")
++            elif not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
++                raise ValueError(f"{value!r} is no number")
++            return float(value) if option.kind == "f32" else value
++
++        if option.layers == "names":
++            if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
++                raise ValueError(f"{value!r} is no list of names")
++            return value
++        if option.name == "rope_factors" and isinstance(value, dict):
++            return value
++        if option.name == "rope_factors" and value is True:
++            raise ValueError("true does not say which numbers: " + self.ROPE_FACTORS_FORMS)
++        if option.layers == "one":
++            return one(value)
++        n_layer = self.options["n_layer"]
++        if n_layer is None:
++            raise ValueError("cannot be checked before n_layer is right")
++        if not isinstance(value, list):
++            return [one(value)] * n_layer
++        if len(value) != n_layer:
++            raise ValueError(f"the list has {len(value)} values, there are {n_layer} layers")
++        return [one(item) for item in value]
++
++    def check_read(self) -> None:
++        """Every key of the configuration is used by an option or a tensor, or the table says why it is not."""
++        for line in self.lines:
++            for expression in line.expressions:
++                self.mark(expression)
++        values, excused = dict(leaves(self.config)), self.table["not_read"]
++        for path, why in excused.items():
++            if not isinstance(why, str) or not why.strip():
++                self.reasons.append(f"not_read '{path}': the reason is missing")
++            if path in self.read and path in values:
++                self.reasons.append(f"not_read '{path}': an expression of the table reads this key")
++        for path, value in values.items():
++            parents = [path.rsplit(".", n)[0] for n in range(path.count(".") + 1)]
++            if path in self.read or path in excused or any(parent in excused for parent in parents):
++                continue
++            key = path.split(".")[-1]
++            if path.split(".")[0] in BOOKKEEPING or BOOKKEEPING_LIKE.search(key):
++                continue
++            self.reasons.append(f"nobody read the configuration's key '{path}' = {str(json.dumps(value, default=str))[:80]}: an option must use it, or not_read must say why not")
++
++    # frequencies
++
++    ROPE_FACTORS = {
++        "llama3": ("rope_theta", "factor", "low_freq_factor", "high_freq_factor", "original_max_position_embeddings"),
++        "yarn":   ("rope_theta", "factor", "beta_fast", "beta_slow", "original_max_position_embeddings"),
++        "list":   (),
++    }
++    ROPE_FACTORS_FORMS = 'false, {"llama3": "<the part of the configuration with its numbers>"}, {"yarn": "<the same>"} or {"list": "<an expression that gives them>"}'
++
++    def mark_rope_factors(self, value: dict[str, Any]) -> None:
++        kind = next(iter(value), None)
++        if len(value) != 1 or kind not in self.ROPE_FACTORS:
++            self.reasons.append(f"option 'rope_factors': {json.dumps(value)} is none of the forms: {self.ROPE_FACTORS_FORMS}")
++            return
++        try:
++            self.rope = Expression(value[kind])
++            self.mark(self.rope)
++            if kind == "list":
++                given, pairs = self.rope.value(self.names()), max(self.options["rope_size"]) // 2
++                if not isinstance(given, list) or len(given) != pairs or not all(isinstance(number, (int, float)) and number > 0 for number in given):
++                    raise ValueError(f"{value[kind]} must give a list of {pairs} numbers above 0, one for each pair that turns")
++                return
++            (inside,) = [path for path in self.rope.paths() if all(not other.startswith(path + ".") for other in self.rope.paths())]
++            missing = [name for name in self.ROPE_FACTORS[kind] if name not in self.rope.value(self.names())]
++        except ValueError as error:
++            self.reasons.append(f"option 'rope_factors': {error}")
++            return
++        self.reasons += [f"option 'rope_factors': {kind} needs '{name}' in {value[kind]}" for name in missing]
++        self.read.update(f"{inside}.{name}" for name in (*self.ROPE_FACTORS[kind], "rope_type", "truncate"))
++
++    def rope_factors(self) -> Tensor | None:
++        """What divides each frequency of the rope, as transformers computes it."""
++        value = self.options["rope_factors"]
++        if not isinstance(value, dict):
++            return None
++        kind, rope = next(iter(value)), self.rope.value(self.names())
++        if kind == "list":
++            return torch.tensor(rope, dtype=torch.float32)
++        size, base, factor, context = max(self.options["rope_size"]), rope["rope_theta"], rope["factor"], rope["original_max_position_embeddings"]
++        if kind == "llama3":
++            low, high = rope["low_freq_factor"], rope["high_freq_factor"]
++            factors = []
++            for freq in 1.0 / (base ** (torch.arange(0, size, 2, dtype=torch.float32) / size)):   # in 32 bits, as the other converters do
++                wavelen = 2 * math.pi / freq
++                if wavelen < context / high:
++                    factors.append(1)
++                elif wavelen > context / low:
++                    factors.append(factor)
++                else:
++                    smooth = (context / wavelen - low) / (high - low)
++                    factors.append(1 / ((1 - smooth) / factor + smooth))
++            return torch.tensor(factors, dtype=torch.float32)
++
++        def turn(rotations: float) -> float:
++            return size * math.log(context / (rotations * 2 * math.pi)) / (2 * math.log(base))
++
++        low, high = max(turn(rope["beta_fast"]), 0), min(turn(rope["beta_slow"]), size - 1)
++        if rope.get("truncate", True):
++            low, high = max(math.floor(turn(rope["beta_fast"])), 0), min(math.ceil(turn(rope["beta_slow"])), size - 1)
++        ramp = torch.clamp((torch.arange(size // 2, dtype=torch.float64) - low) / (high - low if high != low else 0.001), 0, 1)
++        return (1 / (ramp / factor + (1 - ramp))).to(torch.float32)
++
++    # tensors
++
++    def wanted(self) -> dict[str, list[list[tuple[str, int]]]]:
++        """Every tensor that the options ask for: the name in the file, and for each axis (rows first) the names and the values whose product it is. The same list as load_arch_tensors() in src/models/fm-composed.cpp."""
++        o, found = self.options, {}
++        own, stream = set(o["own_blocks"]), {"n_embd": o["n_embd"], "n_vocab": self.n_vocab}
++        weight, bias = o["norm"] in ("rms", "layer", "layer_bias"), o["norm"] == "layer_bias"
++
++        def put(name: str, sizes: dict[str, int], *axes: str) -> None:
++            found[name] = [[(part, 1 if part == "1" else sizes[part]) for part in axis.split(" x ")] for axis in axes]
++
++        def norm(name: str) -> None:
++            if weight:
++                put(f"{name}.weight", stream, "n_embd")
++            if bias:
++                put(f"{name}.bias", stream, "n_embd")
++
++        put("token_embd.weight", stream, "n_vocab", "n_embd")
++        if o["embedding_norm"] == "weight":
++            norm("token_embd_norm")
++        norm("output_norm")
++        if o["output"] == "separate":
++            put("output.weight", stream, "n_vocab", "n_embd")
++        if o["output_bias"]:
++            put("output.bias", stream, "n_vocab")
++
++        for bid in range(o["n_layer"]):
++            layer = f"blk.{bid}."
++            sizes = {**stream, **{name: o[name][bid] for name in ("n_head", "n_head_kv", "head_size", "n_ff")}}
++
++            if o["attention_norm_place"] != "after":
++                norm(layer + "attn_norm")
++            if o["attention_norm_place"] != "before":
++                norm(layer + "post_attention_norm")
++            for name, rows, has_bias in (("attn_q", "n_head x head_size", o["q_bias"]), ("attn_k", "n_head_kv x head_size", o["k_bias"]), ("attn_v", "n_head_kv x head_size", o["v_bias"])):
++                put(f"{layer}{name}.weight", sizes, rows, "n_embd")
++                if has_bias:
++                    put(f"{layer}{name}.bias", sizes, rows)
++            put(layer + "attn_output.weight", sizes, "n_embd", "n_head x head_size")
++            if o["o_bias"]:
++                put(layer + "attn_output.bias", sizes, "n_embd")
++            for name, heads, has_weight in (("attn_q_norm", "n_head", o["q_norm_weight"]), ("attn_k_norm", "n_head_kv", o["k_norm_weight"])):
++                if has_weight:
++                    put(f"{layer}{name}.weight", sizes, f"{heads} x head_size" if o["qk_norm"] == "width" else "head_size")
++            if o["attention_gate"] != "none":
++                rows = "n_head" if o["attention_gate"] == "head" else "n_embd" if o["attention_gate_place"] == "after_output" else "n_head x head_size"
++                put(layer + "attn_gate.weight", sizes, rows, "n_embd")
++                if o["attention_gate_bias"]:
++                    put(layer + "attn_gate.bias", sizes, rows)
++            if o["attention_sinks"]:
++                put(layer + "attn_sinks.weight", sizes, "n_head")
++
++            if o["ffn_norm_place"] in ("before", "both"):
++                norm(layer + "ffn_norm")
++            if o["ffn_norm_place"] in ("after", "both"):
++                norm(layer + "post_ffw_norm")
++
++            def matrices(suffix: str, width: str, outside: str, has_bias: bool, first: tuple[str, ...] = ()) -> None:
++                for name in ("gate", "up", "down") if o["ffn_gate"] else ("up", "down"):
++                    rows, columns = (outside, width) if name == "down" else (width, outside)
++                    put(f"{layer}ffn_{name}{suffix}.weight", sizes, *first, rows, columns)
++                    if has_bias:
++                        put(f"{layer}ffn_{name}{suffix}.bias", sizes, *first, rows)
++
++            if not o["expert_layers"][bid]:
++                if "ffn" not in own:
++                    matrices("", "n_ff", "n_embd", o["ffn_bias"])
++                continue
++            sizes.update({name: o[name] for name in ("n_expert", "expert_latent_size", "n_expert_shared")}, n_ff_expert=o["n_ff_expert"][bid], n_ff_shared=o["n_ff_shared"] or 0)
++            if "experts" not in own:
++                inside = "expert_latent_size" if o["expert_latent_size"] else "n_embd"
++                put(layer + "ffn_gate_inp.weight", sizes, "n_expert", "expert_latent_size" if o["router_input"] == "latent" else "n_embd")
++                if o["router_bias"] == "scores":
++                    put(layer + "ffn_gate_inp.bias", sizes, "n_expert")
++                elif o["router_bias"] != "none":
++                    put(layer + "exp_probs_b.bias", sizes, "n_expert")
++                matrices("_exps", "n_ff_expert", inside, o["expert_bias"], ("n_expert",))
++                if o["expert_output_norm"]:
++                    put(layer + "ffn_post_exp_norm.weight", sizes, "n_expert", inside)
++                if o["expert_latent_size"]:
++                    put(layer + "ffn_latent_down.weight", sizes, "expert_latent_size", "n_embd")
++                    put(layer + "ffn_latent_up.weight", sizes, "n_embd", "expert_latent_size")
++            if o["n_expert_shared"] and "shared_experts" not in own:
++                matrices("_shexp", "n_ff_shared", "n_embd", o["ffn_bias"])
++                if o["shared_gate"]:
++                    put(layer + "ffn_gate_inp_shexp.weight", sizes, "1", "n_embd")
++                if o["shared_output_norm"]:
++                    put(layer + "ffn_post_shexp_norm.weight", sizes, "n_embd")
++        return found
++
++    n_vocab = 0
++
++
++class Line:
++    """One line of "tensors": which tensors of the checkpoint it takes, and what becomes of them."""
++
++    FIELDS = ("from", "to", "split", "drop", "do", "when")
++    ANY = {"bid": r"(?P<bid>\d+)", "xid": r"(?P<xid>\d+)", "any": r".+"}
++
++    def __init__(self, line: Any, table: Table):
++        self.table, self.line, self.expressions, self.matches = table, line, [], 0
++        reasons = table.reasons
++        self.source = line.get("from") if isinstance(line, dict) else None
++        if not isinstance(self.source, str):
++            reasons.append(f'tensors: {json.dumps(line)}: "from" is missing')
++            self.source, self.line = "", {}
++            return
++        reasons += [f"tensors '{self.source}': '{field}' is no part of a line" for field in line if field not in self.FIELDS]
++        if sum(field in line for field in ("to", "split", "drop")) != 1:
++            reasons.append(f"tensors '{self.source}': a line has one of \"to\", \"split\" and \"drop\"")
++        if "drop" in line and not (isinstance(line["drop"], str) and line["drop"].strip()):
++            reasons.append(f"tensors '{self.source}': \"drop\" is the reason, a text")
++        if "{any}" in self.source and "drop" not in line:
++            reasons.append(f"tensors '{self.source}': {{any}} is only for lines that drop")
++        parts = re.split(r"\{(bid|xid|any)\}", self.source)
++        self.pattern = re.compile("".join(self.ANY[part] if i % 2 else re.escape(part) for i, part in enumerate(parts)))
++        try:
++            self.when = self.expression({"expr": line["when"]}) if "when" in line else None
++            self.steps = self.read_steps(line.get("do", []))
++            self.parts = []
++            if "split" in line:
++                split = line["split"]
++                if set(split) - {"axis", "every", "parts"} or not isinstance(split.get("axis"), int) or not split.get("parts"):
++                    raise ValueError('"split" is {"axis": number, "parts": [{"size": number or expression, "to": "..."}, ...]}, or with "every": n and parts without a size for the numbers i, i + n, i + 2n, ...')
++                for part in split["parts"]:
++                    if set(part) - {"size", "to", "drop", "do"} or ("to" in part) == ("drop" in part) or ("size" in part) == ("every" in split):
++                        raise ValueError(f'a part of "split" has a "size" (not with "every"), "to" or "drop", and may have "do": {json.dumps(part)}')
++                    self.parts.append((self.number(part["size"]) if "size" in part else None, part.get("to"), self.read_steps(part.get("do", []))))
++                if "every" in split and split["every"] != len(self.parts):
++                    raise ValueError(f'"every" is {split["every"]}, but there are {len(self.parts)} parts')
++        except (ValueError, AttributeError, TypeError) as error:
++            reasons.append(f"tensors '{self.source}': {error}")
++
++    def expression(self, value: Any) -> Expression:
++        found = Expression(value["expr"])
++        self.expressions.append(found)
++        return found
++
++    def number(self, value: Any) -> Any:
++        """A number, or an expression that gives one."""
++        if isinstance(value, dict) and set(value) == {"expr"}:
++            return self.expression(value)
++        if isinstance(value, bool) or not isinstance(value, (int, float)):
++            raise ValueError(f'{json.dumps(value)} is neither a number nor {{"expr": "..."}}')
++        return value
++
++    def read_steps(self, steps: Any) -> list[tuple[str, Any]]:
++        found = []
++        for step in steps if isinstance(steps, list) else [steps]:
++            if step in ("transpose", "permute"):
++                found.append((step, None))
++            elif isinstance(step, dict) and len(step) == 1 and next(iter(step)) in ("multiply", "add"):
++                found.append((next(iter(step)), self.number(next(iter(step.values())))))
++            elif isinstance(step, dict) and set(step) == {"reshape"} and isinstance(step["reshape"], list):
++                found.append(("reshape", [self.number(size) for size in step["reshape"]]))
++            else:
++                raise ValueError(f'{json.dumps(step)} is no step: "transpose", "permute", {{"multiply": x}}, {{"add": x}}, {{"reshape": [a, b]}}')
++        return found
++
++    def value(self, value: Any, bid: int | None) -> Any:
++        return value.value(self.table.names(bid=bid)) if isinstance(value, Expression) else value
++
++    def takes(self, name: str) -> tuple[int | None, int | None] | None:
++        """(layer, expert) when this line takes the tensor, else None."""
++        if not (match := self.pattern.fullmatch(name)):
++            return None
++        bid, xid = (int(match[part]) if part in self.pattern.groupindex else None for part in ("bid", "xid"))
++        if "drop" not in self.line and bid is not None and bid >= self.table.options["n_layer"]:
++            return None   # a layer that is not one of the model's: only a line that drops can take it
++        if self.when and not self.value(self.when, bid):
++            return None
++        self.matches += 1
++        return bid, xid
++
++    def outputs(self, data: Tensor, bid: int | None) -> Iterator[tuple[str, Tensor]]:
++        """What the file gets from one tensor of the checkpoint."""
++        data = self.apply(self.steps, data, bid)
++        if "to" in self.line:
++            yield self.target(self.line["to"], bid), data
++        elif "split" in self.line:
++            axis = self.line["split"]["axis"]
++            sizes = [self.value(size, bid) for size, _, _ in self.parts]
++            if "every" in self.line["split"]:
++                pieces = [data.movedim(axis, 0)[i::len(self.parts)].movedim(0, axis) for i in range(len(self.parts))]
++            elif sum(sizes) != data.shape[axis]:
++                raise ValueError(f"the parts {' + '.join(map(str, sizes))} = {sum(sizes)} do not make the {data.shape[axis]} numbers of axis {axis}")
++            else:
++                pieces = torch.split(data, sizes, dim=axis)
++            for piece, (_, target, steps) in zip(pieces, self.parts):
++                if target is not None:
++                    yield self.target(target, bid), self.apply(steps, piece, bid)
++
++    @staticmethod
++    def target(name: str, bid: int | None) -> str:
++        return name.replace("{bid}", str(bid)) if bid is not None else name
++
++    def apply(self, steps: list[tuple[str, Any]], data: Tensor, bid: int | None) -> Tensor:
++        for step, argument in steps:
++            if step == "transpose":
++                data = data.transpose(-1, -2)
++            elif step == "multiply":
++                data = data * self.value(argument, bid)
++            elif step == "add":
++                data = data + self.value(argument, bid)
++            elif step == "reshape":
++                data = data.reshape([self.value(size, bid) for size in argument])
++            else:
++                data = self.permute(data, bid)
++        return data
++
++    def permute(self, data: Tensor, bid: int | None) -> Tensor:
++        """The rows of a query or key (weight, bias, or norm) in the order that the rope of "pairs" wants: number i of a head and number i + size/2, which turn together, become neighbours."""
++        if bid is None:
++            raise ValueError("\"permute\" is for a tensor of a layer")
++        head, size = (self.table.options[name][bid] for name in ("head_size", "rope_size"))
++        if data.shape[0] % head:
++            raise ValueError(f"\"permute\": {data.shape[0]} rows are no whole number of heads of {head}")
++        size = size or head   # without a rope the order does not matter
++        turned, rest = data.reshape(data.shape[0] // head, head, *data.shape[1:]).split([size, head - size], dim=1)
++        turned = turned.reshape(turned.shape[0], 2, size // 2, *turned.shape[2:]).swapaxes(1, 2).reshape(turned.shape)
++        return (torch.cat([turned, rest], dim=1) if head != size else turned).reshape(data.shape)
++
++
++def words(axes: list[list[tuple[str, int]]]) -> str:
++    """A shape in the words of the options: 96 x 64 = (n_head 4 x head_size 24) x n_embd 64."""
++    def one(axis: list[tuple[str, int]]) -> str:
++        text = " x ".join(f"{name} {value}" if name != "1" else "1" for name, value in axis)
++        return f"({text})" if len(axis) > 1 and len(axes) > 1 else text
++    return f"{' x '.join(str(math.prod(value for _, value in axis)) for axis in axes)} = {' x '.join(one(axis) for axis in axes)}"
++
++
++@ModelBase.register("FmComposed")
++class FmComposedModel(TextModel):
++    model_arch = gguf.MODEL_ARCH.FM_COMPOSED
++
++    TABLE_NAME = "fm-table.json"
++    table_file: Path | None = None   # --fm-table; without it the file TABLE_NAME in the model's folder
++
++    @classmethod
++    def find_table(cls, dir_model: Path) -> Path | None:
++        path = cls.table_file or dir_model / cls.TABLE_NAME
++        return path if path.is_file() else None
++
++    @staticmethod
++    def read_table(path: Path) -> dict[str, Any]:
++        def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
++            twice = {key for key, _ in pairs if sum(other == key for other, _ in pairs) > 1}
++            if twice:
++                raise Refused([f"'{key}' stands twice in the same part of {path.name}" for key in sorted(twice)])
++            return dict(pairs)
++        with open(path, encoding="utf-8") as f:
++            return json.load(f, object_pairs_hook=once)
++
++    def __init__(self, dir_model: Path, *args, **kwargs):
++        path = self.find_table(dir_model)
++        if path is None:
++            raise FileNotFoundError(f"no table: --fm-table, or {self.TABLE_NAME} in {dir_model}")
++        if kwargs.get("fuse_gate_up_exps") or kwargs.get("fuse_qkv"):
++            raise ValueError("--fuse-gate-up-exps and --fuse-qkv are not known to this converter")
++        hparams = kwargs.pop("hparams", None) or ModelBase.load_hparams(dir_model, False)
++        # a copy, because the base class adds keys of its own; the part of the text on the ground level, as the base class has it
++        config = copy.deepcopy(hparams)
++        text = config.pop("text_config", None) or {}
++        config = {**config, **text, "architectures": [*(config.get("architectures") or []), *(text.get("architectures") or [])]}
++        self.table = Table(self.read_table(path), self.one_rope_form(config))
++        for place in (hparams, hparams.get("text_config")):   # who listens to the reading of the configuration learns what the table uses
++            for path_read in self.table.read:
++                inside = place
++                for part in path_read.split("."):
++                    inside = inside[part] if isinstance(inside, dict) and part in inside else None
++        hparams.setdefault("num_hidden_layers", self.table.options["n_layer"])
++        self._parts: dict[str, dict[int, Tensor]] = {}
++        super().__init__(dir_model, *args, hparams=hparams, **kwargs)
++
++    @staticmethod
++    def one_rope_form(config: dict[str, Any]) -> dict[str, Any]:
++        """"rope_theta", "rope_scaling" and "partial_rotary_factor" of older configurations as "rope_parameters", as transformers does it for the classes that it knows: a table reads one form."""
++        older = {"rope_type": "default", **{key: config[key] for key in ("rope_theta", "partial_rotary_factor") if config.get(key) is not None}}
++        for key, value in (config.get("rope_scaling") or {}).items():
++            older["rope_type" if key == "type" else key] = value
++        rest = {key: value for key, value in config.items() if key not in ("rope_theta", "partial_rotary_factor", "rope_scaling")}
++        newer = config.get("rope_parameters")
++        if not isinstance(newer, dict):
++            return {**rest, "rope_parameters": older} if len(older) > 1 else rest
++        # both forms: the older one repeats a part of the newer, or its keys stay for somebody to read
++        parts = [newer, *(part for part in newer.values() if isinstance(part, dict))]
++        repeats = any(all(part.get(key) == value for key, value in older.items() if key != "rope_type" or config.get("rope_scaling")) for part in parts)
++        return rest if repeats else config
++
++    @classmethod
++    def filter_tensors(cls, item: tuple[str, Callable[[], Tensor]]) -> tuple[str, Callable[[], Tensor]] | None:
++        return item   # nothing is left out by its name: the table says it
++
++    def plan(self) -> dict[str, tuple[Line, int | None, int | None]]:
++        """Which line takes each tensor of the checkpoint. Everything that is wrong with the tensors is said here, before anything is computed."""
++        table, plan, reasons = self.table, {}, self.table.reasons
++        shapes: dict[str, tuple[int, ...]] = {}
++        sources: dict[str, dict[int | None, str]] = {}   # target -> expert -> the tensor that it comes from
++
++        for name, load in self.model_tensors.items():
++            try:
++                taken = [(line, *found) for line in table.lines if (found := line.takes(name)) is not None]
++                if len(taken) != 1:
++                    reasons.append(f"tensor '{name}' {list(load().shape)} of the checkpoint: " + ("no line of the table takes it" if not taken else "taken by " + " and ".join(f"'{line.source}'" for line, _, _ in taken)))
++                    continue
++                line, bid, xid = plan[name] = taken[0]
++                for target, data in line.outputs(load(), bid):
++                    if xid in sources.setdefault(target, {}) or None in sources[target]:
++                        reasons.append(f"'{target}' is written twice: from '{next(iter(sources[target].values()))}' and from '{name}'")
++                    elif shapes.setdefault(target, tuple(data.shape)) != tuple(data.shape):
++                        reasons.append(f"'{target}': the experts differ in shape, {list(shapes[target])} and {list(data.shape)} in '{name}'")
++                    sources[target][xid] = name
++            except (ValueError, IndexError, RuntimeError, TypeError) as error:
++                reasons.append(f"tensor '{name}' {list(load().shape)}: {error}")
++        for line in table.lines:
++            if not line.matches and not line.when:
++                reasons.append(f"line '{line.source}': no tensor of the checkpoint has such a name")
++        table.check()
++
++        for target, parts in sources.items():
++            if None not in parts:
++                if sorted(parts) != list(range(len(parts))):
++                    reasons.append(f"'{target}': experts are missing, the checkpoint has {sorted(parts)}")
++                shapes[target] = (len(parts), *shapes[target])
++        table.n_vocab = shapes.get("token_embd.weight", (0,))[0]
++        if table.config.get("vocab_size", table.n_vocab) != table.n_vocab:
++            reasons.append(f"'token_embd.weight' has {table.n_vocab} rows, the configuration says vocab_size {table.config['vocab_size']}")
++        wanted = table.wanted()
++        for target, axes in wanted.items():
++            if target not in shapes:
++                reasons.append(f"'{target}' is missing: the options ask for {words(axes)}")
++            elif shapes[target] != tuple(math.prod(value for _, value in axis) for axis in axes):
++                source = next(iter(sources[target].values()))
++                reasons.append(f"'{target}' must be {words(axes)}, but '{source}' makes it {' x '.join(map(str, shapes[target]))}")
++        own = re.compile(r"blk\.\d+\.fm_own(_mat)?\..+")
++        for target in shapes:
++            if target not in wanted and not (table.options["own_blocks"] and own.fullmatch(target)):
++                reasons.append(f"'{target}' (from '{next(iter(sources[target].values()))}'): the options do not ask for this tensor, or there is no such name")
++        table.check()
++        self._n_experts = {target: len(parts) for target, parts in sources.items() if None not in parts}
++        return plan
++
++    def generate_extra_tensors(self) -> Iterable[tuple[str, Tensor]]:
++        self._plan = self.plan()   # here the names of the checkpoint are final
++        if (factors := self.table.rope_factors()) is not None:
++            yield "rope_freqs.weight", factors
++
++    def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
++        if name == "rope_freqs.weight" and name not in self._plan:
++            yield name, data_torch
++            return
++        line, bid, xid = self._plan[name]
++        for target, data in line.outputs(data_torch, bid):
++            if xid is None:
++                yield target, data
++                continue
++            parts = self._parts.setdefault(target, {})
++            parts[xid] = data
++            if len(parts) == self._n_experts[target]:
++                yield target, torch.stack([parts[i] for i in range(len(parts))])
++                del self._parts[target]
++
++    def set_gguf_parameters(self) -> None:
++        writer, options, arch = self.gguf_writer, self.table.options, self.table.architecture
++        types = {"u32": gguf.GGUFValueType.UINT32, "f32": gguf.GGUFValueType.FLOAT32, "bool": gguf.GGUFValueType.BOOL, "word": gguf.GGUFValueType.STRING}
++        writer.arch = arch
++        writer.kv_data[0][gguf.Keys.General.ARCHITECTURE].value = arch
++
++        writer.add_vocab_size(self.table.n_vocab)
++        for option in OPTIONS:
++            value, kind = options[option.name], types[option.kind]
++            if value is None:
++                continue
++            key = option.key
++            if option.name == "norm_eps" and not options["norm"].startswith("rms"):
++                key = "attention.layer_norm_epsilon"
++            if option.numbers:
++                value, kind = option.numbers[value], gguf.GGUFValueType.UINT32
++            if option.name == "rope_factors":
++                value = bool(value)
++            if option.layers == "either" and len(set(value)) == 1:
++                value = value[0]
++            if isinstance(value, list):
++                writer.add_key_value(f"{arch}.{key}", value, gguf.GGUFValueType.ARRAY, sub_type=kind)
++            else:
++                writer.add_key_value(f"{arch}.{key}", value, kind)
++            logger.info(f"gguf: {option.name}: {key} = {value}")
++        for name, (kind, value) in self.table.own_keys.items():
++            if isinstance(value, list):
++                writer.add_key_value(f"{arch}.own.{name}", value, gguf.GGUFValueType.ARRAY, sub_type=types[kind])
++            else:
++                writer.add_key_value(f"{arch}.own.{name}", value, types[kind])
++        # upstream's own names, for the programs that read sizes from the header
++        writer.add_key_length(max(options["head_size"]))
++        writer.add_value_length(max(options["head_size"]))
++        writer.add_rope_dimension_count(max(options["rope_size"]))
++        writer.add_file_type(self.ftype)
++
++    def get_vocab_base_pre(self, tokenizer) -> str:
++        """The rules that cut a text before the merges. The converter recognises them by what they do to one text; for a tokenizer that nobody recognised yet the table names the rules, and whole texts must prove it."""
++        given = self.table.vocabulary.get("pre")
++        try:
++            known = super().get_vocab_base_pre(tokenizer)
++        except NotImplementedError:
++            if given is None:
++                raise
++            return given
++        if given not in (None, known):
++            raise Refused([f'vocabulary: "pre" is \'{given}\', but this tokenizer is known, as \'{known}\''])
++        return known
++
++    def set_vocab(self) -> None:
++        kind = self.table.vocabulary["kind"]
++        {"gpt2": self._set_vocab_gpt2, "sentencepiece": self._set_vocab_sentencepiece, "llama_hf": self._set_vocab_llama_hf, "none": self._set_vocab_none}[kind]()
++        if "add_space_prefix" in self.table.vocabulary:
++            self.gguf_writer.add_add_space_prefix(self.table.vocabulary["add_space_prefix"])
+diff --git a/convert_hf_to_gguf.py b/convert_hf_to_gguf.py
+index 254c5fa..9d3e217 100755
+--- a/convert_hf_to_gguf.py
++++ b/convert_hf_to_gguf.py
+@@ -179,6 +179,11 @@ def parse_args() -> argparse.Namespace:
+         ),
+     )
+ 
++    parser.add_argument(
++        "--fm-table", type=Path, default=None,
++        help="table (JSON) that says what the model's configuration and tensors mean: converts to the architecture fm-composed, whatever the model's class is. Default: fm-table.json in the model's folder, if there is one.",
++    )
++
+     args = parser.parse_args()
+     if not args.print_supported_models and args.model is None:
+         parser.error("the following arguments are required: model")
+@@ -258,6 +263,11 @@ def main() -> None:
+         hparams = ModelBase.load_hparams(dir_model, is_mistral_format)
+         if not is_mistral_format:
+             model_architecture = get_model_architecture(hparams, model_type)
++            if args.fm_table is not None or (dir_model / "fm-table.json").is_file():
++                from conversion.fm_composed import FmComposedModel
++                FmComposedModel.table_file = args.fm_table
++                logger.info(f"Model architecture: {model_architecture}, converted by a table")
++                model_architecture = "FmComposed"
+             logger.info(f"Model architecture: {model_architecture}")
+             try:
+                 model_class = get_model_class(model_architecture, mmproj=(model_type == ModelType.MMPROJ))
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index 530e255..0824d3b 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -809,6 +809,7 @@ class MODEL_ARCH(IntEnum):
+     INKLING2         = auto()
+     INKLING2_LOOP    = auto()
+     DOMYN_EDGE       = auto()
++    FM_COMPOSED      = auto()
+ 
+ 
+ class VISION_PROJECTOR_TYPE(IntEnum):
+@@ -1853,6 +1854,7 @@ MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
+     MODEL_ARCH.INKLING2:         "inkling2",
+     MODEL_ARCH.INKLING2_LOOP:    "inkling2_loop",
+     MODEL_ARCH.DOMYN_EDGE:       "domynedge",
++    MODEL_ARCH.FM_COMPOSED:      "fm-composed",
+ }
+ 
+ VISION_PROJECTOR_TYPE_NAMES: dict[VISION_PROJECTOR_TYPE, str] = {
+@@ -7670,6 +7672,41 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.FFN_GATE,
+         MODEL_TENSOR.OUTPUT_NORM,
+     ],
++    MODEL_ARCH.FM_COMPOSED: [
++        MODEL_TENSOR.TOKEN_EMBD,
++        MODEL_TENSOR.TOKEN_EMBD_NORM,
++        MODEL_TENSOR.OUTPUT_NORM,
++        MODEL_TENSOR.OUTPUT,
++        MODEL_TENSOR.ROPE_FREQS,
++        MODEL_TENSOR.ATTN_NORM,
++        MODEL_TENSOR.ATTN_POST_NORM,
++        MODEL_TENSOR.ATTN_Q,
++        MODEL_TENSOR.ATTN_K,
++        MODEL_TENSOR.ATTN_V,
++        MODEL_TENSOR.ATTN_OUT,
++        MODEL_TENSOR.ATTN_Q_NORM,
++        MODEL_TENSOR.ATTN_K_NORM,
++        MODEL_TENSOR.ATTN_GATE,
++        MODEL_TENSOR.ATTN_SINKS,
++        MODEL_TENSOR.FFN_NORM,
++        MODEL_TENSOR.FFN_POST_NORM,
++        MODEL_TENSOR.FFN_GATE,
++        MODEL_TENSOR.FFN_UP,
++        MODEL_TENSOR.FFN_DOWN,
++        MODEL_TENSOR.FFN_GATE_INP,
++        MODEL_TENSOR.FFN_EXP_PROBS_B,
++        MODEL_TENSOR.FFN_GATE_EXP,
++        MODEL_TENSOR.FFN_UP_EXP,
++        MODEL_TENSOR.FFN_DOWN_EXP,
++        MODEL_TENSOR.FFN_POST_EXP_NORM,
++        MODEL_TENSOR.MOE_LATENT_DOWN,
++        MODEL_TENSOR.MOE_LATENT_UP,
++        MODEL_TENSOR.FFN_GATE_INP_SHEXP,
++        MODEL_TENSOR.FFN_GATE_SHEXP,
++        MODEL_TENSOR.FFN_UP_SHEXP,
++        MODEL_TENSOR.FFN_DOWN_SHEXP,
++        MODEL_TENSOR.FFN_POST_SHEXP_NORM,
++    ],
+ }
+ 
+ # tensors that will not be serialized
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index d6bde6f..4f6e573 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -197,6 +197,9 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+     { LLM_ARCH_INKLING2,         "inkling2"         },
+     { LLM_ARCH_INKLING2_LOOP,    "inkling2_loop"    },
+     { LLM_ARCH_DOMYN_EDGE,       "domynedge"        },
++#define FM_ARCH(ID, NAME, CLASS) { LLM_ARCH_##ID, NAME },
++#include "models/fm-archs.def"
++#undef FM_ARCH
+     { LLM_ARCH_UNKNOWN,          "(unknown)"        },
+ };
+ 
+@@ -983,6 +986,8 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+     { LLM_TENSOR_ATTN_V_GATE,                            "blk.%d.attn_v_gate" },
+     { LLM_TENSOR_ATTN_V_EXPS,                            "blk.%d.attn_v_exps" },
+     { LLM_TENSOR_OUTPUT_LEXICAL,                         "output" },
++    { LLM_TENSOR_FM_OWN,                                 "blk.%d.fm_own" },
++    { LLM_TENSOR_FM_OWN_MAT,                             "blk.%d.fm_own_mat" },
+ };
+ 
+ // declare information about the model weight tensors:
+@@ -1432,6 +1437,9 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+     {LLM_TENSOR_ATTN_V_GATE,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_ATTN_V_EXPS,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT_ID}},
+     {LLM_TENSOR_OUTPUT_LEXICAL,             {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_GET_ROWS}},
++
++    {LLM_TENSOR_FM_OWN,                     {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_FM_OWN_MAT,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+ };
+ 
+ LLM_KV::LLM_KV(llm_arch arch, const char * suffix) : arch(arch), suffix(suffix) {}
+@@ -1653,6 +1661,9 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
+         case LLM_ARCH_RAON1_MINI:
+         case LLM_ARCH_QWEN3TTS:
+         case LLM_ARCH_LIMITE:
++#define FM_ARCH(ID, NAME, CLASS) case LLM_ARCH_##ID:
++#include "models/fm-archs.def"
++#undef FM_ARCH
+             return false;
+         default:
+             return true;
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index a6b6bff..d671787 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -201,6 +201,9 @@ enum llm_arch {
+     LLM_ARCH_INKLING2,
+     LLM_ARCH_INKLING2_LOOP,
+     LLM_ARCH_DOMYN_EDGE,
++#define FM_ARCH(ID, NAME, CLASS) LLM_ARCH_##ID,
++#include "models/fm-archs.def"
++#undef FM_ARCH
+     LLM_ARCH_UNKNOWN,
+ };
+ 
+@@ -986,6 +989,8 @@ enum llm_tensor {
+     LLM_TENSOR_ATTN_V_GATE,
+     LLM_TENSOR_ATTN_V_EXPS,
+     LLM_TENSOR_OUTPUT_LEXICAL, // Clef: Maps to the same tensor as LLM_TENSOR_OUTPUT but uses GET_ROWS operation
++    LLM_TENSOR_FM_OWN,     // fm-composed: weights of a block that an inheriting file adds, any suffix, for sums and products
++    LLM_TENSOR_FM_OWN_MAT, // fm-composed: the same, for matrix products
+ };
+ 
+ 
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 167a136..719c6b9 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2769,7 +2769,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         //       ggml_prec_set_src(experts, GGML_PREC_BF16, 1);
+         //       the amax op cannot be split across devices, so these architectures are denied -sm tensor [TAG_MOE_AMAX_SCALE]
+         //       ref: https://github.com/ggml-org/llama.cpp/pull/30656#issuecomment-6269597922
+-        const bool use_amax = llm_arch_mmid_down_bf16(arch) && prec_policy.get_src1(down_exps) != GGML_PREC_BF16;
++        const bool use_amax = (llm_arch_mmid_down_bf16(arch) || hparams.expert_f16_guard) && prec_policy.get_src1(down_exps) != GGML_PREC_BF16;
+ 
+         llm_graph_amax_src1 amax_src1 = { nullptr, nullptr };
+ 
+@@ -2801,8 +2801,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+     }
+ 
+     // an expert output can be scaled by a norm weight, then normalized, before the router weights apply
+-    // ergo: each expert has its own norm weight [n_embd, n_expert], applied after the norm
+-    if (post_exp_norm && arch != LLM_ARCH_ERGO) {
++    // or each expert has its own norm weight [n_embd, n_expert], applied after the norm
++    if (post_exp_norm && post_exp_norm->ne[1] == 1) {
+         experts = ggml_mul(ctx0, experts, post_exp_norm);
+         experts = ggml_rms_norm(ctx0, experts, post_exp_norm_eps);
+         cb(experts, "ffn_moe_post_exp_norm", il);
+diff --git a/src/llama-hparams.cpp b/src/llama-hparams.cpp
+index 7117e07..e1ed123 100644
+--- a/src/llama-hparams.cpp
++++ b/src/llama-hparams.cpp
+@@ -139,6 +139,9 @@ uint32_t llama_hparams::n_embd_out() const {
+ 
+ uint32_t llama_hparams::n_embd_head_k(uint32_t il) const {
+     if (il < n_layer_all) {
++        if (n_embd_head_arr[il] > 0) {
++            return n_embd_head_arr[il];
++        }
+         return is_swa(il) ? n_embd_head_k_swa : n_embd_head_k_full;
+     }
+ 
+@@ -147,6 +150,9 @@ uint32_t llama_hparams::n_embd_head_k(uint32_t il) const {
+ 
+ uint32_t llama_hparams::n_embd_head_v(uint32_t il) const {
+     if (il < n_layer_all) {
++        if (n_embd_head_arr[il] > 0) {
++            return n_embd_head_arr[il];
++        }
+         return is_swa(il) ? n_embd_head_v_swa : n_embd_head_v_full;
+     }
+ 
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index 5a6e3e7..45e0e8a 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -94,6 +94,9 @@ struct llama_hparams {
+     uint32_t n_embd_head_k_swa;
+     uint32_t n_embd_head_v_swa;
+ 
++    // one head size per layer, for keys and values, when the two kinds of layers above are not enough. 0 = the values above
++    std::array<uint32_t, LLAMA_MAX_LAYERS> n_embd_head_arr = {};
++
+     // different RoPE dimensions for full_attention and SWA layers
+     uint32_t n_rot_full;
+     uint32_t n_rot_swa;
+@@ -138,6 +141,7 @@ struct llama_hparams {
+     float    expert_weights_scale = 0.0f;
+     bool     expert_weights_norm  = false;
+     bool     router_bias_on_logits = false;
++    bool     expert_f16_guard      = false; // what llm_arch_mmid_down_bf16() says for an architecture, said by the file
+     float    relu_clamp = 0.0f;
+     float    expert_weights_norm_eps = 0.0f; // > 0: weights / (sum + eps), else the sum is clamped
+     bool     expert_router_f32    = false;   // compute the router logits in F32
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 129bb6d..3e7e76d 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -2299,7 +2299,7 @@ ggml_tensor * llama_kv_cache::build_rope_shift(
+ 
+         return ggml_rope_ext_inplace(ctx, k_rope,
+                 shift, rp.factors, rp.n_rot, rope_type, rp.n_ctx_orig, rp.freq_base, rp.freq_scale,
+-                rp.ext_factor, rp.attn_factor, rp.beta_fast, rp.beta_slow);
++                rp.ext_factor, rp.attn_factor*rp.shift_factor, rp.beta_fast, rp.beta_slow);
+     }
+ 
+     // convert to f32 -> RoPE -> convert back, on whole rows as a head is not always a multiple of the block size
+@@ -2317,7 +2317,7 @@ ggml_tensor * llama_kv_cache::build_rope_shift(
+ 
+     tmp = ggml_rope_ext(ctx, tmp,
+             shift, rp.factors, rp.n_rot, rope_type, rp.n_ctx_orig, rp.freq_base, rp.freq_scale,
+-            rp.ext_factor, rp.attn_factor, rp.beta_fast, rp.beta_slow);
++            rp.ext_factor, rp.attn_factor*rp.shift_factor, rp.beta_fast, rp.beta_slow);
+     if (rp.n_offs > 0) {
+         tmp = ggml_rope_set_offset(tmp, rp.n_offs);
+     }
+diff --git a/src/llama-model-saver.cpp b/src/llama-model-saver.cpp
+index c39acf1..9964d18 100644
+--- a/src/llama-model-saver.cpp
++++ b/src/llama-model-saver.cpp
+@@ -519,6 +519,18 @@ void llama_model_saver::add_kv_from_model() {
+     add_kv(LLM_KV_DENSE_2_FEAT_OUT,                  hparams.dense_2_feat_out);
+     add_kv(LLM_KV_DENSE_3_FEAT_IN,                   hparams.dense_3_feat_in);
+     add_kv(LLM_KV_DENSE_3_FEAT_OUT,                  hparams.dense_3_feat_out);
++
++    // a model that knows the keys of its file gets those back, and none of the values above that belong to other architectures
++    if (const gguf_context * keys = model->file_keys()) {
++        const std::string prefix = std::string(llm_arch_name(model->arch)) + ".";
++        for (int64_t i = gguf_get_n_kv(gguf_ctx) - 1; i >= 0; --i) {
++            const std::string key = gguf_get_key(gguf_ctx, i);
++            if (key.rfind(prefix, 0) == 0) {
++                gguf_remove_key(gguf_ctx, key.c_str());
++            }
++        }
++        gguf_set_kv(gguf_ctx, keys);
++    }
+ }
+ 
+ void llama_model_saver::add_tensors_from_model() {
+@@ -613,6 +625,15 @@ void llama_model_saver::add_tensors_from_model() {
+     for (const auto * s : scales) {
+         add_tensor(s);
+     }
++
++    // tensors that such a model keeps outside of the lists above
++    if (model->file_keys()) {
++        for (const auto & [name, tensor] : model->tensors_by_name) {
++            if (gguf_find_tensor(gguf_ctx, name.c_str()) < 0) {
++                add_tensor(tensor);
++            }
++        }
++    }
+ }
+ 
+ void llama_model_saver::save(const std::string & path_model) {
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 8c46152..7f836ab 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include "llama.h"
+ #include "models/models.h"
++#include "models/fm-composed.h"
+ 
+ #include "ggml.h"
+ #include "ggml-cpp.h"
+@@ -420,6 +421,9 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+             return new llama_model_bienenelfe1(params);
+         case LLM_ARCH_DOMYN_EDGE:
+             return new llama_model_domyn_edge(params);
++#define FM_ARCH(ID, NAME, CLASS) case LLM_ARCH_##ID: return CLASS##_create(params);
++#include "models/fm-archs.def"
++#undef FM_ARCH
+         default:
+             throw std::runtime_error(std::string("unsupported model architecture: '") + llm_arch_name(arch) + "'");
+     }
+@@ -3869,6 +3873,12 @@ std::vector<float> llama_model_decision_calibration(const struct llama_model * m
+ 
+ llama_rope_type llama_model_rope_type(const llama_model * model) {
+     switch (model->arch) {
++        // these say it with a key
++#define FM_ARCH(ID, NAME, CLASS) case LLM_ARCH_##ID:
++#include "models/fm-archs.def"
++#undef FM_ARCH
++            return model->hparams.rope_type;
++
+         // these models do not use RoPE
+         case LLM_ARCH_CLIP:
+         case LLM_ARCH_GPT2:
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 118e2a9..336d4f5 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -813,6 +813,8 @@ struct llama_rope_params {
+     float beta_fast   = 0.0f;
+     float beta_slow   = 0.0f;
+ 
++    float shift_factor = 1.0f; // a further factor on cos and sin when a cached K is turned again, whose size already has the one of its first turn
++
+     ggml_tensor * factors = nullptr;
+     ggml_tensor * k_norm  = nullptr; // K norm weight applied after RoPE, a K-shift has to undo it
+ };
+@@ -1088,6 +1090,9 @@ struct llama_model {
+     // apply Hadamard transform to the lightning indexer keys
+     virtual bool lid_k_hdmd() const { return false; }
+ 
++    // the keys "<arch>.*" as the file had them, for the models that llama_model_saver writes back with these instead of the hparams
++    virtual const gguf_context * file_keys() const { return nullptr; }
++
+     ggml_cgraph * build_graph(const llm_graph_params & params) const;
+ 
+     virtual void load_stats  (llama_model_loader & ml) = 0;
+diff --git a/src/models/fm-archs.def b/src/models/fm-archs.def
+new file mode 100644
+index 0000000..d9d845d
+--- /dev/null
++++ b/src/models/fm-archs.def
+@@ -0,0 +1,5 @@
++// The architectures whose graph is steered by the keys of the file (see fm-composed.h).
++// FM_ARCH(enumerator, name in general.architecture, class of the model)
++//
++// A new one is one line here and one file src/models/<name>.cpp that ends with FM_CREATE(class).
++FM_ARCH(FM_COMPOSED, "fm-composed", llama_model_fm_composed)
+diff --git a/src/models/fm-composed.cpp b/src/models/fm-composed.cpp
+new file mode 100644
+index 0000000..d4fdba5
+--- /dev/null
++++ b/src/models/fm-composed.cpp
+@@ -0,0 +1,1110 @@
++#include "fm-composed.h"
++
++#include "llama-impl.h"
++
++#include <algorithm>
++
++//
++// the keys
++//
++
++fm_keys::fm_keys(const llama_model_loader & ml, const std::string & arch) : ml(ml), arch(arch) {
++    asked.insert("vocab_size"); // read with the vocabulary
++
++    n_layer = num("block_count");
++}
++
++void fm_keys::stop(const std::string & name, const std::string & why) const {
++    throw std::runtime_error(format("key '%s.%s' %s", arch.c_str(), name.c_str(), why.c_str()));
++}
++
++int64_t fm_keys::find(const std::string & name, gguf_type type) {
++    asked.insert(name);
++
++    const int64_t id = gguf_find_key(ml.metadata, (arch + "." + name).c_str());
++    if (id < 0) {
++        stop(name, "is missing: every key is required, \"nothing\" is written as a value too");
++    }
++
++    const gguf_type found = gguf_get_kv_type(ml.metadata, id);
++    if (found != type) {
++        stop(name, format("has the type %s, it must be %s", gguf_type_name(found), gguf_type_name(type)));
++    }
++
++    return id;
++}
++
++int64_t fm_keys::find_list(const std::string & name, gguf_type type, bool any_length) {
++    const int64_t id = find(name, GGUF_TYPE_ARRAY);
++
++    const gguf_type found = gguf_get_arr_type(ml.metadata, id);
++    if (found != type) {
++        stop(name, format("is a list of %s, it must be one of %s", gguf_type_name(found), gguf_type_name(type)));
++    }
++
++    const size_t n = gguf_get_arr_n(ml.metadata, id);
++    if (!any_length && n != n_layer) {
++        stop(name, format("has %zu values, it must have one for each of the %u layers", n, n_layer));
++    }
++
++    return id;
++}
++
++const llama_model_kv_override * fm_keys::find_override(const std::string & name, llama_model_kv_override_type type) const {
++    const auto it = ml.kv_overrides.find(arch + "." + name);
++    if (it == ml.kv_overrides.end()) {
++        return nullptr;
++    }
++    if (it->second.tag != type) {
++        stop(name, "is overridden with a value of another type");
++    }
++    return &it->second;
++}
++
++bool fm_keys::flag(const std::string & name) {
++    const int64_t id = find(name, GGUF_TYPE_BOOL);
++    const auto * other = find_override(name, LLAMA_KV_OVERRIDE_TYPE_BOOL);
++    return other ? other->val_bool : gguf_get_val_bool(ml.metadata, id);
++}
++
++uint32_t fm_keys::num(const std::string & name) {
++    const int64_t id = find(name, GGUF_TYPE_UINT32);
++    const auto * other = find_override(name, LLAMA_KV_OVERRIDE_TYPE_INT);
++    return other ? (uint32_t) other->val_i64 : gguf_get_val_u32(ml.metadata, id);
++}
++
++float fm_keys::real(const std::string & name) {
++    const int64_t id = find(name, GGUF_TYPE_FLOAT32);
++    const auto * other = find_override(name, LLAMA_KV_OVERRIDE_TYPE_FLOAT);
++    const float res = other ? (float) other->val_f64 : gguf_get_val_f32(ml.metadata, id);
++    if (!std::isfinite(res)) {
++        stop(name, "is not a finite number");
++    }
++    return res;
++}
++
++std::string fm_keys::text(const std::string & name) {
++    const int64_t id = find(name, GGUF_TYPE_STRING);
++    const auto * other = find_override(name, LLAMA_KV_OVERRIDE_TYPE_STR);
++    return other ? other->val_str : gguf_get_val_str(ml.metadata, id);
++}
++
++int fm_keys::word(const std::string & name, const std::vector<std::string> & allowed) {
++    const std::string value = text(name);
++    const auto it = std::find(allowed.begin(), allowed.end(), value);
++    if (it == allowed.end()) {
++        std::string all;
++        for (const auto & one : allowed) {
++            all += (all.empty() ? "" : ", ") + one;
++        }
++        stop(name, format("is '%s', it must be one of: %s", value.c_str(), all.c_str()));
++    }
++    return (int) (it - allowed.begin());
++}
++
++std::vector<bool> fm_keys::flags(const std::string & name) {
++    const int64_t id = find_list(name, GGUF_TYPE_BOOL, false);
++    const auto * data = (const int8_t *) gguf_get_arr_data(ml.metadata, id);
++    std::vector<bool> res(n_layer);
++    for (uint32_t il = 0; il < n_layer; ++il) {
++        res[il] = data[il] != 0;
++    }
++    return res;
++}
++
++std::vector<uint32_t> fm_keys::nums(const std::string & name, bool or_one) {
++    const int64_t id = gguf_find_key(ml.metadata, (arch + "." + name).c_str());
++    if (or_one && id >= 0 && gguf_get_kv_type(ml.metadata, id) != GGUF_TYPE_ARRAY) {
++        return std::vector<uint32_t>(n_layer, num(name));
++    }
++    const auto * data = (const uint32_t *) gguf_get_arr_data(ml.metadata, find_list(name, GGUF_TYPE_UINT32, false));
++    return std::vector<uint32_t>(data, data + n_layer);
++}
++
++std::vector<float> fm_keys::reals(const std::string & name, bool or_one) {
++    const int64_t id = gguf_find_key(ml.metadata, (arch + "." + name).c_str());
++    if (or_one && id >= 0 && gguf_get_kv_type(ml.metadata, id) != GGUF_TYPE_ARRAY) {
++        return std::vector<float>(n_layer, real(name));
++    }
++    const auto * data = (const float *) gguf_get_arr_data(ml.metadata, find_list(name, GGUF_TYPE_FLOAT32, false));
++    return std::vector<float>(data, data + n_layer);
++}
++
++std::vector<std::string> fm_keys::texts(const std::string & name) {
++    const int64_t id = find_list(name, GGUF_TYPE_STRING, true);
++    std::vector<std::string> res;
++    for (size_t i = 0; i < gguf_get_arr_n(ml.metadata, id); ++i) {
++        res.push_back(gguf_get_arr_str(ml.metadata, id, i));
++    }
++    return res;
++}
++
++void fm_keys::finish() const {
++    const std::string prefix = arch + ".";
++    for (int64_t i = 0; i < gguf_get_n_kv(ml.metadata); ++i) {
++        const std::string key = gguf_get_key(ml.metadata, i);
++        if (key.rfind(prefix, 0) == 0 && asked.count(key.substr(prefix.size())) == 0) {
++            stop(key.substr(prefix.size()), "has no effect with the values of the other keys, or nobody knows it");
++        }
++    }
++}
++
++template <typename T>
++static T fm_largest(const std::vector<T> & values) {
++    return *std::max_element(values.begin(), values.end());
++}
++
++void llama_model_fm_composed::load_arch_hparams(llama_model_loader & ml) {
++    fm_keys keys(ml, llm_arch_name(arch));
++
++    const uint32_t n_layer = keys.n_layer;
++
++    // blocks of the file's own
++
++    {
++        const auto listed = keys.texts("compose.own_blocks");
++        fm.own_blocks = std::set<std::string>(listed.begin(), listed.end());
++        if (fm.own_blocks != own_blocks()) {
++            std::string mine;
++            for (const auto & one : own_blocks()) {
++                mine += " " + one;
++            }
++            keys.stop("compose.own_blocks", format("does not name the blocks that this architecture replaces:%s", mine.empty() ? " none" : mine.c_str()));
++        }
++    }
++
++    // sizes
++
++    hparams.n_ctx_train = keys.num("context_length");
++    hparams.n_embd      = keys.num("embedding_length");
++
++    {
++        const auto n_head    = keys.nums("attention.head_count",    true);
++        const auto n_head_kv = keys.nums("attention.head_count_kv", true);
++        const auto n_ff      = keys.nums("feed_forward_length",     true);
++        const auto head_size = keys.nums("compose.head_size");
++
++        for (uint32_t il = 0; il < n_layer; ++il) {
++            if (n_head[il] == 0 || n_head_kv[il] == 0 || n_head[il] % n_head_kv[il] != 0) {
++                keys.stop("attention.head_count_kv", format("does not divide attention.head_count in layer %u: %u, %u", il, n_head_kv[il], n_head[il]));
++            }
++            if (head_size[il] == 0) {
++                keys.stop("compose.head_size", format("is 0 in layer %u", il));
++            }
++            hparams.n_head_arr[il]      = n_head[il];
++            hparams.n_head_kv_arr[il]   = n_head_kv[il];
++            hparams.n_ff_arr[il]        = n_ff[il];
++            hparams.n_embd_head_arr[il] = head_size[il];
++        }
++
++        // the two keys of upstream are for the programs that read sizes from the header
++        for (const char * name : { "attention.key_length", "attention.value_length" }) {
++            if (keys.num(name) != fm_largest(head_size)) {
++                keys.stop(name, "is not the largest value of compose.head_size");
++            }
++        }
++    }
++
++    // norms of the stream
++
++    {
++        const int norm = keys.word("compose.norm", { "rms", "rms_no_weight", "layer", "layer_bias", "layer_no_weight" });
++        fm.norm_type   = norm < 2 ? LLM_NORM_RMS : LLM_NORM;
++        fm.norm_weight = norm == 0 || norm == 2 || norm == 3;
++        fm.norm_bias   = norm == 3;
++
++        hparams.f_norm_eps     = keys.real(fm.norm_type == LLM_NORM_RMS ? "attention.layer_norm_rms_epsilon" : "attention.layer_norm_epsilon");
++        hparams.f_norm_rms_eps = hparams.f_norm_eps; // the norms behind the experts are always RMS
++
++        fm.parallel         = keys.flag("use_parallel_residual");
++        hparams.use_par_res = fm.parallel;
++
++        const int attn = keys.word("compose.attention_norm_place", { "before", "after", "both" });
++        fm.attn_norm_before = attn != 1;
++        fm.attn_norm_after  = attn != 0;
++
++        const int ffn = keys.word("compose.ffn_norm_place", { "before", "after", "both", "shared" });
++        fm.ffn_norm_before = ffn == 0 || ffn == 2;
++        fm.ffn_norm_after  = ffn == 1 || ffn == 2;
++        fm.ffn_norm_shared = ffn == 3;
++        if (fm.ffn_norm_shared && (!fm.parallel || !fm.attn_norm_before)) {
++            keys.stop("compose.ffn_norm_place", "is 'shared', which needs use_parallel_residual = true and a norm before the attention");
++        }
++
++        fm.embd_norm = (fm_options::norm_on_embd) keys.word("compose.embedding_norm", { "none", "weight", "no_weight" });
++        if (fm.embd_norm == fm_options::FM_EMBD_NORM_WEIGHT && !fm.norm_weight) {
++            keys.stop("compose.embedding_norm", "is 'weight', but compose.norm says that norms have none");
++        }
++    }
++
++    // query, key, value
++
++    fm.qk_norm = (fm_options::qk_norm_kind) keys.word("compose.qk_norm", { "none", "head", "width" });
++    if (fm.qk_norm != fm_options::FM_QK_NORM_NONE) {
++        fm.q_norm_weight = keys.flag("compose.q_norm_weight");
++        fm.k_norm_weight = keys.flag("compose.k_norm_weight");
++    }
++
++    fm.q_bias = keys.flag("compose.q_bias");
++    fm.k_bias = keys.flag("compose.k_bias");
++    fm.v_bias = keys.flag("compose.v_bias");
++    fm.o_bias = keys.flag("compose.o_bias");
++
++    // window
++
++    hparams.n_swa = keys.num("attention.sliding_window");
++    if (hparams.n_swa > 0) {
++        const auto windowed = keys.flags("attention.sliding_window_pattern");
++        if (std::find(windowed.begin(), windowed.end(), true) == windowed.end()) {
++            keys.stop("attention.sliding_window_pattern", "names no layer: without a window attention.sliding_window is 0");
++        }
++        std::copy(windowed.begin(), windowed.end(), hparams.is_swa_impl.begin());
++        hparams.swa_type = LLAMA_SWA_TYPE_STANDARD; // a token sees itself and the n_swa - 1 before it
++    }
++
++    // rope
++
++    {
++        fm.rope_size = keys.nums("compose.rope_size");
++
++        // whether a layer with a rope is there among those without a window, and among those with one
++        bool rope_full   = false;
++        bool rope_window = false;
++        for (uint32_t il = 0; il < n_layer; ++il) {
++            if (fm.rope_size[il] % 2 != 0 || fm.rope_size[il] > hparams.n_embd_head_arr[il]) {
++                keys.stop("compose.rope_size", format("must be even and at most the size of the head, %u, in layer %u: %u", hparams.n_embd_head_arr[il], il, fm.rope_size[il]));
++            }
++            hparams.rope_pattern[il] = fm.rope_size[il] > 0;
++            if (fm.rope_size[il] > 0) {
++                (hparams.is_swa(il) ? rope_window : rope_full) = true;
++            }
++        }
++
++        const uint32_t n_rot = keys.num("rope.dimension_count");
++        if (n_rot != fm_largest(fm.rope_size)) {
++            keys.stop("rope.dimension_count", "is not the largest value of compose.rope_size");
++        }
++        hparams.n_rot_full = n_rot;
++        hparams.n_rot_swa  = n_rot;
++        hparams.rope_type  = LLAMA_ROPE_TYPE_NONE;
++
++        if (n_rot > 0) {
++            hparams.rope_type = keys.word("compose.rope_kind", { "halves", "pairs" }) == 0 ? LLAMA_ROPE_TYPE_NEOX : LLAMA_ROPE_TYPE_NORM;
++
++            if (rope_full) {
++                hparams.rope_freq_base_train = keys.real("rope.freq_base");
++            }
++            if (rope_window) {
++                hparams.rope_freq_base_train_swa = keys.real("rope.freq_base_swa");
++            }
++            if (!rope_full) {
++                hparams.rope_freq_base_train = hparams.rope_freq_base_train_swa;
++            }
++
++            // upstream's loader has already turned the word into hparams.rope_scaling_type_train
++            const int scaling = keys.word("rope.scaling.type", { "none", "linear", "yarn" });
++            if (scaling > 0) {
++                const float factor = keys.real("rope.scaling.factor");
++                if (factor <= 0.0f) {
++                    keys.stop("rope.scaling.factor", "must be above 0");
++                }
++                hparams.rope_freq_scale_train = 1.0f/factor;
++            }
++            if (scaling == 2) {
++                hparams.n_ctx_orig_yarn = keys.num ("rope.scaling.original_context_length");
++                hparams.yarn_ext_factor = keys.real("rope.scaling.yarn_ext_factor");
++                hparams.yarn_beta_fast  = keys.real("rope.scaling.yarn_beta_fast");
++                hparams.yarn_beta_slow  = keys.real("rope.scaling.yarn_beta_slow");
++            }
++            hparams.rope_attn_factor = keys.real("rope.scaling.attn_factor");
++
++            fm.rope_factors = keys.flag("compose.rope_factors");
++            if (fm.rope_factors) {
++                for (const uint32_t size : fm.rope_size) {
++                    if (size != 0 && size != n_rot) {
++                        keys.stop("compose.rope_factors", "is true, but compose.rope_size has more than one size: one tensor cannot serve both");
++                    }
++                }
++            }
++
++            fm.rope_scale_all = !rope_full;
++            if (rope_full && rope_window && (scaling > 0 || fm.rope_factors || hparams.rope_attn_factor != 1.0f)) {
++                fm.rope_scale_all = keys.word("compose.rope_scaling_layers", { "full", "all" }) == 1;
++            }
++            hparams.rope_freq_scale_train_swa = fm.rope_scale_all ? hparams.rope_freq_scale_train : 1.0f;
++        }
++    }
++
++    // attention
++
++    fm.gate  = (fm_options::gate_kind) keys.word("compose.attention_gate", { "none", "head", "number" });
++    fm.gated = fm.gate != fm_options::FM_GATE_NONE || fm.owns("attention_gate");
++    if (fm.gated) {
++        fm.gate_after_output = keys.word("compose.attention_gate_place", { "before_output", "after_output" }) == 1;
++        if (fm.gate_after_output && fm.gate == fm_options::FM_GATE_HEAD) {
++            keys.stop("compose.attention_gate_place", "is 'after_output', where there are no heads any more: a gate for each head stands before the output projection");
++        }
++    }
++    if (fm.gate != fm_options::FM_GATE_NONE) {
++        fm.gate_reads_stream = keys.word("compose.attention_gate_input", { "normed", "stream" }) == 1;
++        fm.gate_bias         = keys.flag("compose.attention_gate_bias");
++    }
++    fm.sinks = keys.flag("compose.attention_sinks");
++
++    hparams.f_attention_scale        = keys.real("attention.scale");
++    hparams.f_attn_logit_softcapping = keys.real("attn_logit_softcapping");
++    hparams.attn_soft_cap            = hparams.f_attn_logit_softcapping != 0.0f;
++
++    fm.query_scale_kind = (fm_options::query_scale) keys.word("compose.attention_scale_position", { "none", "log", "power" });
++    if (fm.query_scale_kind != fm_options::FM_QUERY_SCALE_NONE) {
++        fm.query_scale_all              = keys.word("compose.attention_scale_layers", { "no_rope", "all" }) == 1;
++        if (!fm.query_scale_all && std::find(fm.rope_size.begin(), fm.rope_size.end(), 0u) == fm.rope_size.end()) {
++            keys.stop("compose.attention_scale_layers", "is 'no_rope', but every layer has a rope");
++        }
++        hparams.n_attn_temp_floor_scale = keys.num ("attention.temperature_length");
++        hparams.f_attn_temp_scale       = keys.real("attention.temperature_scale");
++        hparams.f_attn_temp_offset      = keys.real("compose.attention_scale_offset");
++        hparams.attn_temp_pow           = fm.query_scale_kind == fm_options::FM_QUERY_SCALE_POWER;
++        if (hparams.n_attn_temp_floor_scale == 0 || hparams.f_attn_temp_scale == 0.0f) {
++            keys.stop("attention.temperature_length", "and attention.temperature_scale must not be 0: without a scale compose.attention_scale_position is 'none'");
++        }
++    }
++
++    // feed-forward
++
++    {
++        // the names of transformers; the last one is the gated unit of the open-weight models of OpenAI (gate cut at 7, up at +-7, alpha 1.702)
++        static const std::vector<std::pair<std::string, llm_ffn_op_type>> ops = {
++            { "silu",              LLM_FFN_SILU           },
++            { "gelu",              LLM_FFN_GELU_ERF       },
++            { "gelu_pytorch_tanh", LLM_FFN_GELU           },
++            { "relu",              LLM_FFN_RELU           },
++            { "relu2",             LLM_FFN_RELU_SQR       },
++            { "swiglu_oai",        LLM_FFN_SWIGLU_OAI_MOE },
++        };
++        std::vector<std::string> names;
++        for (const auto & op : ops) {
++            names.push_back(op.first);
++        }
++        fm.ffn_op          = ops[keys.word("hidden_activation", names)].second;
++        hparams.llm_ffn_op = fm.ffn_op;
++
++        fm.ffn_gate = keys.flag("compose.ffn_gate");
++        fm.ffn_bias = keys.flag("compose.ffn_bias");
++        if (fm.ffn_op == LLM_FFN_SWIGLU_OAI_MOE && !fm.ffn_gate) {
++            keys.stop("compose.ffn_gate", "is false, but hidden_activation = swiglu_oai is made of gate and up");
++        }
++
++        const auto clamp = keys.reals("swiglu_clamp_shexp", true); // the dense parts and the shared experts
++        std::copy(clamp.begin(), clamp.end(), hparams.swiglu_clamp_shexp.begin());
++        if (fm_largest(clamp) > 0.0f && !(fm.ffn_op == LLM_FFN_SILU && fm.ffn_gate)) {
++            keys.stop("swiglu_clamp_shexp", "needs hidden_activation = silu and compose.ffn_gate = true");
++        }
++
++        fm.guard_matrices = keys.flag("compose.f16_guard_matrices");
++    }
++
++    // experts
++
++    {
++        const auto listed = keys.flags("compose.expert_layers");
++        fm.expert_layers  = listed;
++        hparams.n_expert  = keys.num("expert_count");
++
++        const bool any = std::find(listed.begin(), listed.end(), true) != listed.end();
++        if (any != (hparams.n_expert > 0)) {
++            keys.stop("expert_count", "and compose.expert_layers do not agree: 0 experts and no layer with experts belong together");
++        }
++
++        for (uint32_t il = 0; il < n_layer; ++il) {
++            if (!listed[il] && hparams.n_ff_arr[il] == 0) {
++                keys.stop("feed_forward_length", format("is 0 in layer %u, which has no experts", il));
++            }
++        }
++
++        hparams.n_layer_dense_lead = std::find(listed.begin(), listed.end(), true) - listed.begin();
++
++        if (any) {
++            const auto n_used = keys.nums ("expert_used_count",          true);
++            const auto n_ff   = keys.nums ("expert_feed_forward_length", true);
++            const auto clamp  = keys.reals("swiglu_clamp_exp",           true);
++            for (uint32_t il = 0; il < n_layer; ++il) {
++                if (listed[il] && (n_used[il] == 0 || n_used[il] > hparams.n_expert || n_ff[il] == 0)) {
++                    keys.stop("expert_used_count", format("or expert_feed_forward_length cannot be right in layer %u: %u of %u experts of width %u", il, n_used[il], hparams.n_expert, n_ff[il]));
++                }
++                hparams.n_expert_used_arr[il] = n_used[il];
++                hparams.n_ff_exp_arr[il]      = n_ff[il];
++                hparams.swiglu_clamp_exp[il]  = clamp[il];
++            }
++            if (fm_largest(clamp) > 0.0f && !(fm.ffn_op == LLM_FFN_SILU && fm.ffn_gate)) {
++                keys.stop("swiglu_clamp_exp", "needs hidden_activation = silu and compose.ffn_gate = true");
++            }
++            if (fm.ffn_op == LLM_FFN_GELU_ERF || (fm.ffn_op == LLM_FFN_RELU_SQR && fm.ffn_gate)) {
++                keys.stop("hidden_activation", "is not known for experts: gelu, and relu2 with a gate, are for dense parts only");
++            }
++
++            // groups of experts, of which only some are open to a token: the ones with the largest sum of their two best scores
++            hparams.n_expert_groups = keys.num("expert_group_count");
++            if (hparams.n_expert_groups == 0) {
++                keys.stop("expert_group_count", "is 0: without groups it is 1");
++            }
++            if (hparams.n_expert_groups > 1) {
++                const uint32_t n_in_group = hparams.n_expert/hparams.n_expert_groups;
++                if (n_in_group < 2 || n_in_group*hparams.n_expert_groups != hparams.n_expert) {
++                    keys.stop("expert_group_count", format("is %u, but %u experts do not make that many equal groups of two or more", hparams.n_expert_groups, hparams.n_expert));
++                }
++                hparams.n_group_used = keys.num("expert_group_used_count");
++                if (hparams.n_group_used >= hparams.n_expert_groups || fm_largest(n_used) > n_in_group*hparams.n_group_used) {
++                    keys.stop("expert_group_used_count", format("is %u: of the %u groups of %u experts some must be closed, and the open ones must hold the %u that a token uses", hparams.n_group_used, hparams.n_expert_groups, n_in_group, fm_largest(n_used)));
++                }
++            }
++
++            hparams.expert_gating_func = keys.num("expert_gating_func");
++            if (hparams.expert_gating_func < 1 || hparams.expert_gating_func > 4) {
++                keys.stop("expert_gating_func", "must be 1 (softmax), 2 (sigmoid), 3 (softmax over the chosen scores) or 4 (square root of softplus)");
++            }
++
++            fm.router_bias_kind           = (fm_options::router_bias) keys.word("compose.router_bias", { "none", "scores", "choice_probs", "choice_logits" });
++            hparams.router_bias_on_logits = fm.router_bias_kind == fm_options::FM_ROUTER_BIAS_CHOICE_LOGITS;
++
++            hparams.expert_weights_norm  = keys.flag("expert_weights_norm");
++            hparams.expert_weights_scale = keys.real("expert_weights_scale");
++            if (hparams.expert_weights_scale == 0.0f) {
++                keys.stop("expert_weights_scale", "is 0.0: 1.0 is the value for no scale");
++            }
++
++            fm.expert_bias = keys.flag("compose.expert_bias");
++            fm.expert_norm = keys.flag("compose.expert_output_norm");
++
++            hparams.expert_f16_guard = keys.flag("compose.f16_guard_experts");
++
++            hparams.n_expert_latent = keys.num("expert_latent_length");
++            if (hparams.n_expert_latent > 0) {
++                fm.router_reads_latent = keys.word("compose.router_input", { "full", "latent" }) == 1;
++            }
++
++            hparams.n_expert_shared = keys.num("expert_shared_count");
++            if (hparams.n_expert_shared > 0) {
++                hparams.n_ff_shexp = keys.num ("expert_shared_feed_forward_length");
++                fm.shared_gate     = keys.flag("compose.shared_expert_gate");
++                fm.shared_norm     = keys.flag("compose.shared_expert_output_norm");
++                if (hparams.n_ff_shexp == 0) {
++                    keys.stop("expert_shared_feed_forward_length", "is 0, but expert_shared_count is not");
++                }
++            }
++        }
++    }
++
++    // stream and output
++
++    {
++        const float scale = keys.real("embedding_scale");
++        if (scale == 0.0f) {
++            keys.stop("embedding_scale", "is 0.0: 1.0 is the value for no scale");
++        }
++        hparams.f_embedding_scale = scale == 1.0f ? 0.0f : scale; // 0: build_inp_embd() makes no node
++
++        fm.residual = (fm_options::residual_kind) keys.word("compose.residual", { "plain", "scaled", "depth" });
++        if (fm.residual == fm_options::FM_RESIDUAL_SCALED) {
++            hparams.f_residual_scale = keys.real("residual_scale");
++        }
++        if (fm.residual == fm_options::FM_RESIDUAL_DEPTH && fm.parallel) {
++            keys.stop("compose.residual", "is 'depth', which counts one part after the other: use_parallel_residual must be false");
++        }
++
++        hparams.f_logit_scale             = keys.real("logit_scale");
++        hparams.f_final_logit_softcapping = keys.real("final_logit_softcapping");
++
++        fm.output_tied = keys.word("compose.output", { "separate", "tied" }) == 1;
++        fm.output_bias = keys.flag("compose.output_bias");
++    }
++
++    load_own_hparams(keys);
++
++    keys.finish();
++
++    // what llama_model_save_to_file() writes for this architecture
++    kept_keys.reset(gguf_init_empty());
++    gguf_set_kv(kept_keys.get(), ml.metadata);
++    for (int64_t i = gguf_get_n_kv(kept_keys.get()) - 1; i >= 0; --i) {
++        const std::string key = gguf_get_key(kept_keys.get(), i);
++        if (key.rfind(keys.arch + ".", 0) != 0) {
++            gguf_remove_key(kept_keys.get(), key.c_str());
++        }
++    }
++
++    type = LLM_TYPE_UNKNOWN;
++}
++
++//
++// the tensors
++//
++
++ggml_tensor * llama_model_fm_composed::create_tensor(const LLM_TN_IMPL & name, const std::initializer_list<int64_t> & ne, int flags) {
++    asked_tensors.insert(name.str());
++    return llama_model_base::create_tensor(name, ne, flags);
++}
++
++void llama_model_fm_composed::own_tensor(const std::string & name, int il, const std::initializer_list<int64_t> & ne, bool matrix) {
++    own_tensors[{name, il}] = create_tensor(tn(matrix ? LLM_TENSOR_FM_OWN_MAT : LLM_TENSOR_FM_OWN, name.c_str(), il), ne, 0);
++}
++
++ggml_tensor * llama_model_fm_composed::own(const std::string & name, int il) const {
++    const auto it = own_tensors.find({name, il});
++    if (it == own_tensors.end()) {
++        throw std::runtime_error(format("load_own_tensors() made no tensor '%s' for layer %d", name.c_str(), il));
++    }
++    return it->second;
++}
++
++void llama_model_fm_composed::load_arch_tensors(llama_model_loader & ml) {
++    LLAMA_LOAD_LOCALS;
++
++    // a tensor that one of the keys announces; null when it does not
++    const auto make = [&](bool wanted, const LLM_TN_IMPL & name, const std::initializer_list<int64_t> & ne) -> ggml_tensor * {
++        return wanted ? create_tensor(name, ne, 0) : nullptr;
++    };
++
++    extras.resize(n_layer);
++
++    tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
++
++    // this norm is computed where the first layer is
++    const bool embd_norm = fm.embd_norm == fm_options::FM_EMBD_NORM_WEIGHT;
++    tok_norm   = make(embd_norm,                 tn(LLM_TENSOR_TOKEN_EMBD_NORM, "weight", 0), {n_embd});
++    tok_norm_b = make(embd_norm && fm.norm_bias, tn(LLM_TENSOR_TOKEN_EMBD_NORM, "bias",   0), {n_embd});
++
++    output_norm   = make(fm.norm_weight, tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd});
++    output_norm_b = make(fm.norm_bias,   tn(LLM_TENSOR_OUTPUT_NORM, "bias"),   {n_embd});
++
++    output   = fm.output_tied ?
++        create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED) :
++        create_tensor(tn(LLM_TENSOR_OUTPUT,     "weight"), {n_embd, n_vocab}, 0);
++    output_b = make(fm.output_bias, tn(LLM_TENSOR_OUTPUT, "bias"), {n_vocab});
++
++    bool rope_freqs_made = false;
++
++    for (int i = 0; i < n_layer; ++i) {
++        auto & layer = layers[i];
++        auto & more  = extras[i];
++
++        const int64_t n_head_i = hparams.n_head(i);
++        const int64_t head     = hparams.n_embd_head_k(i);
++        const int64_t n_q      = head*n_head_i;
++        const int64_t n_kv     = head*hparams.n_head_kv(i);
++
++        // attention
++
++        layer.attn_norm        = make(fm.attn_norm_before && fm.norm_weight, tn(LLM_TENSOR_ATTN_NORM,      "weight", i), {n_embd});
++        layer.attn_norm_b      = make(fm.attn_norm_before && fm.norm_bias,   tn(LLM_TENSOR_ATTN_NORM,      "bias",   i), {n_embd});
++        layer.attn_post_norm   = make(fm.attn_norm_after  && fm.norm_weight, tn(LLM_TENSOR_ATTN_POST_NORM, "weight", i), {n_embd});
++        more .attn_post_norm_b = make(fm.attn_norm_after  && fm.norm_bias,   tn(LLM_TENSOR_ATTN_POST_NORM, "bias",   i), {n_embd});
++
++        // one matrix for the three when the file was written so, else one for each
++        layer.wqkv = create_tensor(tn(LLM_TENSOR_ATTN_QKV, "weight", i), {n_embd, n_q + 2*n_kv}, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
++        if (layer.wqkv) {
++            if (fm.q_bias != fm.k_bias || fm.q_bias != fm.v_bias) {
++                throw std::runtime_error(format("%s: query, key and value in one matrix, but only some of them have a bias", layer.wqkv->name));
++            }
++            layer.wqkv_b = make(fm.q_bias, tn(LLM_TENSOR_ATTN_QKV, "bias", i), {n_q + 2*n_kv});
++        } else {
++            layer.wq   = create_tensor(tn(LLM_TENSOR_ATTN_Q, "weight", i), {n_embd, n_q},  0);
++            layer.wk   = create_tensor(tn(LLM_TENSOR_ATTN_K, "weight", i), {n_embd, n_kv}, 0);
++            layer.wv   = create_tensor(tn(LLM_TENSOR_ATTN_V, "weight", i), {n_embd, n_kv}, 0);
++            layer.wq_b = make(fm.q_bias, tn(LLM_TENSOR_ATTN_Q, "bias", i), {n_q});
++            layer.wk_b = make(fm.k_bias, tn(LLM_TENSOR_ATTN_K, "bias", i), {n_kv});
++            layer.wv_b = make(fm.v_bias, tn(LLM_TENSOR_ATTN_V, "bias", i), {n_kv});
++        }
++        layer.wo   = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), {n_q, n_embd}, 0);
++        layer.wo_b = make(fm.o_bias, tn(LLM_TENSOR_ATTN_OUT, "bias", i), {n_embd});
++
++        const bool whole = fm.qk_norm == fm_options::FM_QK_NORM_WIDTH;
++        layer.attn_q_norm = make(fm.q_norm_weight, tn(LLM_TENSOR_ATTN_Q_NORM, "weight", i), {whole ? n_q  : head});
++        layer.attn_k_norm = make(fm.k_norm_weight, tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), {whole ? n_kv : head});
++
++        if (fm.gate != fm_options::FM_GATE_NONE) {
++            const int64_t n_gate = fm.gate == fm_options::FM_GATE_HEAD ? n_head_i : fm.gate_after_output ? n_embd : n_q;
++            layer.wqkv_gate   = create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight", i), {n_embd, n_gate}, 0);
++            layer.wqkv_gate_b = make(fm.gate_bias, tn(LLM_TENSOR_ATTN_GATE, "bias", i), {n_gate});
++        }
++
++        layer.attn_sinks = make(fm.sinks, tn(LLM_TENSOR_ATTN_SINKS, "weight", i), {n_head_i});
++
++        if (fm.rope_factors && fm.rope_size[i] > 0 && (fm.rope_scale_all || !hparams.is_swa(i))) {
++            layer.rope_freqs = create_tensor(tn(LLM_TENSOR_ROPE_FREQS, "weight", i), {n_rot/2}, rope_freqs_made ? TENSOR_DUPLICATED : 0);
++            rope_freqs_made  = true;
++        }
++
++        // feed-forward
++
++        layer.ffn_norm        = make(fm.ffn_norm_before && fm.norm_weight, tn(LLM_TENSOR_FFN_NORM,      "weight", i), {n_embd});
++        layer.ffn_norm_b      = make(fm.ffn_norm_before && fm.norm_bias,   tn(LLM_TENSOR_FFN_NORM,      "bias",   i), {n_embd});
++        layer.ffn_post_norm   = make(fm.ffn_norm_after  && fm.norm_weight, tn(LLM_TENSOR_FFN_POST_NORM, "weight", i), {n_embd});
++        more .ffn_post_norm_b = make(fm.ffn_norm_after  && fm.norm_bias,   tn(LLM_TENSOR_FFN_POST_NORM, "bias",   i), {n_embd});
++
++        if (!fm.expert_layers[i]) {
++            if (!fm.owns("ffn")) {
++                const int64_t n_ff_i = hparams.n_ff(i);
++
++                layer.ffn_gate   = make(fm.ffn_gate, tn(LLM_TENSOR_FFN_GATE, "weight", i), {n_embd, n_ff_i});
++                layer.ffn_up     = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd, n_ff_i}, 0);
++                layer.ffn_down   = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {n_ff_i, n_embd}, 0);
++                layer.ffn_gate_b = make(fm.ffn_bias && fm.ffn_gate, tn(LLM_TENSOR_FFN_GATE, "bias", i), {n_ff_i});
++                layer.ffn_up_b   = make(fm.ffn_bias,                tn(LLM_TENSOR_FFN_UP,   "bias", i), {n_ff_i});
++                layer.ffn_down_b = make(fm.ffn_bias,                tn(LLM_TENSOR_FFN_DOWN, "bias", i), {n_embd});
++            }
++        } else {
++            if (!fm.owns("experts")) {
++                const int64_t n_ff_exp = hparams.n_ff_exp(i);
++                const int64_t n_latent = hparams.n_expert_latent;
++                const int64_t n_inner  = n_latent > 0 ? n_latent : n_embd; // what the experts read and write
++
++                layer.ffn_gate_inp    = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP, "weight", i), {fm.router_reads_latent ? n_latent : n_embd, n_expert}, 0);
++                layer.ffn_gate_inp_b  = make(fm.router_bias_kind == fm_options::FM_ROUTER_BIAS_SCORES, tn(LLM_TENSOR_FFN_GATE_INP, "bias", i), {n_expert});
++                layer.ffn_exp_probs_b = make(fm.router_bias_kind == fm_options::FM_ROUTER_BIAS_CHOICE_PROBS || fm.router_bias_kind == fm_options::FM_ROUTER_BIAS_CHOICE_LOGITS,
++                        tn(LLM_TENSOR_FFN_EXP_PROBS_B, "bias", i), {n_expert});
++
++                // gate and up in one tensor when the file was written so
++                if (fm.ffn_gate && !fm.expert_bias) {
++                    layer.ffn_gate_up_exps = create_tensor(tn(LLM_TENSOR_FFN_GATE_UP_EXPS, "weight", i), {n_inner, 2*n_ff_exp, n_expert}, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
++                }
++                if (!layer.ffn_gate_up_exps) {
++                    layer.ffn_gate_exps = make(fm.ffn_gate, tn(LLM_TENSOR_FFN_GATE_EXPS, "weight", i), {n_inner, n_ff_exp, n_expert});
++                    layer.ffn_up_exps   = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS, "weight", i), {n_inner, n_ff_exp, n_expert}, 0);
++                }
++                layer.ffn_down_exps   = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS, "weight", i), {n_ff_exp, n_inner, n_expert}, 0);
++                layer.ffn_gate_exps_b = make(fm.expert_bias && fm.ffn_gate, tn(LLM_TENSOR_FFN_GATE_EXPS, "bias", i), {n_ff_exp, n_expert});
++                layer.ffn_up_exps_b   = make(fm.expert_bias,                tn(LLM_TENSOR_FFN_UP_EXPS,   "bias", i), {n_ff_exp, n_expert});
++                layer.ffn_down_exps_b = make(fm.expert_bias,                tn(LLM_TENSOR_FFN_DOWN_EXPS, "bias", i), {n_inner,  n_expert});
++
++                layer.ffn_post_exp_norm = make(fm.expert_norm, tn(LLM_TENSOR_FFN_POST_EXP_NORM, "weight", i), {n_inner, n_expert});
++
++                layer.ffn_latent_down = make(n_latent > 0, tn(LLM_TENSOR_FFN_LATENT_DOWN, "weight", i), {n_embd, n_latent});
++                layer.ffn_latent_up   = make(n_latent > 0, tn(LLM_TENSOR_FFN_LATENT_UP,   "weight", i), {n_latent, n_embd});
++            }
++
++            if (hparams.n_expert_shared > 0 && !fm.owns("shared_experts")) {
++                const int64_t n_ff_shexp = hparams.n_ff_shexp;
++
++                layer.ffn_gate_shexp   = make(fm.ffn_gate, tn(LLM_TENSOR_FFN_GATE_SHEXP, "weight", i), {n_embd, n_ff_shexp});
++                layer.ffn_up_shexp     = create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,   "weight", i), {n_embd, n_ff_shexp}, 0);
++                layer.ffn_down_shexp   = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP, "weight", i), {n_ff_shexp, n_embd}, 0);
++                more .ffn_gate_shexp_b = make(fm.ffn_bias && fm.ffn_gate, tn(LLM_TENSOR_FFN_GATE_SHEXP, "bias", i), {n_ff_shexp});
++                more .ffn_up_shexp_b   = make(fm.ffn_bias,                tn(LLM_TENSOR_FFN_UP_SHEXP,   "bias", i), {n_ff_shexp});
++                more .ffn_down_shexp_b = make(fm.ffn_bias,                tn(LLM_TENSOR_FFN_DOWN_SHEXP, "bias", i), {n_embd});
++
++                layer.ffn_gate_inp_shexp  = make(fm.shared_gate, tn(LLM_TENSOR_FFN_GATE_INP_SHEXP, "weight", i), {n_embd, 1});
++                layer.ffn_post_shexp_norm = make(fm.shared_norm, tn(LLM_TENSOR_FFN_POST_SHEXP_NORM, "weight", i), {n_embd});
++            }
++        }
++
++        if (fm.guard_matrices) {
++            prec_policy.set_acc(layer.wo,             GGML_PREC_BF16);
++            prec_policy.set_acc(layer.ffn_down,       GGML_PREC_BF16);
++            prec_policy.set_acc(layer.ffn_down_shexp, GGML_PREC_BF16);
++        }
++    }
++
++    load_own_tensors();
++
++    // the count at the end of the load says only that something is left over, this says what
++    for (const auto & it : ml.weights_map) {
++        const std::string & name = it.first;
++        const bool is_scale = name.size() > 5 && name.compare(name.size() - 5, 5, "scale") == 0; // comes with its weight
++        if (!is_scale && asked_tensors.count(name) == 0) {
++            throw std::runtime_error(format("tensor '%s' is in the file, but no key says that this model has it", name.c_str()));
++        }
++    }
++}
++
++llama_rope_params llama_model_fm_composed::get_rope_params(const llama_cparams & cparams, int il) const {
++    llama_rope_params res = llama_model::get_rope_params(cparams, il);
++
++    res.n_rot = fm.rope_size[il];
++
++    if (hparams.is_swa(il)) {
++        // one base for all layers follows the one that was given on the command line
++        if (hparams.rope_freq_base_train_swa == hparams.rope_freq_base_train) {
++            res.freq_base = cparams.rope_freq_base;
++        }
++
++        if (fm.rope_scale_all) {
++            res.freq_scale = cparams.rope_freq_scale;
++        } else {
++            res.freq_scale  = 1.0f;
++            res.ext_factor  = 0.0f;
++            res.attn_factor = 1.0f;
++        }
++    }
++
++    // ggml_rope_ext() puts YaRN's own factor on top of attn_factor
++    const float yarn = res.ext_factor != 0.0f ? 1.0f + 0.1f*logf(1.0f/res.freq_scale) : 1.0f;
++    res.shift_factor = 1.0f/(res.attn_factor*yarn);
++
++    return res;
++}
++
++//
++// the graph
++//
++
++std::unique_ptr<llm_graph_context> llama_model_fm_composed::build_arch_graph(const llm_graph_params & params) const {
++    auto res = std::make_unique<graph>(*this, params);
++    res->build(); // not in the constructor, where the functions of an inheriting graph are not reached
++    return res;
++}
++
++llama_model_fm_composed::graph::graph(const llama_model_fm_composed & fmodel, const llm_graph_params & params) :
++    llm_graph_context(params), fmodel(fmodel), fm(fmodel.fm) {
++}
++
++void llama_model_fm_composed::graph::build() {
++    ggml_tensor * inpL = block_embedding();
++
++    bool any_rope  = false;
++    bool any_scale = false;
++    for (int il = 0; il < n_layer; ++il) {
++        const bool has_rope = fm.rope_size[il] > 0;
++        any_rope  = any_rope  || has_rope;
++        any_scale = any_scale || (fm.query_scale_kind != fm_options::FM_QUERY_SCALE_NONE && (fm.query_scale_all || !has_rope));
++    }
++
++    inp_pos         = any_rope  ? build_inp_pos()        : nullptr;
++    inp_query_scale = any_scale ? build_inp_attn_scale() : nullptr;
++
++    if (hparams.is_swa_any()) {
++        inp_attn_iswa = build_attn_inp_kv_iswa();
++    } else {
++        inp_attn = build_attn_inp_kv();
++    }
++
++    ggml_tensor * inp_out_ids = build_inp_out_ids();
++
++    for (int il = 0; il < n_layer; ++il) {
++        const auto & layer = model.layers[il];
++        const auto & more  = fmodel.extras[il];
++
++        res->t_layer_inp[il] = inpL;
++
++        ggml_tensor * stream = inpL;
++
++        // attention
++
++        ggml_tensor * normed = stream;
++        if (fm.attn_norm_before) {
++            normed = block_norm(stream, layer.attn_norm, layer.attn_norm_b, il);
++            cb(normed, "attn_norm", il);
++        }
++
++        ggml_tensor * attn_out = block_attention(normed, stream, il);
++        cb(attn_out, "attn_out", il);
++
++        // only the rows whose logits were asked for go through the rest of the last layer
++        if (il == n_layer - 1 && inp_out_ids) {
++            attn_out = ggml_get_rows(ctx0, attn_out, inp_out_ids);
++            stream   = ggml_get_rows(ctx0, stream,   inp_out_ids);
++            if (fm.ffn_norm_shared) {
++                normed = ggml_get_rows(ctx0, normed, inp_out_ids);
++            }
++        }
++
++        if (fm.attn_norm_after) {
++            attn_out = block_norm(attn_out, layer.attn_post_norm, more.attn_post_norm_b, il);
++            cb(attn_out, "attn_post_norm", il);
++        }
++
++        ggml_tensor * ffn_inp = stream;
++        if (!fm.parallel) {
++            ffn_inp = block_residual(stream, attn_out, il, false);
++            cb(ffn_inp, "ffn_inp", il);
++        }
++
++        // feed-forward
++
++        ggml_tensor * cur = fm.ffn_norm_shared ? normed : ffn_inp;
++        if (fm.ffn_norm_before) {
++            cur = block_norm(cur, layer.ffn_norm, layer.ffn_norm_b, il);
++            cb(cur, "ffn_norm", il);
++        }
++
++        if (fm.expert_layers[il]) {
++            ggml_tensor * out = block_experts(cur, il);
++            cb(out, "ffn_moe_out", il);
++
++            if (hparams.n_expert_shared > 0) {
++                ggml_tensor * shared = block_shared_experts(cur, il);
++                cb(shared, "ffn_shexp", il);
++
++                out = ggml_add(ctx0, out, shared);
++                cb(out, "ffn_out", il);
++            }
++            cur = out;
++        } else {
++            cur = block_ffn(cur, il);
++            cb(cur, "ffn_out", il);
++        }
++
++        if (fm.ffn_norm_after) {
++            cur = block_norm(cur, layer.ffn_post_norm, more.ffn_post_norm_b, il);
++            cb(cur, "ffn_post_norm", il);
++        }
++
++        cur = block_residual(ffn_inp, cur, il, true);
++        if (fm.parallel) {
++            cur = block_residual(cur, attn_out, il, false);
++        }
++
++        cur = build_cvec(cur, il);
++        cb(cur, "l_out", il);
++
++        inpL = cur;
++    }
++
++    ggml_tensor * cur = block_norm(inpL, model.output_norm, model.output_norm_b, -1);
++    cb(cur, "result_norm", -1);
++    res->t_embd = cur;
++
++    cur = block_head(cur);
++    cb(cur, "result_output", -1);
++    res->t_logits = cur;
++
++    ggml_build_forward_expand(gf, cur);
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_embedding() {
++    ggml_tensor * cur = build_inp_embd(model.tok_embd); // with the embedding's scale
++    cb(cur, "inp_embd", -1);
++
++    if (fm.embd_norm != fm_options::FM_EMBD_NORM_NONE) {
++        cur = block_norm(cur, model.tok_norm, model.tok_norm_b, -1);
++        cb(cur, "inp_normed", -1);
++    }
++
++    return cur;
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_norm(ggml_tensor * cur, ggml_tensor * weight, ggml_tensor * bias, int il) {
++    return build_norm(cur, weight, bias, fm.norm_type, il);
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_attention(ggml_tensor * cur, ggml_tensor * stream, int il) {
++    const auto & layer = model.layers[il];
++
++    const int64_t head        = hparams.n_embd_head_k(il);
++    const int64_t n_head_i    = hparams.n_head(il);
++    const int64_t n_head_kv_i = hparams.n_head_kv(il);
++
++    // a norm over the whole width comes before the cut into heads
++    const bool whole = fm.qk_norm == fm_options::FM_QK_NORM_WIDTH;
++
++    auto [q, k, v] = build_qkv(layer, cur, head, n_head_i, head, n_head_kv_i, head, n_head_kv_i, il, !whole);
++    cb(q, "Qcur", il);
++    cb(k, "Kcur", il);
++    cb(v, "Vcur", il);
++
++    if (fm.qk_norm != fm_options::FM_QK_NORM_NONE) {
++        q = block_norm(q, layer.attn_q_norm, nullptr, il);
++        k = block_norm(k, layer.attn_k_norm, nullptr, il);
++        cb(q, "Qcur_normed", il);
++        cb(k, "Kcur_normed", il);
++    }
++
++    if (whole) {
++        q = ggml_reshape_3d(ctx0, q, head, n_head_i,    n_tokens);
++        k = ggml_reshape_3d(ctx0, k, head, n_head_kv_i, n_tokens);
++        v = ggml_reshape_3d(ctx0, v, head, n_head_kv_i, n_tokens);
++    }
++
++    if (fm.rope_size[il] > 0) {
++        q = build_rope(q, inp_pos, il);
++        k = build_rope(k, inp_pos, il);
++        cb(q, "Qcur_rope", il);
++        cb(k, "Kcur_rope", il);
++    }
++
++    q = block_query(q, il);
++
++    // a given scale, and any scale under a soft cap, is already on the query
++    const bool  on_query = hparams.f_attention_scale != 0.0f || hparams.attn_soft_cap;
++    const float kq_scale = on_query ? 1.0f : 1.0f/sqrtf(float(head));
++
++    // a gate on the heads stands between them and the output projection
++    const bool    split = fm.gated && !fm.gate_after_output;
++    ggml_tensor * wo    = split ? nullptr : layer.wo;
++    ggml_tensor * wo_b  = split ? nullptr : layer.wo_b;
++
++    ggml_tensor * out = inp_attn_iswa ?
++        build_attn(inp_attn_iswa, wo, wo_b, q, k, v, nullptr, layer.attn_sinks, nullptr, kq_scale, il) :
++        build_attn(inp_attn,      wo, wo_b, q, k, v, nullptr, layer.attn_sinks, nullptr, kq_scale, il);
++
++    if (fm.gated) {
++        out = block_attention_gate(out, cur, stream, il);
++        cb(out, "attn_gated", il);
++    }
++
++    if (split) {
++        out = build_lora_mm(layer.wo, out);
++        if (layer.wo_b) {
++            out = ggml_add(ctx0, out, layer.wo_b);
++        }
++    }
++
++    return out;
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_query(ggml_tensor * q, int il) {
++    if (inp_query_scale && (fm.query_scale_all || fm.rope_size[il] == 0)) {
++        q = ggml_mul(ctx0, q, inp_query_scale);
++        cb(q, "Qcur_scaled", il);
++    }
++
++    // the soft cap must see the scaled scores, so the scale goes on the query and not into the softmax
++    if (hparams.f_attention_scale != 0.0f) {
++        q = ggml_scale(ctx0, q, hparams.f_attention_scale);
++    } else if (hparams.attn_soft_cap) {
++        q = ggml_scale(ctx0, q, 1.0f/sqrtf(float(hparams.n_embd_head_k(il))));
++    }
++
++    return q;
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_attention_gate(ggml_tensor * out, ggml_tensor * cur, ggml_tensor * stream, int il) {
++    const auto & layer = model.layers[il];
++
++    ggml_tensor * gate = build_lora_mm(layer.wqkv_gate, fm.gate_reads_stream ? stream : cur);
++    if (layer.wqkv_gate_b) {
++        gate = ggml_add(ctx0, gate, layer.wqkv_gate_b);
++    }
++    cb(gate, "attn_gate_proj", il);
++
++    gate = ggml_sigmoid(ctx0, gate);
++    cb(gate, "attn_gate_sig", il);
++
++    if (fm.gate != fm_options::FM_GATE_HEAD) {
++        return ggml_mul(ctx0, out, gate);
++    }
++
++    const int64_t head     = hparams.n_embd_head_k(il);
++    const int64_t n_head_i = hparams.n_head(il);
++
++    out  = ggml_reshape_3d(ctx0, out,  head, n_head_i, n_tokens);
++    gate = ggml_reshape_3d(ctx0, gate, 1,    n_head_i, n_tokens);
++    out  = ggml_mul(ctx0, out, gate);
++
++    return ggml_reshape_2d(ctx0, out, head*n_head_i, n_tokens);
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_ffn(ggml_tensor * cur, int il) {
++    const auto & layer = model.layers[il];
++
++    return build_ffn(cur,
++            layer.ffn_up,   layer.ffn_up_b,
++            layer.ffn_gate, layer.ffn_gate_b,
++            layer.ffn_down, layer.ffn_down_b,
++            nullptr,
++            fm.ffn_op, fm.ffn_gate ? LLM_FFN_PAR : LLM_FFN_SEQ, il);
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_experts(ggml_tensor * cur, int il) {
++    const auto & layer = model.layers[il];
++
++    ggml_tensor * scores = nullptr; // null: build_moe_ffn() makes them from what the experts read
++    if (layer.ffn_latent_down) {
++        if (!fm.router_reads_latent) {
++            scores = build_lora_mm(layer.ffn_gate_inp, cur);
++            cb(scores, "ffn_moe_logits", il);
++        }
++        cur = build_lora_mm(layer.ffn_latent_down, cur);
++        cb(cur, "ffn_latent_down", il);
++    }
++
++    cur = build_moe_ffn(cur,
++            layer.ffn_gate_inp,  layer.ffn_gate_inp_b,
++            layer.ffn_up_exps,   layer.ffn_up_exps_b,
++            layer.ffn_gate_exps, layer.ffn_gate_exps_b,
++            layer.ffn_down_exps, layer.ffn_down_exps_b,
++            layer.ffn_exp_probs_b,
++            n_expert, hparams.n_expert_used(il),
++            fm.ffn_op,
++            hparams.expert_weights_norm,
++            hparams.expert_weights_scale,
++            (llama_expert_gating_func_type) hparams.expert_gating_func,
++            il,
++            scores,
++            layer.ffn_gate_up_exps, nullptr,
++            nullptr,
++            layer.ffn_post_exp_norm, hparams.f_norm_rms_eps);
++
++    if (layer.ffn_latent_up) {
++        cb(cur, "ffn_latent_out", il);
++        cur = build_lora_mm(layer.ffn_latent_up, cur);
++    }
++
++    return cur;
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_shared_experts(ggml_tensor * cur, int il) {
++    const auto & layer = model.layers[il];
++    const auto & more  = fmodel.extras[il];
++
++    ggml_tensor * out = build_ffn(cur,
++            layer.ffn_up_shexp,   more.ffn_up_shexp_b,
++            layer.ffn_gate_shexp, more.ffn_gate_shexp_b,
++            layer.ffn_down_shexp, more.ffn_down_shexp_b,
++            nullptr,
++            fm.ffn_op, fm.ffn_gate ? LLM_FFN_PAR : LLM_FFN_SEQ, il);
++
++    if (fm.shared_norm) {
++        out = build_norm(out, layer.ffn_post_shexp_norm, nullptr, LLM_NORM_RMS, il);
++    }
++
++    if (fm.shared_gate) {
++        ggml_tensor * gate = ggml_sigmoid(ctx0, build_lora_mm(layer.ffn_gate_inp_shexp, cur));
++        cb(gate, "ffn_shexp_gate", il);
++        out = ggml_mul(ctx0, out, gate);
++    }
++
++    return out;
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_residual(ggml_tensor * stream, ggml_tensor * part, int il, bool ffn) {
++    switch (fm.residual) {
++        case fm_options::FM_RESIDUAL_PLAIN:
++            break;
++        case fm_options::FM_RESIDUAL_SCALED:
++            part = ggml_scale(ctx0, part, hparams.f_residual_scale);
++            break;
++        case fm_options::FM_RESIDUAL_DEPTH:
++            {
++                const double i = 2*(il + 1) + (ffn ? 1 : 0); // the parts are counted from 2, the embedding is the first
++                part   = ggml_scale(ctx0, part,   (float) (1.0/std::sqrt(i)));
++                stream = ggml_scale(ctx0, stream, (float) std::sqrt((i - 1.0)/i));
++            } break;
++    }
++
++    // with both parts side by side the attention is added last, on the right: the card's kernels know this order of nodes
++    return fm.parallel && !ffn ? ggml_add(ctx0, stream, part) : ggml_add(ctx0, part, stream);
++}
++
++ggml_tensor * llama_model_fm_composed::graph::block_head(ggml_tensor * cur) {
++    cur = build_lora_mm(model.output, cur);
++
++    if (model.output_b) {
++        cur = ggml_add(ctx0, cur, model.output_b);
++    }
++
++    if (hparams.f_logit_scale != 1.0f) {
++        cur = ggml_scale(ctx0, cur, hparams.f_logit_scale);
++    }
++
++    const float cap = hparams.f_final_logit_softcapping;
++    if (cap != 0.0f) {
++        cur = ggml_scale(ctx0, cur, 1.0f/cap);
++        cur = ggml_tanh (ctx0, cur);
++        cur = ggml_scale(ctx0, cur, cap);
++    }
++
++    return cur;
++}
++
++FM_CREATE(llama_model_fm_composed)
+diff --git a/src/models/fm-composed.h b/src/models/fm-composed.h
+new file mode 100644
+index 0000000..01b50d7
+--- /dev/null
++++ b/src/models/fm-composed.h
+@@ -0,0 +1,219 @@
++#pragma once
++
++#include "models.h"
++
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++
++//
++// fm-composed: one model file for every new combination of known blocks
++//
++// The file says what the graph looks like, with keys that are all required (<arch>.compose.*, and upstream's own key where one has the meaning).
++// Nothing here knows a model by its name. An architecture with one block of its own inherits from this one, replaces the function of that block
++// and is registered with one line in fm-archs.def.
++//
++
++// Reads the keys of such a file. Every key that is asked for must be there, with the right type; a key of this architecture that nobody asked
++// for is a mistake too. Each refusal names the key.
++struct fm_keys {
++    fm_keys(const llama_model_loader & ml, const std::string & arch);
++
++    bool        flag(const std::string & name);
++    uint32_t    num (const std::string & name);
++    float       real(const std::string & name);
++    std::string text(const std::string & name);
++
++    // one of the allowed words, as its place in the list
++    int word(const std::string & name, const std::vector<std::string> & allowed);
++
++    // one value for each layer
++    std::vector<bool>     flags(const std::string & name);
++    std::vector<uint32_t> nums (const std::string & name, bool or_one = false); // or_one: one number may stand for all layers
++    std::vector<float>    reals(const std::string & name, bool or_one = false);
++
++    // a list of any length
++    std::vector<std::string> texts(const std::string & name);
++
++    [[noreturn]] void stop(const std::string & name, const std::string & why) const;
++
++    // stops at a key of this architecture that nobody asked for
++    void finish() const;
++
++    const llama_model_loader & ml;
++    const std::string          arch;
++    uint32_t                   n_layer = 0; // length of the lists
++
++private:
++    int64_t find(const std::string & name, gguf_type type);
++    int64_t find_list(const std::string & name, gguf_type type, bool any_length);
++
++    const llama_model_kv_override * find_override(const std::string & name, llama_model_kv_override_type type) const;
++
++    std::set<std::string> asked;
++};
++
++// what the keys say, for the parts of the graph that llama_hparams has no field for
++struct fm_options {
++    enum norm_on_embd  { FM_EMBD_NORM_NONE, FM_EMBD_NORM_WEIGHT, FM_EMBD_NORM_NO_WEIGHT };
++    enum qk_norm_kind  { FM_QK_NORM_NONE, FM_QK_NORM_HEAD, FM_QK_NORM_WIDTH };
++    enum gate_kind     { FM_GATE_NONE, FM_GATE_HEAD, FM_GATE_NUMBER };
++    enum query_scale   { FM_QUERY_SCALE_NONE, FM_QUERY_SCALE_LOG, FM_QUERY_SCALE_POWER };
++    enum router_bias   { FM_ROUTER_BIAS_NONE, FM_ROUTER_BIAS_SCORES, FM_ROUTER_BIAS_CHOICE_PROBS, FM_ROUTER_BIAS_CHOICE_LOGITS };
++    enum residual_kind { FM_RESIDUAL_PLAIN, FM_RESIDUAL_SCALED, FM_RESIDUAL_DEPTH };
++
++    // norms of the stream
++    llm_norm_type norm_type        = LLM_NORM_RMS;
++    bool          norm_weight      = false;
++    bool          norm_bias        = false;
++    bool          attn_norm_before = false;
++    bool          attn_norm_after  = false;
++    bool          ffn_norm_before  = false;
++    bool          ffn_norm_after   = false; // with neither the feed-forward part reads the normed input of the attention or, after a norm behind the attention, the stream
++    bool          ffn_norm_shared  = false;
++    norm_on_embd  embd_norm        = FM_EMBD_NORM_NONE;
++    bool          parallel         = false;
++
++    // query, key, value
++    qk_norm_kind qk_norm       = FM_QK_NORM_NONE;
++    bool         q_norm_weight = false;
++    bool         k_norm_weight = false;
++    bool         q_bias        = false;
++    bool         k_bias        = false;
++    bool         v_bias        = false;
++    bool         o_bias        = false;
++
++    // attention
++    bool        gated             = false; // a gate of the file's own counts too
++    gate_kind   gate              = FM_GATE_NONE;
++    bool        gate_after_output = false;
++    bool        gate_reads_stream = false;
++    bool        gate_bias         = false;
++    bool        sinks             = false;
++    query_scale query_scale_kind  = FM_QUERY_SCALE_NONE;
++    bool        query_scale_all   = false; // false: only the layers without rope
++
++    // rope
++    std::vector<uint32_t> rope_size;              // numbers of each head that turn, for each layer
++    bool                  rope_factors   = false; // a tensor divides the frequencies
++    bool                  rope_scale_all = true;  // false: scaling and factors only in the layers without window
++
++    // feed-forward and experts
++    llm_ffn_op_type   ffn_op           = LLM_FFN_NONE;
++    bool              ffn_gate         = false;
++    bool              ffn_bias         = false;
++    std::vector<bool> expert_layers;
++    router_bias       router_bias_kind = FM_ROUTER_BIAS_NONE;
++    bool              router_reads_latent = false;
++    bool              expert_bias      = false;
++    bool              expert_norm      = false;
++    bool              guard_matrices   = false; // wo and the last matrices of the feed-forward parts add up in more than 16 bits
++    bool              shared_gate      = false;
++    bool              shared_norm      = false;
++
++    // stream and output
++    residual_kind residual    = FM_RESIDUAL_PLAIN;
++    bool          output_tied = false;
++    bool          output_bias = false;
++
++    std::set<std::string> own_blocks; // the blocks that the file of an architecture of its own replaces
++
++    bool owns(const std::string & block) const {
++        return own_blocks.count(block) > 0;
++    }
++};
++
++struct llama_model_fm_composed : public llama_model_base {
++    llama_model_fm_composed(const llama_model_params & params) : llama_model_base(params) {}
++
++    void load_arch_hparams(llama_model_loader & ml) override;
++    void load_arch_tensors(llama_model_loader & ml) override;
++
++    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
++
++    llama_rope_params get_rope_params(const llama_cparams & cparams, int il) const override;
++
++    const gguf_context * file_keys() const override { return kept_keys.get(); }
++
++    // for an architecture with a block of its own: the names of the blocks that it replaces, its keys (<arch>.own.<anything>) and its tensors
++    virtual std::set<std::string> own_blocks() const { return {}; }
++    virtual void load_own_hparams(fm_keys & /*keys*/) {}
++    virtual void load_own_tensors() {}
++
++    // for load_own_tensors(): blk.<il>.fm_own.<name>, for a product number by number (or a sum), or blk.<il>.fm_own_mat.<name>, a matrix for build_lora_mm()
++    void own_tensor(const std::string & name, int il, const std::initializer_list<int64_t> & ne, bool matrix = false);
++    // for the graph: the tensor that own_tensor() made
++    ggml_tensor * own(const std::string & name, int il) const;
++
++    // same as the one of the base, and notes the name: a tensor of the file that nobody asked for stops the load
++    ggml_tensor * create_tensor(const LLM_TN_IMPL & name, const std::initializer_list<int64_t> & ne, int flags);
++
++    struct graph;
++
++    fm_options fm;
++
++    // tensors that llama_layer has no field for
++    struct extra {
++        ggml_tensor * attn_post_norm_b = nullptr;
++        ggml_tensor * ffn_post_norm_b  = nullptr;
++        ggml_tensor * ffn_up_shexp_b   = nullptr;
++        ggml_tensor * ffn_gate_shexp_b = nullptr;
++        ggml_tensor * ffn_down_shexp_b = nullptr;
++    };
++    std::vector<extra> extras;
++
++private:
++    std::map<std::pair<std::string, int>, ggml_tensor *> own_tensors;
++
++    std::set<std::string> asked_tensors;
++    gguf_context_ptr      kept_keys; // the keys of this architecture as they were read, to save the model again
++};
++
++struct llama_model_fm_composed::graph : public llm_graph_context {
++    graph(const llama_model_fm_composed & fmodel, const llm_graph_params & params);
++
++    // the whole graph: it calls the blocks below, layer by layer
++    void build();
++
++    // The blocks. cur: what the block reads; stream: the input of the layer before its norm; il: the layer.
++    // The names of the compared points are given by build(), a block names only what it makes inside.
++    virtual ggml_tensor * block_embedding     ();
++    virtual ggml_tensor * block_norm          (ggml_tensor * cur, ggml_tensor * weight, ggml_tensor * bias, int il);
++    virtual ggml_tensor * block_attention     (ggml_tensor * cur, ggml_tensor * stream, int il);
++    virtual ggml_tensor * block_query         (ggml_tensor * q, int il);                                            // the scales of the query, after norm and rope
++    virtual ggml_tensor * block_attention_gate(ggml_tensor * out, ggml_tensor * cur, ggml_tensor * stream, int il); // out: the heads side by side, or the output of wo
++    virtual ggml_tensor * block_ffn           (ggml_tensor * cur, int il);                                          // the dense part
++    virtual ggml_tensor * block_experts       (ggml_tensor * cur, int il);                                          // without the shared ones
++    virtual ggml_tensor * block_shared_experts(ggml_tensor * cur, int il);
++    virtual ggml_tensor * block_residual      (ggml_tensor * stream, ggml_tensor * part, int il, bool ffn);
++    virtual ggml_tensor * block_head          (ggml_tensor * cur);                                                  // the normed stream -> the logits
++
++    const llama_model_fm_composed & fmodel;
++    const fm_options              & fm;
++
++    // inputs, made once; a pointer is null when no layer needs it
++    ggml_tensor                  * inp_pos         = nullptr;
++    ggml_tensor                  * inp_query_scale = nullptr;
++    llm_graph_input_attn_kv      * inp_attn        = nullptr; // no layer has a window
++    llm_graph_input_attn_kv_iswa * inp_attn_iswa   = nullptr; // some layer has one
++};
++
++// for the class of an architecture with a block of its own: its graph is the struct GRAPH
++#define FM_GRAPH(GRAPH) \
++    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override { \
++        auto res = std::make_unique<GRAPH>(*this, params); \
++        res->build(); \
++        return res; \
++    }
++
++// one for each line of fm-archs.def
++#define FM_ARCH(ID, NAME, CLASS) llama_model * CLASS##_create(const llama_model_params & params);
++#include "fm-archs.def"
++#undef FM_ARCH
++
++// the last line of the file of each of them
++#define FM_CREATE(MODEL) \
++    llama_model * MODEL##_create(const llama_model_params & params) { \
++        return new MODEL(params); \
++    }
+diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
+index 98713f1..d23111a 100644
+--- a/tests/test-llama-archs.cpp
++++ b/tests/test-llama-archs.cpp
+@@ -329,7 +329,150 @@ struct kv_writer {
+     }
+ };
+ 
++// the general graph has a required key for every choice, and choices that exclude each other: two files that use most of the values between them
++static gguf_context_ptr get_gguf_ctx_composed(const llm_arch arch, const bool moe, const uint32_t n_layer_min) {
++    gguf_context_ptr ret(gguf_init_empty());
++    gguf_context * ctx = ret.get();
++
++    const uint32_t    n_layer = std::max(uint32_t(4), n_layer_min);
++    const std::string prefix  = std::string(llama_arch_name(arch)) + ".";
++
++    const auto num  = [&](const char * name, uint32_t     value) { gguf_set_val_u32 (ctx, (prefix + name).c_str(), value); };
++    const auto real = [&](const char * name, float        value) { gguf_set_val_f32 (ctx, (prefix + name).c_str(), value); };
++    const auto flag = [&](const char * name, bool         value) { gguf_set_val_bool(ctx, (prefix + name).c_str(), value); };
++    const auto word = [&](const char * name, const char * value) { gguf_set_val_str (ctx, (prefix + name).c_str(), value); };
++
++    // one value for each layer, the four given ones over and over
++    const auto nums = [&](const char * name, const std::vector<uint32_t> & four) {
++        std::vector<uint32_t> all;
++        for (uint32_t il = 0; il < n_layer; il++) {
++            all.push_back(four[il % four.size()]);
++        }
++        gguf_set_arr_data(ctx, (prefix + name).c_str(), GGUF_TYPE_UINT32, all.data(), all.size());
++    };
++    const auto flags = [&](const char * name, const std::vector<int8_t> & four) {
++        std::vector<int8_t> all;
++        for (uint32_t il = 0; il < n_layer; il++) {
++            all.push_back(four[il % four.size()]);
++        }
++        gguf_set_arr_data(ctx, (prefix + name).c_str(), GGUF_TYPE_BOOL, all.data(), all.size());
++    };
++
++    gguf_set_val_str(ctx, "general.architecture", llama_arch_name(arch));
++    gguf_set_val_str(ctx, "tokenizer.ggml.model", "no_vocab");
++    gguf_set_arr_str(ctx, (prefix + "compose.own_blocks").c_str(), nullptr, 0);
++
++    // sizes
++    num ("vocab_size",                 128);
++    num ("context_length",             256);
++    num ("embedding_length",           256);
++    num ("block_count",                n_layer);
++    num ("feed_forward_length",        384);
++    nums("attention.head_count",       moe ? std::vector<uint32_t>{4} : std::vector<uint32_t>{4, 2, 4, 2});
++    nums("attention.head_count_kv",    moe ? std::vector<uint32_t>{2} : std::vector<uint32_t>{2, 2, 4, 1});
++    nums("compose.head_size",          moe ? std::vector<uint32_t>{64} : std::vector<uint32_t>{64, 64, 32, 96});
++    num ("attention.key_length",       moe ? 64 : 96);
++    num ("attention.value_length",     moe ? 64 : 96);
++
++    // norms
++    word("compose.norm",                 moe ? "rms"  : "layer_bias");
++    real(moe ? "attention.layer_norm_rms_epsilon" : "attention.layer_norm_epsilon", 1e-5f);
++    word("compose.attention_norm_place", moe ? "both" : "before");
++    word("compose.ffn_norm_place",       moe ? "both" : "shared");
++    flag("use_parallel_residual",        !moe);
++    word("compose.embedding_norm",       moe ? "no_weight" : "weight");
++    word("compose.qk_norm",              moe ? "head" : "width");
++    flag("compose.q_norm_weight",        true);
++    flag("compose.k_norm_weight",        !moe);
++
++    // window and rope: layers of each kind with a rope, and one without
++    num  ("attention.sliding_window",         32);
++    flags("attention.sliding_window_pattern", {1, 0, 1, 1});
++    nums ("compose.rope_size",                moe ? std::vector<uint32_t>{64, 64, 64, 0} : std::vector<uint32_t>{64, 32, 32, 0});
++    num  ("rope.dimension_count",             64);
++    word ("compose.rope_kind",                moe ? "halves" : "pairs");
++    real ("rope.freq_base",                   20000.0f);
++    real ("rope.freq_base_swa",               10000.0f);
++    word ("rope.scaling.type",                moe ? "yarn" : "linear");
++    real ("rope.scaling.factor",              2.0f);
++    if (moe) {
++        num ("rope.scaling.original_context_length", 128);
++        real("rope.scaling.yarn_ext_factor",         1.0f);
++        real("rope.scaling.yarn_beta_fast",          32.0f);
++        real("rope.scaling.yarn_beta_slow",          1.0f);
++    }
++    real ("rope.scaling.attn_factor",         moe ? 1.1f : 1.0f);
++    flag ("compose.rope_factors",             moe);
++    word ("compose.rope_scaling_layers",      moe ? "all" : "full");
++
++    // attention
++    flag("compose.q_bias",                   !moe);
++    flag("compose.k_bias",                   !moe);
++    flag("compose.v_bias",                   false);
++    flag("compose.o_bias",                   !moe);
++    word("compose.attention_gate",           moe ? "number"       : "head");
++    word("compose.attention_gate_place",     moe ? "after_output" : "before_output");
++    word("compose.attention_gate_input",     moe ? "normed"       : "stream");
++    flag("compose.attention_gate_bias",      !moe);
++    flag("compose.attention_sinks",          moe);
++    real("attention.scale",                  moe ? 0.0f : 0.1f);
++    real("attn_logit_softcapping",           moe ? 0.0f : 50.0f);
++    word("compose.attention_scale_position", moe ? "log" : "power");
++    word("compose.attention_scale_layers",   moe ? "all" : "no_rope");
++    num ("attention.temperature_length",     8);
++    real("attention.temperature_scale",      0.1f);
++    real("compose.attention_scale_offset",   1.0f);
++
++    // feed-forward
++    word("hidden_activation",          moe ? "silu" : "relu2");
++    flag("compose.ffn_gate",           moe);
++    flag("compose.ffn_bias",           !moe);
++    real("swiglu_clamp_shexp",         moe ? 4.0f : 0.0f);
++    flag("compose.f16_guard_matrices", !moe);
++
++    // experts
++    flags("compose.expert_layers", moe ? std::vector<int8_t>{0, 1, 1, 1} : std::vector<int8_t>{0});
++    num  ("expert_count",          moe ? 4 : 0);
++    if (moe) {
++        num ("expert_used_count",                 2);
++        num ("expert_group_count",                2);
++        num ("expert_group_used_count",           1);
++        nums("expert_feed_forward_length",        {64, 64, 96, 64});
++        real("swiglu_clamp_exp",                  4.0f);
++        num ("expert_gating_func",                2); // sigmoid
++        word("compose.router_bias",               "choice_logits");
++        flag("expert_weights_norm",               true);
++        real("expert_weights_scale",              1.5f);
++        flag("compose.expert_bias",               true);
++        flag("compose.expert_output_norm",        true);
++        flag("compose.f16_guard_experts",         true);
++        num ("expert_latent_length",              128);
++        word("compose.router_input",              "full");
++        num ("expert_shared_count",               1);
++        num ("expert_shared_feed_forward_length", 192);
++        flag("compose.shared_expert_gate",        true);
++        flag("compose.shared_expert_output_norm", true);
++    }
++
++    // stream and output
++    real("embedding_scale",         moe ? 1.0f : 2.0f);
++    word("compose.residual",        moe ? "depth" : "scaled");
++    if (!moe) {
++        real("residual_scale",      0.5f);
++    }
++    real("logit_scale",             moe ? 1.0f : 0.5f);
++    real("final_logit_softcapping", moe ? 0.0f : 30.0f);
++    word("compose.output",          moe ? "separate" : "tied");
++    flag("compose.output_bias",     !moe);
++
++    return ret;
++}
++
+ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const uint32_t n_layer_min = 0) {
++    if (arch == LLM_ARCH_FM_COMPOSED) {
++        return get_gguf_ctx_composed(arch, moe, n_layer_min);
++    }
++
+     gguf_context_ptr ret(gguf_init_empty());
+     kv_writer ms(arch, ret.get());
+     const uint32_t n_ctx = 256;
+@@ -1387,6 +1530,7 @@ static bool moe_implemented(const llm_arch arch) {
+         case LLM_ARCH_MISTRAL3:
+         case LLM_ARCH_LLAMA_EMBED:
+         case LLM_ARCH_K2_HORIZON:
++        case LLM_ARCH_FM_COMPOSED:
+             return true;
+         default:
+             return false;
+@@ -1394,6 +1538,9 @@ static bool moe_implemented(const llm_arch arch) {
+ }
+ 
+ static bool arch_supported(const llm_arch arch) {
++    if (strncmp(llama_arch_name(arch), "fm-", 3) == 0 && arch != LLM_ARCH_FM_COMPOSED) {
++        return false; // a file with a block of its own: only its table knows the keys and the tensors of that block
++    }
+     if (arch == LLM_ARCH_CLIP || arch == LLM_ARCH_GPTJ || arch == LLM_ARCH_UNKNOWN) {
+         return false; // These models don't have usable implementations.
+     }
+@@ -2041,6 +2188,10 @@ static int test_kv_shift(const std::string & arch_filter, const size_t seed, con
+             if (arch == LLM_ARCH_BAILINGMOE3) {
+                 GGML_ASSERT(gguf_remove_key(gguf_ctx.get(), "bailingmoe3.kda.safe_gate") >= 0);
+             }
++            if (arch == LLM_ARCH_FM_COMPOSED) {
++                // the scale of the query by the absolute position: with a step longer than the text it is the same everywhere
++                gguf_set_val_u32(gguf_ctx.get(), llama_arch_kv_name(arch, LLM_KV_ATTENTION_TEMPERATURE_LENGTH).c_str(), 1u << 20);
++            }
+ 
+             llama_model_ptr model;
+             try {

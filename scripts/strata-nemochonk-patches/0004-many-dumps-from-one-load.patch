@@ -1,0 +1,195 @@
+firemine patch 0004 for strata-nemochonk: what --dump-all and --force write, for many prompts from one load of the model
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied after 0001, 0002 and 0003 by
+scripts/build-strata-nemochonk.sh with `git apply`; the lines before the first diff are this note, which `git apply` skips. It touches engine/src/nemochonk/nc_main.cpp only.
+
+What was found (2026-12-19)
+
+  overgear's numerics check (overgear/ncnumerics.py) started the engine 48 times, 12 prompts x 2 paths x 2 runs, and 110 of the 112 seconds of a start were the load of the model: 1 h 45 of the card for two minutes of work.
+
+What it adds
+
+  --dump-list FILE   with --dump-taps DIR, in place of --ids: a line is NAME, a tab and token ids with commas between them (DIR/NAME gets what --dump-all writes), or NAME, ids and forced tokens with
+                     tabs between them (DIR/NAME gets what --force writes). Each item starts from an empty context (reset_state). The file is read and checked before the model is loaded: a name is a word
+                     of letters, digits, '_' and '-', once; exit 2 for a bad file or for any other mode beside it, exit 1 at the first item that fails. Nothing is written outside DIR.
+  --dump-all writes its two files by the same function as before, now shared by both.
+
+How it was checked
+
+  On the card: 2 runs of 5 prompts on both paths from one load give the rows that separate starts give, within the engine's own noise (overgear/ncnumerics.py runs on it). The list's parser against lists that
+  it must refuse is tested in overgear (tests/overgear/test_ncnumerics.py).
+
+diff --git a/engine/src/nemochonk/nc_main.cpp b/engine/src/nemochonk/nc_main.cpp
+index 9642641..d4fd80b 100644
+--- a/engine/src/nemochonk/nc_main.cpp
++++ b/engine/src/nemochonk/nc_main.cpp
+@@ -16,6 +16,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <deque>
++#include <filesystem>
+ #include <fstream>
+ #include <iostream>
+ #include <mutex>
+@@ -164,6 +165,9 @@ void print_usage() {
+         "                         (one token a step, or the MTP block's drafted windows with --mtp 1) and take each one in place\n"
+         "                         of the engine's own choice; write DIR/decode_top64.bin and decode_top64.json, the 64 largest\n"
+         "                         log-probabilities of the engine's own distribution at each step (same records)\n"
++        "  --dump-list FILE       With --dump-taps DIR, in place of --ids: many of the two above from one load of the model. A line\n"
++        "                         is NAME, a tab and the ids (what --dump-all writes, in DIR/NAME), or NAME, ids and forced\n"
++        "                         tokens with tabs between them (what --force writes); each starts from an empty context\n"
+         "  --bench                Run official pp/tg benchmark sweep\n"
+         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
+         "  --tg N                 Decode tokens for --bench (default: 128)\n"
+@@ -195,6 +199,16 @@ bool write_text_file(const std::string& path, const std::string& text, std::stri
+     return true;
+ }
+ 
++// --dump-all and each such line of --dump-list
++bool write_all_positions(const std::string& dir, const std::vector<NcTopRow>& rows, size_t tokens, int vocab, std::string& err) {
++    if (rows.size() != tokens) {
++        err = std::to_string(rows.size()) + " rows were written for " + std::to_string(tokens) + " tokens";
++        return false;
++    }
++    return write_top_records(dir + "/all_top64.bin", rows, err) &&
++           write_text_file(dir + "/all_top64.json", "{\"positions\": " + std::to_string(rows.size()) + ", \"k\": " + std::to_string(NC_TOP_K) + ", \"vocab\": " + std::to_string(vocab) + "}\n", err);
++}
++
+ std::string csv_of(const std::vector<int>& v) {
+     std::string s;
+     for (size_t i = 0; i < v.size(); ++i) { if (i) s += ","; s += std::to_string(v[i]); }
+@@ -250,6 +264,69 @@ int run_forced(NcEngine& eng, const NcEngineOpts& opts, const std::vector<int>&
+     return 0;
+ }
+ 
++// --dump-list (firemine's patch 0004): one line of the file, checked before the model is loaded.
++struct DumpItem {
++    std::string name;
++    std::vector<int> ids, force;   // force empty: the distribution after every token of ids
++};
++
++bool read_dump_list(const std::string& path, std::vector<DumpItem>& items, std::string& err) {
++    std::ifstream in(path);
++    if (!in) { err = "cannot read " + path; return false; }
++    std::string line;
++    for (int n = 1; std::getline(in, line); ++n) {
++        const std::string where = path + " line " + std::to_string(n);
++        if (line.empty()) continue;
++        std::vector<std::string> cells(1);
++        for (char c : line) { if (c == '\t') cells.emplace_back(); else cells.back() += c; }
++        DumpItem it;
++        it.name = cells[0];
++        bool plain = !it.name.empty();
++        for (char c : it.name) plain = plain && (std::isalnum((unsigned char)c) || c == '_' || c == '-');
++        if (!plain) { err = where + ": the name is a word of letters, digits, '_' and '-' (it names a directory)"; return false; }
++        for (const DumpItem& other : items) if (other.name == it.name) { err = where + ": the name " + it.name + " is there twice"; return false; }
++        if (cells.size() < 2 || cells.size() > 3 || !parse_csv_ints_strict(cells[1], it.ids) || (cells.size() == 3 && !parse_csv_ints_strict(cells[2], it.force))) {
++            err = where + ": NAME, a tab and token ids with commas between them, and with a second tab the forced tokens";
++            return false;
++        }
++        items.push_back(std::move(it));
++    }
++    if (items.empty()) { err = path + " names nothing to run"; return false; }
++    return true;
++}
++
++int run_dump_list(NcEngine& eng, const NcEngineOpts& opts, const std::vector<DumpItem>& items) {
++    std::string err;
++    for (const DumpItem& it : items)
++        for (const std::vector<int>* v : {&it.ids, &it.force})
++            for (int id : *v)
++                if (id < 0 || id >= eng.config().vocab_size) {
++                    std::fprintf(stderr, "ERROR --dump-list: %s names token %d, outside the vocabulary (0..%d)\n", it.name.c_str(), id, eng.config().vocab_size - 1);
++                    return 2;
++                }
++    for (const DumpItem& it : items) {
++        NcEngineOpts own = opts;
++        own.dump_taps_dir = opts.dump_taps_dir + "/" + it.name;
++        std::filesystem::create_directories(own.dump_taps_dir);
++        eng.reset_state();
++        std::vector<float> logits;
++        std::vector<NcTopRow> rows;
++        const bool read = it.force.empty();
++        if (read) { rows.reserve(it.ids.size()); eng.set_row_sink(&rows); }
++        int next_id = 0;
++        const bool done = eng.forward_tokens(it.ids.data(), (int)it.ids.size(), true, &logits, &next_id, err);
++        eng.set_row_sink(nullptr);
++        if (!done) { std::fprintf(stderr, "ERROR --dump-list %s: %s\n", it.name.c_str(), err.c_str()); return 1; }
++        if (!read) {
++            if (const int rc = run_forced(eng, own, it.force, logits)) return rc;
++        } else {
++            if (!write_all_positions(own.dump_taps_dir, rows, it.ids.size(), eng.config().vocab_size, err)) { std::fprintf(stderr, "ERROR --dump-list %s: %s\n", it.name.c_str(), err.c_str()); return 1; }
++            std::fprintf(stderr, "[nc] %s: the top-%d log-probabilities of all %zu positions\n", it.name.c_str(), NC_TOP_K, rows.size());
++        }
++    }
++    return 0;
++}
++
+ int run_info(const std::string& model_dir) {
+     NcConfig cfg;
+     std::string err;
+@@ -833,6 +910,7 @@ int main(int argc, char** argv) {
+     uint64_t seed = 42;
+     bool do_info = false, do_bench = false, do_serve = false;
+     bool dump_all = false, force_given = false;
++    std::string dump_list;
+     std::string force_csv;
+     NcHttpServerConfig http_cfg;
+     int http_port = 0;
+@@ -910,6 +988,7 @@ int main(int argc, char** argv) {
+         else if (a == "--lookup-max-t") opts.lookup_max_t = std::atoi(nx().c_str());
+         else if (a == "--dump-taps") opts.dump_taps_dir = nx();
+         else if (a == "--dump-all") dump_all = true;
++        else if (a == "--dump-list") dump_list = nx();
+         else if (a == "--force") { force_csv = nx(); force_given = true; }
+         else if (a == "--pp") pp_csv = nx();
+         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
+@@ -946,6 +1025,16 @@ int main(int argc, char** argv) {
+             }
+         }
+     }
++    std::vector<DumpItem> dump_items;
++    if (!dump_list.empty()) {
++        if (do_serve || http_port > 0 || do_bench || do_info || dump_all || force_given || !ids_csv.empty() || !chat_msg.empty() || !prompt_txt.empty() || !image_path.empty() ||
++            !opts.mmproj_path.empty() || opts.dump_taps_dir.empty() || opts.lookup_min_match > 0 || temp > 0.0f) {
++            std::fprintf(stderr, "ERROR: --dump-list goes with --dump-taps DIR and with no other mode, no --ids, --dump-all, --force, --lookup, --temp, --image or --mmproj\n");
++            return 2;
++        }
++        std::string lerr;
++        if (!read_dump_list(dump_list, dump_items, lerr)) { std::fprintf(stderr, "ERROR: --dump-list: %s\n", lerr.c_str()); return 2; }
++    }
+     if (do_info) return run_info(opts.model_dir);
+ 
+     if (num_gpus_flag > 0 && !explicit_gpu_ids) {
+@@ -1018,6 +1107,7 @@ int main(int argc, char** argv) {
+         }
+     }
+ 
++    if (!dump_items.empty()) return run_dump_list(eng, opts, dump_items);
+     if (do_serve) return run_serve(eng, opts);
+     if (http_port > 0) {
+         http_cfg.port = http_port;
+@@ -1233,20 +1323,12 @@ int main(int argc, char** argv) {
+ 
+     if (dump_all) {
+         std::string werr;
+-        if (all_rows.size() != prompt_ids.size()) {
+-            std::fprintf(stderr, "ERROR --dump-all: %zu rows were written for %zu tokens\n", all_rows.size(), prompt_ids.size());
+-            return 1;
+-        }
+-        const std::string stem = opts.dump_taps_dir + "/all_top64";
+-        if (!write_top_records(stem + ".bin", all_rows, werr) ||
+-            !write_text_file(stem + ".json",
+-                             "{\"positions\": " + std::to_string(all_rows.size()) + ", \"k\": " + std::to_string(NC_TOP_K) +
+-                             ", \"vocab\": " + std::to_string(eng.config().vocab_size) + "}\n", werr)) {
++        if (!write_all_positions(opts.dump_taps_dir, all_rows, prompt_ids.size(), eng.config().vocab_size, werr)) {
+             std::fprintf(stderr, "ERROR --dump-all: %s\n", werr.c_str());
+             return 1;
+         }
+-        std::fprintf(stderr, "[nc] Dumped the top-%d log-probabilities of all %zu positions to %s.bin\n",
+-                     NC_TOP_K, all_rows.size(), stem.c_str());
++        std::fprintf(stderr, "[nc] Dumped the top-%d log-probabilities of all %zu positions to %s/all_top64.bin\n",
++                     NC_TOP_K, all_rows.size(), opts.dump_taps_dir.c_str());
+     }
+     if (force_given) {
+         if ((int)logits.size() != eng.config().vocab_size) {

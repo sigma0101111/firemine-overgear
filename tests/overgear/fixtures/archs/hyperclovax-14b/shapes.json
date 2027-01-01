@@ -1,0 +1,16 @@
+{
+ "lm_head.weight": ["F32", [110592, 6144]],
+ "model.embed_tokens.weight": ["F32", [110592, 6144]],
+ "model.layers.{0-37}.input_layernorm.weight": ["F32", [6144]],
+ "model.layers.{0-37}.mlp.down_proj.weight": ["F32", [6144, 14336]],
+ "model.layers.{0-37}.mlp.gate_proj.weight": ["F32", [14336, 6144]],
+ "model.layers.{0-37}.mlp.up_proj.weight": ["F32", [14336, 6144]],
+ "model.layers.{0-37}.post_attention_layernorm.weight": ["F32", [6144]],
+ "model.layers.{0-37}.post_norm1.weight": ["F32", [6144]],
+ "model.layers.{0-37}.post_norm2.weight": ["F32", [6144]],
+ "model.layers.{0-37}.self_attn.k_proj.weight": ["F32", [1024, 6144]],
+ "model.layers.{0-37}.self_attn.o_proj.weight": ["F32", [6144, 6144]],
+ "model.layers.{0-37}.self_attn.q_proj.weight": ["F32", [6144, 6144]],
+ "model.layers.{0-37}.self_attn.v_proj.weight": ["F32", [1024, 6144]],
+ "model.norm.weight": ["F32", [6144]]
+}

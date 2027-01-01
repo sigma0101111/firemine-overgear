@@ -1,0 +1,884 @@
+<!doctype html>
+<html lang="it" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>firemine · Control Center</title>
+  <link rel="icon" href="/gui/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/gui/app.css">
+  <script src="/gui/overgear.js" defer></script>
+  <script src="/gui/app.js" defer></script>
+  <script src="/gui/media.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Vai al contenuto</a>
+
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-logo" viewBox="0 0 24 24">
+      <path class="fill" d="M12 2.5c1.1 3 4.9 4.9 4.9 9.4a4.9 4.9 0 0 1-9.8 0c0-2.3 1.1-3.8 2.3-4.9 0 1.9.8 3 1.9 3.4-.8-3 0-5.6.7-7.9z"/>
+      <path class="fill" d="M12 21.5l-3-3.3 3-3.3 3 3.3z"/>
+    </symbol>
+    <symbol id="i-overview" viewBox="0 0 24 24"><path d="M4 16a8 8 0 1 1 16 0"/><path d="M12 16l4.2-5.2"/><path d="M4 19.5h16"/></symbol>
+    <symbol id="i-models" viewBox="0 0 24 24"><path d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5l8 4.5 8-4.5"/></symbol>
+    <symbol id="i-matrix" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.6"/><path d="M7.5 10l3 2.5-3 2.5M12.5 15h4"/></symbol>
+    <symbol id="i-bench" viewBox="0 0 24 24"><path d="M5 20v-8M12 20V5M19 20v-5"/><path d="M3 20.5h18"/></symbol>
+    <symbol id="i-log" viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h11"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A7.8 7.8 0 0 1 9.5 4.5a7.8 7.8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path class="fill" d="M8 5.5v13l10-6.5z"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect class="fill" x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4.5M12 17.4v.2"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/></symbol>
+    <symbol id="i-ram" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 10.5v3M11 10.5v3M15 10.5v3M6 17v2.5M18 17v2.5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M4 17.5l5-4.5 4 3.5 3-2.5 4.5 4"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10.5l5-3v9l-5-3z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/></symbol>
+    <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle class="fill" cx="8.5" cy="8.5" r="1.3"/><circle class="fill" cx="15.5" cy="15.5" r="1.3"/><circle class="fill" cx="12" cy="12" r="1.3"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4.5h10a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h10"/></symbol>
+  </svg>
+
+  <div class="chrome" id="chrome">
+    <header class="topbar">
+      <div class="brand">
+        <svg class="brand-mark" aria-hidden="true"><use href="#i-logo"/></svg>
+        <div class="brand-text">
+          <span class="brand-name">firemine</span>
+          <span class="brand-sub">Control Center</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span class="chip" id="top-chip" data-state="unknown" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span><span class="chip-text">Collegamento…</span>
+        </span>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-pressed="false" title="Cambia tema">
+          <svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>
+          <span class="sr-only" id="theme-label">Tema chiaro</span>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Sezioni del Control Center">
+      <button class="tab" role="tab" type="button" id="tab-overview" data-tab="overview" aria-controls="panel-overview" aria-selected="true">
+        <svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg><span>Panoramica</span>
+      </button>
+      <button class="tab" role="tab" type="button" id="tab-models" data-tab="models" aria-controls="panel-models" aria-selected="false" tabindex="-1">
+        <svg class="icon" aria-hidden="true"><use href="#i-models"/></svg><span>Modelli</span>
+      </button>
+      <button class="tab" role="tab" type="button" id="tab-opencode" data-tab="opencode" aria-controls="panel-opencode" aria-selected="false" tabindex="-1">
+        <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg><span>opencode</span>
+      </button>
+      <button class="tab" role="tab" type="button" id="tab-matrix" data-tab="matrix" aria-controls="panel-matrix" aria-selected="false" tabindex="-1">
+        <svg class="icon" aria-hidden="true"><use href="#i-matrix"/></svg><span>Matrice</span>
+      </button>
+      <button class="tab" role="tab" type="button" id="tab-images" data-tab="images" aria-controls="panel-images" aria-selected="false" tabindex="-1">
+        <svg class="icon" aria-hidden="true"><use href="#i-image"/></svg><span>Immagini</span>
+      </button>
+      <button class="tab" role="tab" type="button" id="tab-video" data-tab="video" aria-controls="panel-video" aria-selected="false" tabindex="-1">
+        <svg class="icon" aria-hidden="true"><use href="#i-video"/></svg><span>Video</span>
+      </button>
+      <button class="tab" role="tab" type="button" id="tab-bench" data-tab="bench" aria-controls="panel-bench" aria-selected="false" tabindex="-1">
+        <svg class="icon" aria-hidden="true"><use href="#i-bench"/></svg><span>Benchmark</span>
+      </button>
+      <button class="tab" role="tab" type="button" id="tab-log" data-tab="log" aria-controls="panel-log" aria-selected="false" tabindex="-1">
+        <svg class="icon" aria-hidden="true"><use href="#i-log"/></svg><span>Log</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="banner" id="offline-banner" role="alert" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-warn"/></svg>
+    <span>Il launcher firemine non risponde. Controlla che <code>python3 -m firemine serve</code> sia ancora in esecuzione: riprovo da solo.</span>
+  </div>
+
+  <form class="banner key-banner" id="key-banner" hidden novalidate>
+    <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+    <label for="api-key">Questo launcher è protetto da una chiave API (quella di <code>api_key_file</code>): scrivila per continuare.</label>
+    <input id="api-key" type="password" autocomplete="current-password" spellcheck="false">
+    <button class="btn primary small" type="submit">Usa la chiave</button>
+  </form>
+
+  <div class="banner info-banner" id="gpu-banner" role="status" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+    <span id="gpu-banner-text"></span>
+  </div>
+
+  <section class="banner info-banner" id="og-strip" aria-label="overgear" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+  </section>
+
+  <section class="og-night" id="og-night" aria-label="overgear da solo" hidden></section>
+
+  <main id="main" class="main">
+
+    <!-- ============================== Panoramica ============================== -->
+    <section class="panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="-1">
+      <div class="overview-grid">
+
+        <article class="card card-engine" aria-labelledby="engine-title">
+          <header class="card-head">
+            <h2 id="engine-title">Motore</h2>
+            <span class="chip" id="engine-chip" data-state="unknown" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span class="chip-text">—</span></span>
+          </header>
+          <p class="help">Il <strong>motore</strong> è il programma che fa girare il modello sulla scheda video.
+            firemine ne conosce più d'uno (Strata e llama.cpp) e ne tiene acceso al massimo uno alla volta.
+            La prima volta che avvii un modello li prova tutti e poi usa sempre il più veloce. Un modello installato
+            con overgear parte invece subito, sul motore e con il contesto adottati per lui.</p>
+
+          <dl class="facts" id="engine-facts">
+            <div><dt>Motore attivo</dt><dd data-fact="engine">—</dd></div>
+            <div><dt>Modello</dt><dd data-fact="model">—</dd></div>
+            <div><dt>Acceso da</dt><dd data-fact="uptime">—</dd></div>
+            <div><dt>Porta interna</dt><dd data-fact="port">—</dd></div>
+          </dl>
+
+          <div class="callout bad" id="engine-error" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-warn"/></svg>
+            <div>
+              <p class="callout-title">Il motore si è fermato con un errore</p>
+              <p class="mono wrap" id="engine-error-text"></p>
+              <button class="link-btn" type="button" data-goto="log">Apri il Log per i dettagli</button>
+            </div>
+          </div>
+
+          <div class="callout info" id="calibration" hidden aria-live="polite">
+            <div>
+              <p class="callout-title" id="calibration-title"></p>
+              <ul class="plain-list" id="calibration-steps"></ul>
+            </div>
+          </div>
+
+          <details class="disclosure argv" id="engine-argv" hidden>
+            <summary>Comando di avvio (per esperti)</summary>
+            <p class="mono wrap" id="engine-argv-text"></p>
+          </details>
+
+          <form class="start-form" id="start-form" novalidate>
+            <div class="field">
+              <label for="start-model">Modello da avviare</label>
+              <select id="start-model"></select>
+            </div>
+            <div class="field">
+              <label for="start-engine">Motore</label>
+              <select id="start-engine">
+                <option value="">Automatico (consigliato)</option>
+              </select>
+            </div>
+            <p class="help hint" id="start-hint" aria-live="polite"></p>
+            <div class="actions">
+              <button class="btn primary" id="start-btn" type="submit">
+                <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Avvia</span>
+              </button>
+              <button class="btn danger" id="stop-btn" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Ferma</span>
+              </button>
+            </div>
+          </form>
+        </article>
+
+        <article class="card card-gpu" aria-labelledby="gpu-title">
+          <header class="card-head">
+            <h2 id="gpu-title"><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg>Scheda video (GPU)</h2>
+          </header>
+          <p class="help">La <strong>VRAM</strong> è la memoria della scheda video: il modello deve starci (tutto o in parte) per essere veloce.</p>
+          <div id="gpu-list" class="gpu-list"></div>
+          <p class="help" id="gpu-others" hidden></p>
+        </article>
+
+        <article class="card card-ram" aria-labelledby="ram-title">
+          <header class="card-head">
+            <h2 id="ram-title"><svg class="icon" aria-hidden="true"><use href="#i-ram"/></svg>Memoria di sistema (RAM)</h2>
+          </header>
+          <p class="help">La <strong>RAM</strong> è la memoria del computer. Strata ci tiene gli «esperti» del modello; llama.cpp ci mette i pesi che non entrano nella VRAM.</p>
+          <div id="ram-view"></div>
+          <p class="bar-caption" id="ram-caption">—</p>
+        </article>
+
+        <article class="card card-speed" aria-labelledby="speed-title">
+          <header class="card-head"><h2 id="speed-title">Velocità misurate</h2></header>
+          <p class="help">Token al secondo in generazione per ogni modello registrato, su ogni motore che lo può
+            far girare, misurati su questo computer. In evidenza il motore che firemine avvia: il più veloce, o quello
+            adottato da overgear per il modello.</p>
+          <p class="help scroll-hint">Scorri la tabella verso destra per vedere tutti i motori.</p>
+          <div class="table-wrap" tabindex="0" role="region" aria-label="Velocità misurate per modello e motore">
+            <table class="data-table" id="speed-table">
+              <caption class="sr-only">Modelli e motori: velocità di decodifica misurate su questo computer</caption>
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="card card-system" aria-labelledby="system-title">
+          <header class="card-head"><h2 id="system-title">Sistema</h2></header>
+          <dl class="facts" id="system-facts">
+            <div><dt>Processore</dt><dd data-fact="cpu">—</dd></div>
+            <div><dt>Thread</dt><dd data-fact="threads">—</dd></div>
+            <div><dt>ROCm <span class="term">(i driver di calcolo AMD)</span></dt><dd data-fact="rocm">—</dd></div>
+            <div><dt>Strata compilato</dt><dd data-fact="build-strata">—</dd></div>
+            <div><dt>Strata Inkling compilato</dt><dd data-fact="build-strata-inkling">—</dd></div>
+            <div><dt>Strata Qwen4 compilato</dt><dd data-fact="build-strata-q4">—</dd></div>
+            <div><dt>Strata Mistral 5 compilato</dt><dd data-fact="build-strata-nemochonk">—</dd></div>
+            <div><dt>llama.cpp Vulkan compilato</dt><dd data-fact="build-llama-vulkan">—</dd></div>
+            <div><dt>llama.cpp HIP compilato</dt><dd data-fact="build-llama-hip">—</dd></div>
+            <div><dt>llama.cpp next Vulkan compilato</dt><dd data-fact="build-llama-next-vulkan">—</dd></div>
+            <div><dt>llama.cpp next HIP compilato</dt><dd data-fact="build-llama-next-hip">—</dd></div>
+            <div><dt>llama.cpp overgear Vulkan compilato</dt><dd data-fact="build-llama-fm-vulkan">—</dd></div>
+            <div><dt>llama.cpp overgear HIP compilato</dt><dd data-fact="build-llama-fm-hip">—</dd></div>
+            <div><dt>ComfyUI installato</dt><dd data-fact="build-comfyui">—</dd></div>
+            <div><dt>stable-diffusion.cpp compilato</dt><dd data-fact="build-sdcpp">—</dd></div>
+            <div><dt>Versione firemine</dt><dd data-fact="version">—</dd></div>
+          </dl>
+          <p class="help">«Compilato» vuol dire che il programma del motore è già stato costruito su questo computer
+            (con <code>scripts/build-strata.sh</code> per Strata e per Strata Inkling,
+            <code>scripts/build-strata-nemochonk.sh</code> per Strata Mistral 5 (il motore NemoChonk di Mistral 5 Nano),
+            <code>scripts/build-llama.sh</code> per llama.cpp,
+            <code>scripts/build-llama-next.sh</code> per llama.cpp next (la seconda versione di llama.cpp, per Mistral 5 Nano),
+            <code>scripts/build-llama-fm.sh</code> per llama.cpp overgear (la terza, per i modelli di cui overgear scrive il motore da solo),
+            <code>scripts/build-comfyui.sh</code> per ComfyUI e <code>scripts/build-sdcpp.sh</code> per
+            stable-diffusion.cpp, che creano immagini e video).</p>
+        </article>
+
+        <article class="card card-glossary" aria-labelledby="glossary-title">
+          <header class="card-head">
+            <h2 id="glossary-title"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Piccolo glossario</h2>
+          </header>
+          <div class="glossary">
+            <details><summary>Modello</summary><p>Il file (o i file) con i «pesi» dell'intelligenza artificiale. Può pesare decine di GB.</p></details>
+            <details><summary>Motore</summary><p>Il programma che legge il modello e genera il testo. Strata ha un motore per ogni famiglia che conosce: Qwen3.8-Flash-Next, Inkling-2-Mini (Strata Inkling), Qwen4-35B-A3B (Strata Qwen4) e Mistral 5 Nano (Strata Mistral 5). llama.cpp legge gli altri <code>GGUF</code>, con tre versioni: la fissata; llama.cpp next, per i modelli che la fissata non conosce, come Mistral 5 Nano; llama.cpp overgear, per i modelli che nessuno sapeva leggere e di cui overgear ha scritto il motore da solo.</p></details>
+            <details><summary>VRAM e RAM</summary><p>VRAM: memoria della scheda video, velocissima ma limitata (24 GB sulla RX 7900 XTX). RAM: memoria del computer, più grande ma più lenta da raggiungere per la GPU.</p></details>
+            <details><summary>MoE ed «esperti»</summary><p>Un modello MoE (Mixture of Experts) è diviso in tanti piccoli blocchi, gli esperti: per ogni parola ne usa solo pochi. Per questo Strata può tenerli nella RAM.</p></details>
+            <details><summary>Quantizzazione</summary><p>Un modo di comprimere i pesi (es. 4 bit invece di 16) per occupare meno memoria. Ogni motore sa leggere solo alcuni tipi.</p></details>
+            <details><summary>Token e token/s</summary><p>Un token è un pezzo di parola. «Token al secondo» misura la velocità: più è alto, più il testo appare in fretta.</p></details>
+            <details><summary>Stima e misura</summary><p>La <em>stima</em> è un calcolo approssimativo fatto senza provare. La <em>misura</em> viene da un benchmark eseguito davvero su questo computer e vale di più.</p></details>
+            <details><summary>Prompt e generazione</summary><p>Il prompt è il testo che invii; la generazione è la risposta. Il motore legge il prompt (veloce) e poi scrive un token alla volta (più lento).</p></details>
+          </div>
+        </article>
+      </div>
+      <p class="help origin">firemine, con overgear. Il progetto originale è qui: <a id="origin" rel="noopener noreferrer" target="_blank">—</a></p>
+    </section>
+
+
+    <!-- ============================== opencode ============================== -->
+    <section class="panel" id="panel-opencode" role="tabpanel" aria-labelledby="tab-opencode" tabindex="-1" hidden>
+      <div class="section-head">
+        <div>
+          <h2 id="opencode-title">opencode</h2>
+          <p class="help">Apre <strong>opencode</strong> su un progetto: con la sua interfaccia grafica nel browser o in un
+            terminale, su questo computer o su un altro. I modelli registrati compaiono nel suo elenco sotto
+            «firemine (local)»: quando ne scegli uno, firemine lo carica da solo.</p>
+          <p class="help" id="opencode-state" aria-live="polite">—</p>
+        </div>
+        <button class="btn ghost" id="opencode-btn" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Aggiorna solo l'elenco dei modelli</span>
+        </button>
+      </div>
+
+      <div class="opencode-grid">
+        <article class="card" aria-labelledby="opencode-here-title">
+          <header class="card-head"><h2 id="opencode-here-title">Progetto su questo computer</h2></header>
+          <form class="opencode-form" id="opencode-form" novalidate>
+            <label for="opencode-folder" class="field-label">Cartella del progetto</label>
+            <div class="input-row">
+              <input id="opencode-folder" type="text" inputmode="text" autocomplete="off" autocapitalize="off"
+                     spellcheck="false" list="opencode-recent" placeholder="/home/tu/progetto">
+              <datalist id="opencode-recent"></datalist>
+              <button class="btn" id="opencode-browse" type="button" aria-expanded="false" aria-controls="opencode-browser">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>Sfoglia</span>
+              </button>
+            </div>
+            <div class="folder-browser" id="opencode-browser" hidden></div>
+            <div class="actions">
+              <button class="btn primary" id="opencode-web" type="submit">
+                <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Apri l'interfaccia grafica</span>
+              </button>
+            </div>
+            <div class="field">
+              <label for="opencode-model">Modello per il terminale</label>
+              <select id="opencode-model"></select>
+            </div>
+            <div class="actions">
+              <button class="btn" id="opencode-open" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg><span>Apri nel terminale</span>
+              </button>
+              <button class="btn" id="claude-code-open" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg><span>Apri Claude Code</span>
+              </button>
+            </div>
+          </form>
+        </article>
+
+        <article class="card" aria-labelledby="opencode-phone-title">
+          <header class="card-head"><h2 id="opencode-phone-title">Interfaccia grafica e telefono</h2></header>
+          <div class="field">
+            <label for="opencode-access">Chi può aprire l'interfaccia grafica</label>
+            <select id="opencode-access">
+              <option value="local">Solo questo computer</option>
+              <option value="lan">Anche il telefono, sul Wi-Fi di casa</option>
+              <option value="public">Anche il telefono, ovunque (crea un link pubblico)</option>
+            </select>
+          </div>
+          <p class="help" id="remote-empty">Nessuna interfaccia aperta. Premi «Apri l'interfaccia grafica» nel riquadro del
+            progetto, su questo computer o su un altro: qui compaiono l'indirizzo e la password. Per usarla dal
+            telefono scegli prima «Anche il telefono, ovunque»: qui potrai copiare il link da aprire.</p>
+          <div class="remote-box" id="opencode-remote" hidden aria-live="polite">
+            <p class="remote-heading" id="remote-heading"></p>
+            <p class="help" id="remote-title"></p>
+            <p class="remote-link"><a id="remote-address" target="_blank" rel="noopener"></a></p>
+            <div class="actions">
+              <button class="btn" id="remote-copy-link" type="button">Copia il link</button>
+              <button class="btn" id="opencode-remote-stop" type="button" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Ferma l'interfaccia</span>
+              </button>
+            </div>
+            <dl class="remote-facts">
+              <dt>Password</dt><dd><code id="remote-password"></code>
+                <button class="btn ghost" id="remote-copy" type="button">Copia</button></dd>
+            </dl>
+            <p class="help" id="remote-warning"></p>
+          </div>
+        </article>
+
+        <article class="card" id="claude-web" aria-labelledby="claude-web-title">
+          <header class="card-head"><h2 id="claude-web-title">Claude Code dal telefono</h2></header>
+          <p class="help">Una pagina con Claude Code vero, con tutti i suoi comandi, che usa i modelli di questo computer.
+            Si apre con una password, senza account. Per usarla fuori casa scegli «Ovunque», imposta la password e apri
+            dal telefono il link che compare qui sotto.</p>
+          <div class="field">
+            <label for="claude-web-access">Dove si può aprire</label>
+            <select id="claude-web-access">
+              <option value="local">Solo su questo computer</option>
+              <option value="lan">Anche sul Wi-Fi di casa</option>
+              <option value="public">Ovunque (link pubblico di Cloudflare)</option>
+            </select>
+          </div>
+          <form class="input-row" id="claude-web-password-form" novalidate>
+            <div class="field grow">
+              <label for="claude-web-password">Password della pagina</label>
+              <input id="claude-web-password" type="password" autocomplete="new-password" minlength="8"
+                     placeholder="almeno 8 caratteri">
+            </div>
+            <button class="btn" id="claude-web-set" type="submit">Imposta</button>
+          </form>
+          <p class="help" id="claude-web-status" aria-live="polite"></p>
+          <p class="remote-link"><a id="claude-web-address" target="_blank" rel="noopener" hidden></a></p>
+          <div class="actions">
+            <button class="btn" id="claude-web-copy" type="button" hidden>Copia il link</button>
+          </div>
+        </article>
+
+        <article class="card" id="opencode-ssh" aria-labelledby="opencode-ssh-title">
+          <header class="card-head"><h2 id="opencode-ssh-title">Progetto su un altro computer (SSH)</h2></header>
+          <form class="opencode-form" id="ssh-form" novalidate>
+            <div class="input-row ssh-row">
+              <div class="field grow">
+                <label for="ssh-target">Computer</label>
+                <input id="ssh-target" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+                       list="ssh-recent" placeholder="utente@192.168.1.50">
+                <datalist id="ssh-recent"></datalist>
+              </div>
+              <div class="field">
+                <label for="ssh-port">Porta</label>
+                <input id="ssh-port" type="number" min="1" max="65535" placeholder="22" inputmode="numeric">
+              </div>
+            </div>
+            <label for="ssh-path" class="field-label">Cartella sull'altro computer</label>
+            <div class="input-row">
+              <input id="ssh-path" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+                     placeholder="~/progetto">
+              <button class="btn" id="ssh-browse" type="button" aria-expanded="false" aria-controls="ssh-browser">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>Sfoglia</span>
+              </button>
+            </div>
+            <div class="folder-browser" id="ssh-browser" hidden></div>
+            <div class="actions">
+              <button class="btn primary" id="ssh-web" type="submit">
+                <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Apri l'interfaccia grafica</span>
+              </button>
+              <button class="btn" id="ssh-open" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg><span>Apri nel terminale</span>
+              </button>
+            </div>
+            <div class="actions">
+              <button class="btn ghost" id="ssh-install" type="button"><span>Installa opencode sull'altro computer</span></button>
+            </div>
+            <details class="disclosure">
+              <summary>Come funziona</summary>
+              <p class="help">opencode viene avviato sull'altro computer, nella cartella del progetto: i comandi vengono
+                eseguiti là, il modello resta su questo computer e passa dentro la connessione SSH. L'interfaccia
+                grafica si apre qui nel browser. La password SSH la scrivi una volta, in un terminale che si apre
+                da solo: il collegamento resta aperto per un quarto d'ora dopo l'ultimo uso. Sull'altro computer
+                deve esserci opencode: il pulsante qui sopra lo installa con il suo programma ufficiale. Nel
+                terminale si incolla con Ctrl+Maiusc+V.</p>
+            </details>
+          </form>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============================== Modelli ============================== -->
+    <section class="panel" id="panel-models" role="tabpanel" aria-labelledby="tab-models" tabindex="-1" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Modelli</h2>
+          <p class="help">I modelli installati. Per aggiungerne uno scrivi il suo nome: overgear lo cerca, lo prova e lo installa. Se hai già il file, dai il percorso.</p>
+        </div>
+        <button class="btn ghost" type="button" id="models-refresh">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Aggiorna</span>
+        </button>
+      </div>
+
+      <div class="card" id="og-box" hidden></div>
+
+      <form class="card add-form" id="add-form" novalidate>
+        <label for="add-path" class="field-label">Percorso del modello</label>
+        <div class="input-row">
+          <input id="add-path" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+                 placeholder="/home/tu/modelli/qwen.gguf" aria-describedby="add-help">
+          <button class="btn" id="classify-btn" type="button">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>Analizza</span>
+          </button>
+          <button class="btn primary" id="add-btn" type="submit">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Aggiungi</span>
+          </button>
+        </div>
+        <p class="help" id="add-help">Un file <code>.gguf</code>, il primo pezzo di un GGUF diviso
+          (<code>…-00001-of-000NN.gguf</code>) o una cartella. «Analizza» controlla il file senza aggiungerlo.</p>
+        <div id="add-result" class="add-result" aria-live="polite"></div>
+      </form>
+
+      <details class="card explain">
+        <summary>Perché un modello può non essere eseguibile?</summary>
+        <p>Un motore può eseguire un modello solo se tutti i suoi <strong>controlli obbligatori</strong> sono superati:</p>
+        <ul class="plain-list">
+          <li><strong>Formato</strong>: il motore sa leggere quel tipo di file.</li>
+          <li><strong>Architettura</strong>: conosce quella famiglia di modelli.</li>
+          <li><strong>Esperti</strong> (solo MoE): forma e quantizzazione degli esperti hanno kernel GPU, cioè programmi per la scheda video.</li>
+          <li><strong>Memoria</strong>: il modello entra in VRAM e RAM.</li>
+        </ul>
+        <p>Un motore <em>idoneo</em> può comunque non essere <em>pronto</em>: per esempio se non è ancora compilato o se manca la preparazione dei file (il «pack» di Strata).</p>
+      </details>
+
+      <div id="models-list" class="models-list" aria-live="polite"></div>
+    </section>
+
+    <!-- ============================== Matrice ============================== -->
+    <section class="panel" id="panel-matrix" role="tabpanel" aria-labelledby="tab-matrix" tabindex="-1" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Matrice dei motori</h2>
+          <p class="help">Per ogni modello: quali motori possono eseguirlo e quale sceglie firemine.
+            Seleziona un modello per leggere il perché.</p>
+        </div>
+        <button class="btn ghost" type="button" id="matrix-refresh">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Aggiorna</span>
+        </button>
+      </div>
+      <p class="matrix-hw help" id="matrix-hw"></p>
+      <ul class="legend" aria-label="Legenda">
+        <li><span class="cell-state" data-state="runnable" aria-hidden="true"></span>Pronto: può partire subito</li>
+        <li><span class="cell-state" data-state="eligible" aria-hidden="true"></span>Idoneo ma non pronto</li>
+        <li><span class="cell-state" data-state="no" aria-hidden="true"></span>Non idoneo</li>
+        <li><span class="badge estimate">stima</span>calcolo, non misura</li>
+        <li><span class="badge measured">misurato</span>da un benchmark</li>
+      </ul>
+      <p class="help scroll-hint">Scorri la tabella verso destra per vedere tutti i motori.</p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Tabella della matrice">
+        <table class="matrix-table" id="matrix-table">
+          <caption class="sr-only">Modelli e motori: idoneità, prontezza e velocità</caption>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="matrix-detail" class="matrix-detail" aria-live="polite"></div>
+      <div id="matrix-constants"></div>
+    </section>
+
+    <!-- ============================== Immagini (media.js) ============================== -->
+    <section class="panel" id="panel-images" role="tabpanel" aria-labelledby="tab-images" tabindex="-1" hidden data-media-kind="image">
+      <div class="section-head">
+        <div>
+          <h2>Immagini</h2>
+          <p class="help">Crea un'immagine da una descrizione. Per farlo firemine spegne il modello di linguaggio acceso, avvia ComfyUI sulla scheda video e genera l'immagine qui, su questo computer: niente passa da servizi esterni.</p>
+        </div>
+      </div>
+
+      <div class="media-grid">
+        <form class="card media-form" id="images-form" novalidate>
+          <div class="callout info" id="images-nomodel" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+            <div>
+              <p class="callout-title">Nessun modello di immagini registrato</p>
+              <p>Aggiungilo in <button class="link-btn" type="button" data-goto="models">Modelli</button> con il percorso
+                del suo file <code>.gguf</code>: accanto servono le cartelle <code>text_encoders</code> e <code>vae</code>
+                (<code>scripts/fetch-media-models.py</code> le scarica già così).</p>
+            </div>
+          </div>
+          <div class="media-row">
+            <div class="field">
+              <label for="images-template">Modello pronto <span class="term">(facoltativo)</span></label>
+              <select id="images-template" title="Riempie descrizione e impostazioni"></select>
+            </div>
+            <div class="field">
+              <label for="images-model">Modello</label>
+              <select id="images-model"></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="images-prompt">Descrizione <span class="term">(in italiano o in inglese: più è precisa, meglio è)</span></label>
+            <textarea id="images-prompt" rows="4" maxlength="4000" placeholder="Es.: una bicicletta rossa appoggiata a una porta blu, un gatto nero nel cestino, luce del mattino, fotografia"></textarea>
+          </div>
+          <fieldset class="media-refs" id="images-refs-field">
+            <legend>Immagini di riferimento <span class="term" id="images-refs-count"></span></legend>
+            <p class="help" id="images-refs-help"></p>
+            <div class="media-refs-list" id="images-refs"></div>
+            <input type="file" id="images-refs-add" accept="image/png,image/jpeg,image/webp" multiple hidden>
+          </fieldset>
+          <fieldset class="size-picker" id="images-sizes">
+            <legend>Formato</legend>
+          </fieldset>
+          <details class="disclosure media-advanced">
+            <summary>Impostazioni avanzate</summary>
+            <div class="options-grid">
+              <div class="field">
+                <label for="images-steps">Passi <span class="term">(più passi: più dettagli, più tempo)</span></label>
+                <input id="images-steps" type="number" step="1" inputmode="numeric">
+                <p class="help" id="images-steps-fixed" hidden></p>
+              </div>
+              <div class="field">
+                <label for="images-seed">Seme <span class="term">(vuoto = a caso; lo stesso seme rifà lo stesso risultato)</span></label>
+                <div class="input-row">
+                  <input id="images-seed" type="number" min="0" step="1" inputmode="numeric" placeholder="a caso">
+                  <button class="btn ghost" id="images-seed-clear" type="button" title="Torna a un seme a caso">
+                    <svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg><span class="sr-only">Seme a caso</span>
+                  </button>
+                </div>
+              </div>
+              <div class="field wide" id="images-negative-field">
+                <label for="images-negative">Da evitare <span class="term">(facoltativo: cosa non deve comparire)</span></label>
+                <textarea id="images-negative" rows="2" maxlength="4000"></textarea>
+              </div>
+            </div>
+          </details>
+          <p class="help hint" id="images-hint" aria-live="polite"></p>
+          <div class="actions media-actions">
+            <button class="btn primary" id="images-go" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Genera l'immagine</span>
+            </button>
+            <button class="btn danger" id="images-stop" type="button" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Ferma</span>
+            </button>
+          </div>
+          <div class="bench-job media-job" id="images-job" hidden>
+            <div class="bench-job-head">
+              <span id="images-job-label" role="status" aria-live="polite">In corso…</span>
+              <span id="images-job-pct" class="mono"></span>
+            </div>
+            <progress id="images-progress" max="100" aria-labelledby="images-job-label"></progress>
+            <p class="help" id="images-job-msg"></p>
+            <details class="disclosure media-steps" id="images-job-steps">
+              <summary>Tutti i passaggi</summary>
+              <ol class="media-steps-list" id="images-job-list"></ol>
+            </details>
+          </div>
+          <div class="media-queue" id="images-queue" hidden>
+            <div class="media-queue-head">
+              <span id="images-queue-title" role="status" aria-live="polite">In coda</span>
+              <button class="btn ghost small" id="images-queue-clear" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Ferma tutto</span>
+              </button>
+            </div>
+            <div class="media-queue-why" id="images-queue-paused" hidden></div>
+            <button class="btn small" id="images-queue-resume" type="button" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Riprendi</span>
+            </button>
+            <ol class="media-queue-list" id="images-queue-list"></ol>
+          </div>
+          <div class="media-queue media-failed" id="images-failed" hidden>
+            <div class="media-queue-head"><span id="images-failed-title" role="status" aria-live="polite">Non riusciti</span></div>
+            <ol class="media-queue-list" id="images-failed-list"></ol>
+          </div>
+        </form>
+
+        <article class="card media-result" id="images-result" aria-labelledby="images-result-title" aria-live="polite">
+          <header class="card-head"><h2 id="images-result-title">Risultato</h2></header>
+          <p class="empty" id="images-result-empty">Il risultato compare qui.</p>
+          <div class="media-view" id="images-view" hidden></div>
+        </article>
+      </div>
+
+      <h3 class="subhead">Cronologia</h3>
+      <p class="help">Tutto quello che hai creato resta su questo computer finché non lo elimini. Tocca un elemento per rivederlo.</p>
+      <div class="media-history" id="images-history" aria-label="Cronologia: Immagini"></div>
+      <p class="empty" id="images-history-empty" hidden>Ancora niente qui.</p>
+    </section>
+
+    <!-- ============================== Video (media.js) ============================== -->
+    <section class="panel" id="panel-video" role="tabpanel" aria-labelledby="tab-video" tabindex="-1" hidden data-media-kind="video">
+      <div class="section-head">
+        <div>
+          <h2>Video</h2>
+          <p class="help">Crea un breve video da una descrizione. Come per le immagini, firemine spegne il modello di linguaggio e avvia sulla scheda video il motore del modello scelto (ComfyUI per Wan2.2 e LTX-2.5, stable-diffusion.cpp per MiniMax-H3 e HyperFlow; LTX-2.5, MiniMax-H3 e HyperFlow creano anche il sonoro). Un video richiede minuti: puoi chiudere la pagina e tornare, il lavoro continua.</p>
+        </div>
+      </div>
+
+      <div class="media-grid">
+        <form class="card media-form" id="video-form" novalidate>
+          <div class="callout info" id="video-nomodel" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+            <div>
+              <p class="callout-title">Nessun modello di video registrato</p>
+              <p>Aggiungilo in <button class="link-btn" type="button" data-goto="models">Modelli</button> con il percorso
+                del suo file <code>.gguf</code>: accanto servono le cartelle <code>text_encoders</code> e <code>vae</code>
+                (<code>scripts/fetch-media-models.py</code> le scarica già così).</p>
+            </div>
+          </div>
+          <div class="media-row">
+            <div class="field">
+              <label for="video-template">Modello pronto <span class="term">(facoltativo)</span></label>
+              <select id="video-template" title="Riempie descrizione e impostazioni"></select>
+            </div>
+            <div class="field">
+              <label for="video-model">Modello</label>
+              <select id="video-model"></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="video-prompt">Descrizione <span class="term">(in italiano o in inglese: più è precisa, meglio è)</span></label>
+            <textarea id="video-prompt" rows="4" maxlength="4000" placeholder="Es.: una volpe rossa che trotta nella neve che cade, la camera la segue di lato, cinematografico"></textarea>
+          </div>
+          <fieldset class="media-refs" id="video-refs-field">
+            <legend>Immagini di riferimento <span class="term" id="video-refs-count"></span></legend>
+            <p class="help" id="video-refs-help"></p>
+            <div class="media-refs-list" id="video-refs"></div>
+            <input type="file" id="video-refs-add" accept="image/png,image/jpeg,image/webp" multiple hidden>
+          </fieldset>
+          <fieldset class="size-picker" id="video-sizes">
+            <legend>Formato</legend>
+          </fieldset>
+          <div class="media-row">
+            <div class="field">
+              <label for="video-length">Durata</label>
+              <select id="video-length"></select>
+            </div>
+            <div class="field" id="video-sound-field" hidden>
+              <label class="switch" title="Spento: il video esce muto, il tempo resta quasi uguale">
+                <input type="checkbox" id="video-sound" checked>
+                <span class="switch-track" aria-hidden="true"></span>
+                <span>Audio</span>
+              </label>
+            </div>
+          </div>
+          <div class="media-audio" id="video-audio" hidden>
+            <p class="help">Questo modello crea anche l'audio, in stereo, insieme alle immagini:
+              descrivi nel testo anche i suoni (passi, vento, musica). Spegnendo l'audio il video esce muto e il tempo resta quasi uguale.</p>
+            <details class="disclosure">
+              <summary>Quanto ci mette</summary>
+              <p class="help">Il tempo cresce molto con la durata e il formato.
+            Tempi indicativi di una scheda da 24 GB a 1344×768 con 5 secondi: circa un minuto per passo, HyperFlow (6 passi) circa
+            7 minuti in tutto, MiniMax-H3 (8 passi) circa 10. Con 10 secondi un passo dura tre volte tanto: MiniMax-H3
+            circa mezz'ora, HyperFlow circa 20 minuti (stimato). A
+            640×384 un video di 1,6 secondi richiede 20-30 secondi. Il primo video dopo l'avvio aggiunge circa un minuto
+            per leggere i file dal disco. LTX-2.5: 5 secondi a 1280×704 in circa un minuto e mezzo (il primo video, che
+            carica i modelli, 2-3 minuti), 10 secondi circa 5 minuti, 5 secondi a 1920×1088 circa 6 minuti, 10 secondi a
+            1920×1088 più di 20 minuti.</p>
+            </details>
+          </div>
+          <details class="disclosure media-advanced">
+            <summary>Impostazioni avanzate</summary>
+            <div class="options-grid">
+              <div class="field">
+                <label for="video-steps">Passi <span class="term">(più passi: più dettagli, più tempo)</span></label>
+                <input id="video-steps" type="number" step="1" inputmode="numeric">
+                <p class="help" id="video-steps-fixed" hidden></p>
+              </div>
+              <div class="field">
+                <label for="video-seed">Seme <span class="term">(vuoto = a caso; lo stesso seme rifà lo stesso risultato)</span></label>
+                <div class="input-row">
+                  <input id="video-seed" type="number" min="0" step="1" inputmode="numeric" placeholder="a caso">
+                  <button class="btn ghost" id="video-seed-clear" type="button" title="Torna a un seme a caso">
+                    <svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg><span class="sr-only">Seme a caso</span>
+                  </button>
+                </div>
+              </div>
+              <div class="field" id="video-hires-field" hidden>
+                <label for="video-hires">Seconda passata <span class="term">(più dettaglio, molto più lenta)</span></label>
+                <select id="video-hires">
+                  <option value="">No</option>
+                  <option value="1.4">Sì: ingrandisce 1,4 volte e rifinisce</option>
+                </select>
+                <p class="help" id="video-hires-note" hidden>Non va insieme alle immagini di riferimento: togli l'immagine per usarla.</p>
+              </div>
+              <div class="field wide" id="video-negative-field">
+                <label for="video-negative">Da evitare <span class="term">(facoltativo: cosa non deve comparire)</span></label>
+                <textarea id="video-negative" rows="2" maxlength="4000"></textarea>
+              </div>
+            </div>
+          </details>
+          <p class="help hint" id="video-hint" aria-live="polite"></p>
+          <div class="actions media-actions">
+            <button class="btn primary" id="video-go" type="submit">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Genera il video</span>
+            </button>
+            <button class="btn danger" id="video-stop" type="button" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Ferma</span>
+            </button>
+          </div>
+          <div class="bench-job media-job" id="video-job" hidden>
+            <div class="bench-job-head">
+              <span id="video-job-label" role="status" aria-live="polite">In corso…</span>
+              <span id="video-job-pct" class="mono"></span>
+            </div>
+            <progress id="video-progress" max="100" aria-labelledby="video-job-label"></progress>
+            <p class="help" id="video-job-msg"></p>
+            <details class="disclosure media-steps" id="video-job-steps">
+              <summary>Tutti i passaggi</summary>
+              <ol class="media-steps-list" id="video-job-list"></ol>
+            </details>
+          </div>
+          <div class="media-queue" id="video-queue" hidden>
+            <div class="media-queue-head">
+              <span id="video-queue-title" role="status" aria-live="polite">In coda</span>
+              <button class="btn ghost small" id="video-queue-clear" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Ferma tutto</span>
+              </button>
+            </div>
+            <div class="media-queue-why" id="video-queue-paused" hidden></div>
+            <button class="btn small" id="video-queue-resume" type="button" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Riprendi</span>
+            </button>
+            <ol class="media-queue-list" id="video-queue-list"></ol>
+          </div>
+          <div class="media-queue media-failed" id="video-failed" hidden>
+            <div class="media-queue-head"><span id="video-failed-title" role="status" aria-live="polite">Non riusciti</span></div>
+            <ol class="media-queue-list" id="video-failed-list"></ol>
+          </div>
+        </form>
+
+        <article class="card media-result" id="video-result" aria-labelledby="video-result-title" aria-live="polite">
+          <header class="card-head"><h2 id="video-result-title">Risultato</h2></header>
+          <p class="empty" id="video-result-empty">Il video compare qui.</p>
+          <div class="media-view" id="video-view" hidden></div>
+        </article>
+      </div>
+
+      <h3 class="subhead">Cronologia</h3>
+      <p class="help">Tutto quello che hai creato resta su questo computer finché non lo elimini. Tocca un elemento per rivederlo.</p>
+      <div class="media-history" id="video-history" aria-label="Cronologia: Video"></div>
+      <p class="empty" id="video-history-empty" hidden>Ancora niente qui.</p>
+    </section>
+
+    <!-- ============================== Benchmark ============================== -->
+    <section class="panel" id="panel-bench" role="tabpanel" aria-labelledby="tab-bench" tabindex="-1" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Benchmark</h2>
+          <p class="help">Un benchmark misura la velocità vera del motore acceso, su questo computer.
+            Quando firemine sceglie il motore considera l'ultima prova Rapida di ciascun motore (la stessa
+            della calibrazione), che vale più della stima.</p>
+        </div>
+        <button class="btn ghost" type="button" id="bench-refresh">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Aggiorna</span>
+        </button>
+      </div>
+
+      <form class="card bench-form" id="bench-form" novalidate>
+        <fieldset class="suite-picker">
+          <legend>Tipo di prova</legend>
+          <label class="radio-card">
+            <input type="radio" name="suite" value="quick" checked>
+            <span><strong>Rapida</strong><span class="help">poche richieste; è la prova che sceglie il motore</span></span>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="suite" value="standard">
+            <span><strong>Standard</strong><span class="help">più richieste, anche la lettura dei prompt; serve più tempo e non cambia la scelta del motore</span></span>
+          </label>
+        </fieldset>
+        <div class="bench-actions">
+          <button class="btn primary" id="bench-start" type="submit">
+            <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Avvia benchmark</span>
+          </button>
+          <p class="help hint" id="bench-hint"></p>
+        </div>
+        <div class="bench-job" id="bench-job" hidden>
+          <div class="bench-job-head">
+            <span id="bench-job-label" role="status" aria-live="polite">In corso…</span>
+            <span id="bench-job-pct" class="mono"></span>
+          </div>
+          <progress id="bench-progress" max="100" aria-labelledby="bench-job-label"></progress>
+          <p class="help mono wrap" id="bench-job-msg"></p>
+        </div>
+      </form>
+
+      <h3 class="subhead">Risultati salvati</h3>
+      <p class="help"><strong>Generazione</strong>: token al secondo mentre scrive la risposta (più alto è meglio).
+        <strong>Primo token</strong>: millisecondi di attesa prima della prima parola (più basso è meglio).
+        <strong>Mediana</strong>: il valore tipico; <strong>p10–p90</strong>: l'intervallo in cui cade l'80% delle prove (più è stretto, più la misura è stabile).</p>
+      <p class="help scroll-hint">Scorri la tabella verso destra per vedere tutte le colonne.</p>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Risultati dei benchmark">
+        <table class="data-table" id="bench-table">
+          <thead>
+            <tr>
+              <th scope="col">Data</th>
+              <th scope="col">Modello</th>
+              <th scope="col">Motore</th>
+              <th scope="col">Prova</th>
+              <th scope="col">Generazione <span class="term">token/s</span></th>
+              <th scope="col">Primo token <span class="term">ms</span></th>
+              <th scope="col">Hardware</th>
+              <th scope="col">Versione motore</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="empty" id="bench-empty" hidden>Ancora nessun risultato. Accendi un motore e avvia una prova.</p>
+    </section>
+
+    <!-- ============================== Log ============================== -->
+    <section class="panel" id="panel-log" role="tabpanel" aria-labelledby="tab-log" tabindex="-1" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Log del motore</h2>
+          <p class="help">I messaggi che il motore scrive mentre lavora. Se qualcosa non va, la spiegazione di solito è qui (in inglese).</p>
+        </div>
+      </div>
+      <div class="log-toolbar">
+        <label class="switch">
+          <input type="checkbox" id="log-auto" checked>
+          <span class="switch-track" aria-hidden="true"></span>
+          <span>Aggiornamento automatico</span>
+        </label>
+        <div class="field inline">
+          <label for="log-tail">Righe</label>
+          <select id="log-tail">
+            <option value="200">200</option>
+            <option value="500" selected>500</option>
+            <option value="2000">2000</option>
+          </select>
+        </div>
+        <div class="field inline grow">
+          <label for="log-filter" class="sr-only">Filtra le righe</label>
+          <input id="log-filter" type="search" placeholder="Filtra (es. error)" autocomplete="off" spellcheck="false">
+        </div>
+        <button class="btn ghost" type="button" id="log-refresh">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span>Aggiorna</span>
+        </button>
+      </div>
+      <div class="log-view mono" id="log-view" tabindex="0" role="region" aria-label="Righe del log"></div>
+      <p class="help" id="log-meta"></p>
+      <p class="help wrap" id="log-file" hidden></p>
+    </section>
+  </main>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

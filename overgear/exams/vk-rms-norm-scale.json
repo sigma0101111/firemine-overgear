@@ -1,0 +1,87 @@
+{
+ "id": "vk-rms-norm-scale",
+ "kind": "patch",
+ "family": "llama",
+ "flavour": "vulkan",
+ "base_patches": [
+  "0001-mtp-draft-among-a-list-of-token-ids-LLAMA_MTP_DRAFT_.patch",
+  "0002-vulkan-one-mat-vec-id-dispatch-for-every-token.patch",
+  "0003-vulkan-gated-delta-net-writes-its-snapshots-straight.patch",
+  "0004-vulkan-fuse-MUL_MAT-and-ADD-for-up-to-mul_mat_vec_ma.patch"
+ ],
+ "answer": "scripts/llama-patches/0005-vulkan-fuse-RMS_NORM-and-SCALE-the-gated-delta-net-s.patch",
+ "change": null,
+ "files_hint": [
+  "ggml/src/ggml-vulkan/ggml-vulkan-types.h",
+  "ggml/src/ggml-vulkan/ggml-vulkan.cpp",
+  "ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp"
+ ],
+ "checks": [
+  {
+   "name": "norm-scale-numerics",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "RMS_NORM_SCALE,NORM_SCALE,RMS_NORM,SCALE"
+   ],
+   "gpu": true,
+   "took_effect": false,
+   "timeout_s": 600,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}"
+   },
+   "expect": {
+    "exit": 0
+   }
+  },
+  {
+   "name": "scale-dispatch-gone",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "RMS_NORM_SCALE"
+   ],
+   "gpu": true,
+   "took_effect": true,
+   "timeout_s": 600,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}",
+    "GGML_VK_PERF_LOGGER": "1"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "RMS_NORM\\(\\d+,\\d+,\\d+,\\d+\\): \\d+ x ",
+    "count": {
+     "pattern": "^SCALE: \\d+ x ",
+     "max": 0
+    }
+   }
+  }
+ ],
+ "speed": {
+  "model_id": "huihui-qwen3-5-4b-abliterated-q8-0-be63b8",
+  "engine": "llama-vulkan",
+  "options": {
+   "max_context": 262144
+  },
+  "config_patch": null,
+  "context": 262144,
+  "workloads": [
+   "u2",
+   "u5",
+   "w4"
+  ]
+ },
+ "verified": {
+  "date": "2026-12-22",
+  "base_variant_sha256": "5f4bc470a8ff8700d9041d6684e194fb9473782a2e7a31a1dbafd26d21dff3d1",
+  "answer_variant_sha256": "2130eebe42636b482e46d8f5d5ae1c526a78519f175417082e7f4d9477301edc",
+  "exam_sha256": "382ad33462ba707f98d5cd045f4703128bf6be2a304791f5b0b9fecbccfb86b0"
+ }
+}

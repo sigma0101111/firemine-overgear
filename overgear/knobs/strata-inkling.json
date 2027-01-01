@@ -1,0 +1,18 @@
+{"knobs": [
+ {
+  "id": "drafter_off",
+  "engines": ["strata-inkling"],
+  "what": "Turns the DFlash 2 drafter off, option `drafter` `off` (`--draft off`).",
+  "cost": "Tokens per window on predictable text against the drafter's cost.",
+  "exact": "bitwise",
+  "evidence": "Measured: the answers are byte-identical to `--draft off` (the drafter is lossless).",
+  "numerics": "numerics for strata-inkling is not built: the engine has no STRATA_FOLLOW",
+  "requires": [],
+  "excludes": [],
+  "values": [
+   {"name": "drafter_off", "change": {"options": {"drafter": "off"}}}
+  ],
+  "history": "The drafter's gain: prose 94.6 to 95.0 against 101.8 off (Italian prose 7 % slower), code 151.4 to 153.6 against 99.4, edit 139.0 to 143.7 against 103.0, refusal 111.8 against 101.7, counting 192.1 against 99.7; the quick suite 107.6 with it against 113.0 without (v0.2.21). Without a `dflash2.safetensors` beside the model the engine already runs `--draft off`, and then the arm is the base.",
+  "source": "docs/multi-engine.md (Inkling); inkling2 ink_main.cpp:1049-1057 of the pinned checkout; firemine/engines/inkling.py:49."
+ }
+]}

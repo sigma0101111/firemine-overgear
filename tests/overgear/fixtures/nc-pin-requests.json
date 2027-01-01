@@ -1,0 +1,207 @@
+[
+ {
+  "workload": "u2",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 56,
+   "cached_tokens": 0
+  },
+  "read": null,
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "u2",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 61,
+   "cached_tokens": 0
+  },
+  "read": null,
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "u2",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 67,
+   "cached_tokens": 0
+  },
+  "read": null,
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "u5",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 98,
+   "cached_tokens": 0
+  },
+  "read": null,
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "u5",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 101,
+   "cached_tokens": 0
+  },
+  "read": null,
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "u5",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 96,
+   "cached_tokens": 0
+  },
+  "read": null,
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "ccn",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 29533,
+   "cached_tokens": 20335
+  },
+  "read": {
+   "tokens": 9198,
+   "seconds": 16.967,
+   "tok_s": 542.12,
+   "source": "client"
+  },
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "ccn",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 30495,
+   "cached_tokens": 29533
+  },
+  "read": null,
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "ccn",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 15225,
+   "cached_tokens": 0
+  },
+  "read": {
+   "tokens": 15225,
+   "seconds": 27.084,
+   "tok_s": 562.14,
+   "source": "client"
+  },
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "ccn",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 22814,
+   "cached_tokens": 15225
+  },
+  "read": {
+   "tokens": 7589,
+   "seconds": 14.45,
+   "tok_s": 525.19,
+   "source": "client"
+  },
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "ccn",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 32939,
+   "cached_tokens": 22814
+  },
+  "read": {
+   "tokens": 10125,
+   "seconds": 15.67,
+   "tok_s": 646.13,
+   "source": "client"
+  },
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ },
+ {
+  "workload": "ccn",
+  "timed": true,
+  "usage": {
+   "prompt_tokens": 16769,
+   "cached_tokens": 0
+  },
+  "read": {
+   "tokens": 16769,
+   "seconds": 29.73,
+   "tok_s": 564.05,
+   "source": "client"
+  },
+  "log_spans": {
+   "state/logs/strata-nemochonk-engine-nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3.log": [
+    0,
+    1
+   ]
+  }
+ }
+]

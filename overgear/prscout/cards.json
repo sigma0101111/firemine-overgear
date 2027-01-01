@@ -1,0 +1,14 @@
+{
+  "gfx1100": {
+    "device": "Radeon RX 7900 XTX (Navi 31, RDNA 3)",
+    "search": ["gfx1100", "7900 XTX", "RX 7900", "RDNA3", "RDNA 3"],
+    "this_card": ["gfx1100", "RX[ _-]?7900(?:[ _-]?(?:XTX?|GRE))?", "7900[ _-]?(?:XTX?|GRE)", "W7900", "W7800", "Navi[ _-]?31"],
+    "same_family": ["gfx11\\d\\d", "RDNA[ _-]?3(?:\\.5)?", "RX[ _-]?7[0-8]\\d0", "(?:Radeon )?[78][0-9]0M", "Strix", "Ryzen AI (?:Max|9)", "80[56]0S", "W7[0-9]00"]
+  },
+  "gfx1201": {
+    "device": "Radeon AI PRO R9700 (Navi 48, RDNA 4)",
+    "search": ["gfx1201", "R9700", "RX 9070", "RDNA4", "RDNA 4"],
+    "this_card": ["gfx1201", "R9700", "RX[ _-]?9070", "Navi[ _-]?48"],
+    "same_family": ["gfx12\\d\\d", "RDNA[ _-]?4", "RX[ _-]?9[0-9]{3}"]
+  }
+}

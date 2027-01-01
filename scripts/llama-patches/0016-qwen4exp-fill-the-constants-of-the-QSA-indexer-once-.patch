@@ -1,0 +1,82 @@
+From f6f31e021b5a4a72dcf574fe7be936ade7a171f7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 20:31:08 +0100
+Subject: [PATCH 16/19] qwen4exp: fill the constants of the QSA indexer once
+ per graph, not once per layer
+
+Every QSA layer filled three constant tensors again: the zero half of the packed indexer key
+([128, T]), the head weights of the lightning indexer ([16, T], 1/sqrt(128)) and the zero
+template of the top-k mask ([n_kv]): 3 FILL dispatches per layer, 30 per decode token. They
+are the same in all layers of a graph and only read afterwards (CONCAT, LIGHTNING_INDEXER,
+TOP_K_MASK each write their own output), so the first QSA layer fills them and the others
+reuse the tensors.
+
+Exactness: the same constants in the same places.
+ - llama-server on Qwen4-35B-A3B UD-IQ3_S, MTP 1 draft, temperature 0, 512 tokens, quick
+   and italiano prompts: answers byte-identical to the previous commit (4/4)
+ - GGML_VK_PERF_LOGGER dispatches per token: 1786 -> 1759 (no drafts), 2057 -> 2030 (MTP
+   verification graph); FILL 30 -> 3
+---
+ src/models/models.h     |  5 +++++
+ src/models/qwen4exp.cpp | 15 ++++++++++++---
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/src/models/models.h b/src/models/models.h
+index ebb1f21..431f333 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3198,6 +3198,11 @@ struct llama_model_qwen4exp : public llama_model_base {
+         // the QSA layers share one set of k-pool inputs, see llama_memory_hybrid_idx
+         llm_graph_input_kpool * build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb);
+ 
++        // constants of the QSA indexer, the same in every QSA layer of a graph: filled once, by the first layer
++        ggml_tensor * qsa_pzero   = nullptr; // zeros [indexer_head_size, n_tokens]
++        ggml_tensor * qsa_weights = nullptr; // the head weights of the lightning indexer [indexer_n_head, n_tokens]
++        ggml_tensor * qsa_keep    = nullptr; // zeros [n_kv], the mask template of the top-k mask
++
+         // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
+         ggml_tensor * build_qsa_sel(
+   const llama_memory_hybrid_idx_context * mctx_hyb,
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 3a8c085..1a2b0ad 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -855,7 +855,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     ggml_tensor * k_raw = build_lora_mm(model.layers[il].index_k_proj, cur);
+     cb(k_raw, "indexer_k_raw", il);
+ 
+-    ggml_tensor * pzero  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
++    if (qsa_pzero == nullptr) {
++        qsa_pzero = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
++    }
++    ggml_tensor * pzero  = qsa_pzero;
+     ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
+     ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il));
+ 
+@@ -903,7 +906,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+ 
+     // the reference sums the rectified head scores unweighted, scaled by 1/sqrt(head_dim),
+     // which is the lightning indexer with every head weight set to that scale
+-    ggml_tensor * weights = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_idx_h, n_tokens), 1.0f/sqrtf((float) idx_dim));
++    if (qsa_weights == nullptr) {
++        qsa_weights = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_idx_h, n_tokens), 1.0f/sqrtf((float) idx_dim));
++    }
++    ggml_tensor * weights = qsa_weights;
+     ggml_tensor * score = ggml_lightning_indexer(ctx0, q, pooled, weights, inp_kpool->pool_mask); // [n_pool, n_tokens]
+     cb(score, "indexer_score", il);
+ 
+@@ -919,7 +925,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     if (cparams.fused_top_k_mask) {
+         GGML_ASSERT(kpool*n_top_pool + inp_kpool->tail_idxs->ne[0] == inp_kpool->n_sel);
+ 
+-        ggml_tensor * keep = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, type_mask, inp_kpool->n_kv), 0.0f);
++        if (qsa_keep == nullptr) {
++            qsa_keep = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, type_mask, inp_kpool->n_kv), 0.0f);
++        }
++        ggml_tensor * keep = qsa_keep;
+         ggml_tensor * sel  = ggml_top_k_mask(ctx0, keep, top_k, score, inp_kpool->pool_idxs, inp_kpool->tail_idxs); // [n_kv, n_tokens]
+         res->add_fused_node({LLM_FUSED_OP_TOP_K_MASK, sel, il});
+         cb(sel, "indexer_sel", il);
+-- 
+2.56.0
+

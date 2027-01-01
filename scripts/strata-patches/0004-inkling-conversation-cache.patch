@@ -1,0 +1,1342 @@
+From 0fb3efb2365b138c81b10e07c0dc4870f6593df3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 21:40:14 +0100
+Subject: [PATCH 4/4] feat(inkling): a conversation cache in host RAM,
+ --conversation-cache-mib
+
+A slot holds one conversation. Until now a prompt that did not continue it reset the slot, and the next turn of the displaced
+conversation read its whole prompt again (18 s for 30K tokens on an RX 7900 XTX). With --conversation-cache-mib N (0 = off, the
+default; the flag of the strata engine's own cache) the serve loop first asks the backend to park the slot's conversation in
+pageable host memory, and restores it into a slot when a later prompt continues it further than the slot's own tokens: at its live
+end when the prompt carries the whole answer, else at its prompt checkpoint (a client that drops the thinking). The slot then holds
+byte for byte what it held, its prompt checkpoint and its drafter's context included, so answers do not depend on another
+conversation having run in between.
+
+This is firemine's patch 0004 ported from v0.2.21 to v0.2.23:
+
+- InkBackend gains supports_park, slot_seq_len, park_bytes, park_slot and restore_parked; the HIP backend implements them. A park
+  copies the global visits' K/V pages [0, seq_len), the SWA ring pages and ShortConv state at the live end, the prompt checkpoint's
+  ring and ShortConv state, and the drafter's context; a restore maps the logical pages it writes, copies everything back and
+  rebuilds the prompt checkpoint.
+- DFlash 2 is the drafter now, so its context is what a park keeps (the 0.2.21 patch kept DSpark's): the ring rows of the positions
+  [lo, hi) of every layer, K and V (InkHipDFlash2::park_rows / ring_copy, the kernels mask every other cell out), lo and hi, and the
+  backend's plain-step counters of the slot. A live-end restore puts them back; a checkpoint restore starts with an empty drafter
+  context, as restore_prompt_checkpoint does. DSpark's context handling stays for STRATA_INK_DRAFTER=dspark, which v0.2.23 still has.
+- The serve loop keeps the parked conversations, LRU within the budget; the one being restored is never evicted and does not count,
+  so a budget of one conversation swaps two. A park is skipped, and the log says why, under --conversation-cache-min-tokens (1024),
+  with pictures, over the budget, or when MemAvailable would fall below 2560 MiB. A failed restore keeps the parked state and reads
+  the prompt from token 0. BCO parks before its reset. INFO gains conversation_cache_mib, the log lines follow the strata engine's.
+- New against 0.2.21: a stop token in the middle of a DFlash 2 verify window ends the request without a rollback (the serve's draft
+  path), so the slot holds the rest of the window fed: one position more than the serve has tokens in 5 of 7 parks in the runs below.
+  The check that the slot and the serve agree on the length refused those parks; it now allows up to 8 positions more (kParkMaxAhead)
+  and the park keeps them as the slot has them, so the restored conversation continues over the same state. The log line says so.
+- supports_park() is false with the R9700 and Strix Halo opt-ins: they keep per-slot state (prompt lookup tables, asynchronous
+  checkpoints) that a park does not copy.
+- write_dspark_ptr_tables replaces the two inline pointer-table blocks of the single-stream paths; the R9700 and Strix Halo ones stay.
+- ink_prefix_mock parks too (INK_TEST_PARK, INK_TEST_PARK_AHEAD); test_conversation_cache.py runs 17 cases through the real
+  scheduler (the 14 of 0.2.21, a parked conversation resuming in front of its --tail-role-token turn, and the slot ahead by a verify
+  window or by more) and is registered with ink_shared_prefix.
+
+Checked: ctest -R "ink_shared_prefix|ink_conversation_cache" passes. On gfx1100 (Inkling-2-Mini UD-Q4_K_XL, FP8 K/V, --max-context
+262144, parallel 1, greedy, two conversations of 30K and 25K tokens taking turns for 4 turns each, through the server): ABABABAB gives
+answers byte-identical to AAAA and BBBB (content and reasoning) with --draft off, with DFlash 2 and thinking off, with DFlash 2 and
+thinking on (the checkpoint route), with the dormant DSpark and with conversations of 1.4K to 3.5K tokens. With DFlash 2 the drafter
+offered and accepted exactly the same drafts per request as alone (8 of 8 requests, both routes, with the draft governor off; the same
+binary with the drafter's context left empty after a restore matches in only 2 of 8, and with the governor on it answers 2 of 8
+differently), so its state is restored exactly. A park took 50 to 62 ms and a restore 33 to 40 ms (about 0.8 GB each); the alternating run took 59.6 s instead of 157.2 s
+without the cache (2.6x), 94.4 s instead of 193.3 s with thinking on. No kernel changes.
+---
+ engine/src/inkling2/CMakeLists.txt            |   3 +
+ .../src/inkling2/hip/ink_hip_backend.hip.cpp  | 532 +++++++++++++++++-
+ engine/src/inkling2/hip/ink_hip_df2.hip.h     |  32 ++
+ engine/src/inkling2/ink_backend.h             |  32 ++
+ engine/src/inkling2/ink_main.cpp              |   6 +-
+ engine/src/inkling2/ink_prefix_mock.cpp       |  39 ++
+ engine/src/inkling2/ink_serve.h               | 169 +++++-
+ .../src/inkling2/test_conversation_cache.py   | 269 +++++++++
+ 8 files changed, 1048 insertions(+), 34 deletions(-)
+ create mode 100644 engine/src/inkling2/test_conversation_cache.py
+
+diff --git a/engine/src/inkling2/CMakeLists.txt b/engine/src/inkling2/CMakeLists.txt
+index 3e2c7550e..11e1539cd 100644
+--- a/engine/src/inkling2/CMakeLists.txt
++++ b/engine/src/inkling2/CMakeLists.txt
+@@ -315,4 +315,7 @@ if(STRATA_INK_BUILD_PREFIX_TESTS)
+   add_test(NAME ink_shared_prefix COMMAND ${Python3_EXECUTABLE}
+     ${CMAKE_CURRENT_SOURCE_DIR}/test_shared_prefix.py $<TARGET_FILE:ink_prefix_mock>)
+   set_tests_properties(ink_shared_prefix PROPERTIES TIMEOUT 30)
++  add_test(NAME ink_conversation_cache COMMAND ${Python3_EXECUTABLE}
++    ${CMAKE_CURRENT_SOURCE_DIR}/test_conversation_cache.py $<TARGET_FILE:ink_prefix_mock>)
++  set_tests_properties(ink_conversation_cache PROPERTIES TIMEOUT 60)
+ endif()
+diff --git a/engine/src/inkling2/hip/ink_hip_backend.hip.cpp b/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
+index d54e84662..8c921cfad 100644
+--- a/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
++++ b/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
+@@ -36,6 +36,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <memory>
++#include <new>
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -2652,6 +2653,484 @@ public:
+         return true;
+     }
+ 
++    // Conversation cache (park_slot / restore_parked in ink_backend.h, firemine). A park copies to pageable host memory
++    // what the slot's conversation needs:
++    //  - the global visits' K/V pages [0, seq_len): indexed by position, so logical pages 0 .. (seq_len - 1) / 64;
++    //  - every mapped page of the SWA ring and the ShortConv state at the live end;
++    //  - the prompt checkpoint's SWA ring (its pinned host copy) and ShortConv state, when it is valid: the global K/V
++    //    below the checkpoint is the same as at the live end, since nothing below a valid checkpoint is written again;
++    //  - the drafter's context: DFlash 2's ring rows of the positions [lo, hi) and its bookkeeping (lo, hi, the plain-step
++    //    counters), or the dormant DSpark's context rows [0, dspark_len) and adaptive draft fields.
++    // A restore maps the logical pages it writes (ensure_page, as a forward pass does), copies everything back and sets
++    // seq_len, so the slot holds byte for byte what it held at the live end or at the checkpoint. The pools and page
++    // tables are shared by all slots and never moved. All copies run on stream_ and end with a sync: a park or restore
++    // runs between requests. Nothing of a parked conversation is pinned.
++    struct HipParked final : InkBackend::Parked {
++        struct Blob {
++            std::unique_ptr<uint8_t[]> p;
++            size_t n = 0;
++            bool alloc(size_t bytes) {
++                p.reset(bytes ? new (std::nothrow) uint8_t[bytes] : nullptr);
++                n = p ? bytes : 0;
++                return bytes == 0 || p != nullptr;
++            }
++        };
++        int glob_pages = 0;                     // logical pages [0, glob_pages) of each global pool
++        Blob glob_k, glob_v, glob_ks, glob_vs;  // [n_global_visits][glob_pages] pages; the scales only with FP8 K/V
++        std::vector<uint8_t> swa_live;          // [n_swa_visits * ring pages]: 1 = the page was mapped and is saved
++        Blob swa_k, swa_v, swa_ks, swa_vs;      // the live SWA ring, [n_swa_visits * ring pages] pages
++        std::vector<uint8_t> swa_ck;            // the same for the prompt checkpoint's ring
++        Blob ck_k, ck_v, ck_ks, ck_vs;
++        Blob sconv_live, sconv_ck;              // ShortConv K | V | attn | mlp, each [n_visits, 3, C]
++        int dspark_len = 0, ck_dspark_len = 0;
++        Blob ds_k[3], ds_v[3], ds_frnn;         // DSpark context rows [0, dspark_len)
++        int df2_rows = 0;                       // DFlash 2: ring rows of the positions [df2_hi - df2_rows, df2_hi), see InkHipDFlash2::park_rows
++        int64_t df2_lo = 0, df2_hi = 0;         // its context range when parked (lo = hi when there are no rows)
++        int df2_skip = 0, df2_plain_run = 0;    // the backend's plain-step counters of the slot
++        Blob df2_k, df2_v;
++        float dspark_ema_acc = 0.50f;
++        int dspark_last_draft = 0, dspark_last_anchor = -1, dspark_skip_rem = 0;
++        bool dspark_had_rollback = false;
++        float tree_ema_gain = 1.25f;
++        int tree_cool_rem = 0;
++    };
++
++    // Sizes of one slot's park; ok = false when the slot cannot be parked. The SWA buffers are laid out as the whole ring
++    // but only the mapped pages are written, so only those count (a short conversation maps few of them).
++    struct ParkGeom {
++        bool ok = false, fp8 = false, ckpt = false;
++        size_t swa_page_b = 0, glob_page_b = 0, sc_page_b = 0, sconv_one = 0, ds_row = 0, ds_frnn_row = 0;
++        int swa_mpp = 0, glob_pages = 0, dspark_len = 0, df2_rows = 0;
++        size_t n_swa = 0, n_glob = 0, swa_live_pages = 0, swa_ck_pages = 0;
++        size_t total() const {
++            const size_t page = 2 * swa_page_b + 2 * sc_page_b;
++            return n_glob * static_cast<size_t>(glob_pages) * (2 * glob_page_b + 2 * sc_page_b) +
++                   (swa_live_pages + swa_ck_pages) * page + sconv_one * (ckpt ? 2 : 1) +
++                   static_cast<size_t>(dspark_len) * (3 * 2 * ds_row + ds_frnn_row) +
++                   static_cast<size_t>(df2_rows) * 2 * strata::ink::InkHipDFlash2::park_row_bytes();
++        }
++    };
++
++    ParkGeom park_geom(int slot) const {
++        ParkGeom g;
++        if (slot < 0 || slot >= max_slots_ || !slots_[slot].allocated || swa_pools_.empty() || glob_pools_.empty()) return g;
++        const auto& sl = slots_[slot];
++        const VisitKvPool& s0 = swa_pools_[0];
++        const VisitKvPool& g0 = glob_pools_[0];
++        if (s0.is_fp8 != g0.is_fp8 || dspark_cfg_.n_layers > 3) return g;
++        for (const VisitKvPool& p : swa_pools_)
++            if (p.is_fp8 != s0.is_fp8 || p.kv_dim != s0.kv_dim || p.max_pages_per_slot != s0.max_pages_per_slot) return g;
++        for (const VisitKvPool& p : glob_pools_)
++            if (p.is_fp8 != g0.is_fp8 || p.kv_dim != g0.kv_dim || p.max_pages_per_slot != g0.max_pages_per_slot) return g;
++        g.fp8 = s0.is_fp8;
++        g.n_swa = swa_pools_.size();
++        g.n_glob = glob_pools_.size();
++        g.swa_page_b = static_cast<size_t>(kKvPageTokens) * s0.kv_dim * (g.fp8 ? 1u : 2u);
++        g.glob_page_b = static_cast<size_t>(kKvPageTokens) * g0.kv_dim * (g.fp8 ? 1u : 2u);
++        g.sc_page_b = g.fp8 ? static_cast<size_t>(kKvPageTokens) * sizeof(float) : 0;
++        g.swa_mpp = s0.max_pages_per_slot;
++        g.glob_pages = (sl.seq_len + kKvPageTokens - 1) / kKvPageTokens;
++        if (sl.seq_len <= 0 || g.glob_pages > g0.max_pages_per_slot) return g;
++        for (const VisitKvPool& p : swa_pools_) {
++            const int32_t* row = p.h_pt.data() + static_cast<size_t>(slot) * g.swa_mpp;
++            for (int lp = 0; lp < g.swa_mpp; ++lp) g.swa_live_pages += row[lp] >= 0;
++        }
++        const int kv_dim = c_.n_kv * c_.head_dim;
++        g.sconv_one = static_cast<size_t>(c_.n_visits) * 3u * (2u * kv_dim + 2u * c_.hidden) * sizeof(uint16_t);
++        g.dspark_len = has_dspark_ ? std::min(sl.dspark_len, sl.dspark_cap) : 0;
++        g.ds_row = static_cast<size_t>(dspark_cfg_.n_kv) * dspark_cfg_.head_dim * 2;
++        g.ds_frnn_row = static_cast<size_t>(dspark_cfg_.hidden) * 2;
++        g.df2_rows = has_df2_ ? df2_->park_rows(slot) : 0;
++        g.ckpt = slot < static_cast<int>(ckpts_.size()) && ckpts_[slot].valid && ckpts_[slot].h_k &&
++                 ckpts_[slot].seq_len <= sl.seq_len &&
++                 ckpts_[slot].phys.size() == g.n_swa * static_cast<size_t>(g.swa_mpp) &&
++                 ckpts_[slot].kv_bytes == g.n_swa * static_cast<size_t>(g.swa_mpp) * g.swa_page_b;
++        if (g.ckpt) for (const int32_t ph : ckpts_[slot].phys) g.swa_ck_pages += ph >= 0;
++        g.ok = true;
++        return g;
++    }
++
++    // The R9700 and Strix Halo opt-ins keep more per-slot state (prompt lookup tables, asynchronous checkpoints, 16-step
++    // ShortConv records) that a park does not copy, so they do not park: the claim "byte for byte" holds for the rest.
++    bool supports_park() const override { return !r9700_ && !halo_; }
++    int slot_seq_len(int slot) const override {
++        return (slot >= 0 && slot < max_slots_ && slots_[slot].allocated) ? slots_[slot].seq_len : -1;
++    }
++    size_t park_bytes(int slot) const override {
++        const ParkGeom g = park_geom(slot);
++        return g.ok ? g.total() : 0;
++    }
++
++    // One ShortConv state's parts: K and V are [n_visits, 3, kv_dim], attn and mlp [n_visits, 3, hidden] (BF16). These are
++    // the sizes to copy: GpuBuffer::bytes is rounded up to 4 KiB.
++    size_t sconv_kv_bytes() const { return static_cast<size_t>(c_.n_visits) * 3u * c_.n_kv * c_.head_dim * sizeof(uint16_t); }
++    size_t sconv_h_bytes() const { return static_cast<size_t>(c_.n_visits) * 3u * c_.hidden * sizeof(uint16_t); }
++
++    // The ShortConv state of `slot` into / out of the park scratch buffers [n_visits, 3, C] x 4 on the device.
++    bool park_scratch(std::string& err) {
++        if (park_sc_[0].dev_ptr) return true;
++        const size_t kv_one = sconv_kv_bytes(), h_one = sconv_h_bytes();
++        for (int i = 0; i < 4; ++i) {
++            if (!hip_ok(alloc_gpu_buffer(park_sc_[i], i < 2 ? kv_one : h_one, mem_info_.is_uma), "park sconv scratch", err)) {
++                for (auto& b : park_sc_) free_gpu_buffer(b);
++                return false;
++            }
++        }
++        return true;
++    }
++
++    std::unique_ptr<Parked> park_slot(int slot, std::string& err) override {
++        const ParkGeom g = park_geom(slot);
++        if (!g.ok) { err = "the slot cannot be parked"; return nullptr; }
++        if (!park_scratch(err)) return nullptr;
++        auto& sl = slots_[slot];
++        auto pk = std::make_unique<HipParked>();
++        const size_t n_swa = g.n_swa, n_glob = g.n_glob, mpp = static_cast<size_t>(g.swa_mpp);
++        const size_t gp = static_cast<size_t>(g.glob_pages);
++        bool ok = pk->glob_k.alloc(n_glob * gp * g.glob_page_b) && pk->glob_v.alloc(n_glob * gp * g.glob_page_b) &&
++                  pk->glob_ks.alloc(n_glob * gp * g.sc_page_b) && pk->glob_vs.alloc(n_glob * gp * g.sc_page_b) &&
++                  pk->swa_k.alloc(n_swa * mpp * g.swa_page_b) && pk->swa_v.alloc(n_swa * mpp * g.swa_page_b) &&
++                  pk->swa_ks.alloc(n_swa * mpp * g.sc_page_b) && pk->swa_vs.alloc(n_swa * mpp * g.sc_page_b) &&
++                  pk->sconv_live.alloc(g.sconv_one);
++        if (ok && g.ckpt) {
++            ok = pk->ck_k.alloc(n_swa * mpp * g.swa_page_b) && pk->ck_v.alloc(n_swa * mpp * g.swa_page_b) &&
++                 pk->ck_ks.alloc(n_swa * mpp * g.sc_page_b) && pk->ck_vs.alloc(n_swa * mpp * g.sc_page_b) &&
++                 pk->sconv_ck.alloc(g.sconv_one);
++        }
++        for (int il = 0; ok && il < dspark_cfg_.n_layers && g.dspark_len > 0; ++il) {
++            ok = pk->ds_k[il].alloc(g.dspark_len * g.ds_row) && pk->ds_v[il].alloc(g.dspark_len * g.ds_row);
++        }
++        if (ok && g.dspark_len > 0) ok = pk->ds_frnn.alloc(g.dspark_len * g.ds_frnn_row);
++        if (ok && g.df2_rows > 0)
++            ok = pk->df2_k.alloc(g.df2_rows * strata::ink::InkHipDFlash2::park_row_bytes()) &&
++                 pk->df2_v.alloc(g.df2_rows * strata::ink::InkHipDFlash2::park_row_bytes());
++        if (!ok) { err = "host allocation failed"; return nullptr; }
++
++        // One copy per run of consecutive physical pages (`row` maps logical pages to physical ones, -1 = unmapped).
++        auto copy_out = [&](const VisitKvPool& kvp, int pool_i, const int32_t* row, int n_pages, size_t page_b,
++                            uint8_t* dk, uint8_t* dv, uint8_t* dks, uint8_t* dvs, std::vector<uint8_t>* mapped) -> bool {
++            for (int lp = 0; lp < n_pages;) {
++                const int32_t ph = row[lp];
++                if (ph < 0) {
++                    if (!mapped) return false;  // a global page below seq_len is always mapped
++                    ++lp;
++                    continue;
++                }
++                int n = 1;
++                while (lp + n < n_pages && row[lp + n] == ph + n) ++n;
++                if (mapped) for (int k = 0; k < n; ++k) (*mapped)[static_cast<size_t>(pool_i) * n_pages + lp + k] = 1;
++                const size_t hp = static_cast<size_t>(pool_i) * n_pages + lp;
++                if (hipMemcpyAsync(dk + hp * page_b, static_cast<const uint8_t*>(kvp.k_pool.dev_ptr) + ph * page_b,
++                                   n * page_b, hipMemcpyDefault, stream_) != hipSuccess ||
++                    hipMemcpyAsync(dv + hp * page_b, static_cast<const uint8_t*>(kvp.v_pool.dev_ptr) + ph * page_b,
++                                   n * page_b, hipMemcpyDefault, stream_) != hipSuccess) return false;
++                if (g.fp8 && (hipMemcpyAsync(dks + hp * g.sc_page_b, static_cast<const uint8_t*>(kvp.k_scales.dev_ptr) + ph * g.sc_page_b,
++                                             n * g.sc_page_b, hipMemcpyDefault, stream_) != hipSuccess ||
++                              hipMemcpyAsync(dvs + hp * g.sc_page_b, static_cast<const uint8_t*>(kvp.v_scales.dev_ptr) + ph * g.sc_page_b,
++                                             n * g.sc_page_b, hipMemcpyDefault, stream_) != hipSuccess)) return false;
++                lp += n;
++            }
++            return true;
++        };
++        for (size_t i = 0; ok && i < n_glob; ++i) {
++            const VisitKvPool& kvp = glob_pools_[i];
++            ok = copy_out(kvp, static_cast<int>(i), kvp.h_pt.data() + static_cast<size_t>(slot) * kvp.max_pages_per_slot,
++                          g.glob_pages, g.glob_page_b, pk->glob_k.p.get(), pk->glob_v.p.get(), pk->glob_ks.p.get(),
++                          pk->glob_vs.p.get(), nullptr);
++        }
++        pk->swa_live.assign(n_swa * mpp, 0);
++        for (size_t i = 0; ok && i < n_swa; ++i) {
++            const VisitKvPool& kvp = swa_pools_[i];
++            ok = copy_out(kvp, static_cast<int>(i), kvp.h_pt.data() + static_cast<size_t>(slot) * mpp, g.swa_mpp,
++                          g.swa_page_b, pk->swa_k.p.get(), pk->swa_v.p.get(), pk->swa_ks.p.get(), pk->swa_vs.p.get(),
++                          &pk->swa_live);
++        }
++        // the live ShortConv state: the slot's rows into the scratch buffers, then to the host
++        const int kv_dim = c_.n_kv * c_.head_dim;
++        const size_t kv_one = sconv_kv_bytes(), h_one = sconv_h_bytes();
++        if (ok) {
++            k_sconv_snapshot_pair<<<dim3((kv_dim + 255) / 256, c_.n_visits), 256, 0, stream_>>>(
++                reinterpret_cast<const uint16_t*>(d_sconv_k_all_.dev_ptr), reinterpret_cast<const uint16_t*>(d_sconv_v_all_.dev_ptr),
++                reinterpret_cast<uint16_t*>(park_sc_[0].dev_ptr), reinterpret_cast<uint16_t*>(park_sc_[1].dev_ptr),
++                slot, max_slots_, c_.n_visits, kv_dim);
++            k_sconv_snapshot_pair<<<dim3((c_.hidden + 255) / 256, c_.n_visits), 256, 0, stream_>>>(
++                reinterpret_cast<const uint16_t*>(d_sconv_attn_all_.dev_ptr), reinterpret_cast<const uint16_t*>(d_sconv_mlp_all_.dev_ptr),
++                reinterpret_cast<uint16_t*>(park_sc_[2].dev_ptr), reinterpret_cast<uint16_t*>(park_sc_[3].dev_ptr),
++                slot, max_slots_, c_.n_visits, c_.hidden);
++            ok = hipGetLastError() == hipSuccess;
++            uint8_t* d = pk->sconv_live.p.get();
++            const size_t off[4] = {0, kv_one, 2 * kv_one, 2 * kv_one + h_one};
++            for (int i = 0; ok && i < 4; ++i)
++                ok = hipMemcpyAsync(d + off[i], park_sc_[i].dev_ptr, i < 2 ? kv_one : h_one, hipMemcpyDefault, stream_) == hipSuccess;
++            // the checkpoint's ShortConv state sits in its own device buffers
++            if (ok && g.ckpt) {
++                const PromptCkpt& ck = ckpts_[slot];
++                const GpuBuffer* src[4] = {&ck.sc_k, &ck.sc_v, &ck.sc_attn, &ck.sc_mlp};
++                uint8_t* dc = pk->sconv_ck.p.get();
++                for (int i = 0; ok && i < 4; ++i)
++                    ok = src[i]->bytes >= (i < 2 ? kv_one : h_one) &&
++                         hipMemcpyAsync(dc + off[i], src[i]->dev_ptr, i < 2 ? kv_one : h_one, hipMemcpyDefault, stream_) == hipSuccess;
++            }
++        }
++        for (int il = 0; ok && il < dspark_cfg_.n_layers && g.dspark_len > 0; ++il) {
++            ok = hipMemcpyAsync(pk->ds_k[il].p.get(), sl.dspark_k[il].dev_ptr, g.dspark_len * g.ds_row, hipMemcpyDefault, stream_) == hipSuccess &&
++                 hipMemcpyAsync(pk->ds_v[il].p.get(), sl.dspark_v[il].dev_ptr, g.dspark_len * g.ds_row, hipMemcpyDefault, stream_) == hipSuccess;
++        }
++        if (ok && g.dspark_len > 0)
++            ok = hipMemcpyAsync(pk->ds_frnn.p.get(), sl.dspark_frnn.dev_ptr, g.dspark_len * g.ds_frnn_row, hipMemcpyDefault, stream_) == hipSuccess;
++        // DFlash 2: the rows [hi - n, hi) of the ring; a slot without rows parks an empty context that ends where its context ended
++        if (ok && g.df2_rows > 0)
++            ok = df2_->ring_copy(slot, df2_->hi[slot] - g.df2_rows, g.df2_rows, pk->df2_k.p.get(), pk->df2_v.p.get(), false, stream_);
++        // the stream also finishes the checkpoint's own device-to-host copies before its host copy is read
++        // always synced: copies still queued would write into the blobs that a failed park frees
++        const bool synced = hip_ok(hipStreamSynchronize(stream_), "park sync", err);
++        if (!ok || !synced) {
++            (void)hipGetLastError();
++            if (err.empty()) err = "a device-to-host copy failed";
++            return nullptr;
++        }
++        if (g.ckpt) {
++            const PromptCkpt& ck = ckpts_[slot];
++            pk->swa_ck.assign(n_swa * mpp, 0);
++            for (size_t hp = 0; hp < n_swa * mpp; ++hp) {
++                if (ck.phys[hp] < 0) continue;
++                pk->swa_ck[hp] = 1;
++                std::memcpy(pk->ck_k.p.get() + hp * g.swa_page_b, ck.h_k + hp * g.swa_page_b, g.swa_page_b);
++                std::memcpy(pk->ck_v.p.get() + hp * g.swa_page_b, ck.h_v + hp * g.swa_page_b, g.swa_page_b);
++                if (g.fp8) {
++                    std::memcpy(pk->ck_ks.p.get() + hp * g.sc_page_b, ck.h_ks + hp * g.sc_page_b, g.sc_page_b);
++                    std::memcpy(pk->ck_vs.p.get() + hp * g.sc_page_b, ck.h_vs + hp * g.sc_page_b, g.sc_page_b);
++                }
++            }
++            pk->ckpt_len = ck.seq_len;
++            pk->ck_dspark_len = ck.dspark_len;
++        }
++        pk->glob_pages = g.glob_pages;
++        pk->live_len = sl.seq_len;
++        pk->dspark_len = g.dspark_len;
++        if (has_df2_) {
++            pk->df2_rows = g.df2_rows;
++            pk->df2_hi = df2_->hi[slot];
++            pk->df2_lo = pk->df2_hi - g.df2_rows;
++            pk->df2_skip = df2_skip_[slot];
++            pk->df2_plain_run = df2_plain_run_[slot];
++        }
++        pk->dspark_ema_acc = sl.dspark_ema_acc;
++        pk->dspark_last_draft = sl.dspark_last_draft;
++        pk->dspark_last_anchor = sl.dspark_last_anchor;
++        pk->dspark_skip_rem = sl.dspark_skip_rem;
++        pk->dspark_had_rollback = sl.dspark_had_rollback;
++        pk->tree_ema_gain = sl.tree_ema_gain;
++        pk->tree_cool_rem = sl.tree_cool_rem;
++        pk->bytes = g.total();
++        return pk;
++    }
++
++    bool restore_parked(int slot, const Parked& parked, bool at_ckpt, bool& ckpt_restored, std::string& err) override {
++        ckpt_restored = false;
++        const auto* pk = dynamic_cast<const HipParked*>(&parked);
++        if (!pk || slot < 0 || slot >= max_slots_ || !slots_[slot].allocated || swa_pools_.empty() || glob_pools_.empty()) {
++            err = "not a parked state of this backend";
++            return false;
++        }
++        if (at_ckpt && pk->ckpt_len <= 0) { err = "the parked state has no checkpoint"; return false; }
++        if (!park_scratch(err)) return false;
++        auto& sl = slots_[slot];
++        if (slot < static_cast<int>(ckpts_.size())) ckpts_[slot].valid = false;  // its ring is overwritten below
++        const bool fp8 = swa_pools_[0].is_fp8;
++        const size_t swa_page_b = static_cast<size_t>(kKvPageTokens) * swa_pools_[0].kv_dim * (fp8 ? 1u : 2u);
++        const size_t glob_page_b = static_cast<size_t>(kKvPageTokens) * glob_pools_[0].kv_dim * (fp8 ? 1u : 2u);
++        const size_t sc_page_b = fp8 ? static_cast<size_t>(kKvPageTokens) * sizeof(float) : 0;
++        const int mpp = swa_pools_[0].max_pages_per_slot;
++        const int len = at_ckpt ? pk->ckpt_len : pk->live_len;
++        const int gpages = (len + kKvPageTokens - 1) / kKvPageTokens;
++        if (gpages > pk->glob_pages || pk->swa_live.size() != swa_pools_.size() * static_cast<size_t>(mpp) ||
++            pk->swa_k.n != swa_pools_.size() * static_cast<size_t>(mpp) * swa_page_b) {
++            err = "the parked state does not fit this slot's pools";
++            return false;
++        }
++        // Map the logical pages, then copy one run of consecutive physical pages at a time.
++        auto copy_in = [&](VisitKvPool& kvp, int pool_i, int stride, int n_pages, size_t page_b, const uint8_t* sk,
++                           const uint8_t* sv, const uint8_t* sks, const uint8_t* svs, const std::vector<uint8_t>* mapped) -> bool {
++            for (int lp = 0; lp < n_pages; ++lp) {
++                if (mapped && !(*mapped)[static_cast<size_t>(pool_i) * stride + lp]) continue;
++                if (!kvp.ensure_page(slot, lp, stream_, err)) return false;
++            }
++            const int32_t* row = kvp.h_pt.data() + static_cast<size_t>(slot) * kvp.max_pages_per_slot;
++            for (int lp = 0; lp < n_pages;) {
++                if (mapped && !(*mapped)[static_cast<size_t>(pool_i) * stride + lp]) { ++lp; continue; }
++                const int32_t ph = row[lp];
++                int n = 1;
++                while (lp + n < n_pages && row[lp + n] == ph + n &&
++                       (!mapped || (*mapped)[static_cast<size_t>(pool_i) * stride + lp + n])) ++n;
++                const size_t hp = static_cast<size_t>(pool_i) * stride + lp;
++                if (hipMemcpyAsync(static_cast<uint8_t*>(kvp.k_pool.dev_ptr) + ph * page_b, sk + hp * page_b, n * page_b,
++                                   hipMemcpyDefault, stream_) != hipSuccess ||
++                    hipMemcpyAsync(static_cast<uint8_t*>(kvp.v_pool.dev_ptr) + ph * page_b, sv + hp * page_b, n * page_b,
++                                   hipMemcpyDefault, stream_) != hipSuccess) return hip_ok(hipErrorUnknown, "restore K/V copy", err);
++                if (fp8 && (hipMemcpyAsync(static_cast<uint8_t*>(kvp.k_scales.dev_ptr) + ph * sc_page_b, sks + hp * sc_page_b,
++                                           n * sc_page_b, hipMemcpyDefault, stream_) != hipSuccess ||
++                            hipMemcpyAsync(static_cast<uint8_t*>(kvp.v_scales.dev_ptr) + ph * sc_page_b, svs + hp * sc_page_b,
++                                           n * sc_page_b, hipMemcpyDefault, stream_) != hipSuccess))
++                    return hip_ok(hipErrorUnknown, "restore K/V scale copy", err);
++                lp += n;
++            }
++            return true;
++        };
++        bool ok = true;
++        for (size_t i = 0; ok && i < glob_pools_.size(); ++i) {
++            ok = copy_in(glob_pools_[i], static_cast<int>(i), pk->glob_pages, gpages, glob_page_b, pk->glob_k.p.get(),
++                         pk->glob_v.p.get(), pk->glob_ks.p.get(), pk->glob_vs.p.get(), nullptr);
++        }
++        for (size_t i = 0; ok && i < swa_pools_.size(); ++i) {
++            ok = at_ckpt ? copy_in(swa_pools_[i], static_cast<int>(i), mpp, mpp, swa_page_b, pk->ck_k.p.get(), pk->ck_v.p.get(),
++                                   pk->ck_ks.p.get(), pk->ck_vs.p.get(), &pk->swa_ck)
++                         : copy_in(swa_pools_[i], static_cast<int>(i), mpp, mpp, swa_page_b, pk->swa_k.p.get(), pk->swa_v.p.get(),
++                                   pk->swa_ks.p.get(), pk->swa_vs.p.get(), &pk->swa_live);
++        }
++        for (auto& p : swa_pools_) ok = ok && p.sync_pt(stream_, err);
++        for (auto& p : glob_pools_) ok = ok && p.sync_pt(stream_, err);
++        // ShortConv: host to the scratch buffers, then into the slot's rows (keep_steps 0: all three lags from the copy)
++        const int kv_dim = c_.n_kv * c_.head_dim;
++        const size_t kv_one = sconv_kv_bytes(), h_one = sconv_h_bytes();
++        const HipParked::Blob& sc = at_ckpt ? pk->sconv_ck : pk->sconv_live;
++        if (ok && sc.n != 2 * kv_one + 2 * h_one) { err = "the parked ShortConv state has another size"; ok = false; }
++        if (ok) {
++            const size_t off[4] = {0, kv_one, 2 * kv_one, 2 * kv_one + h_one};
++            for (int i = 0; ok && i < 4; ++i)
++                ok = hip_ok(hipMemcpyAsync(park_sc_[i].dev_ptr, sc.p.get() + off[i], i < 2 ? kv_one : h_one, hipMemcpyDefault, stream_),
++                            "restore sconv copy", err);
++        }
++        if (ok) {
++            k_sconv_rollback_pair<<<dim3((kv_dim + 255) / 256, c_.n_visits), 256, 0, stream_>>>(
++                reinterpret_cast<const uint16_t*>(park_sc_[0].dev_ptr), reinterpret_cast<const uint16_t*>(park_sc_[0].dev_ptr),
++                reinterpret_cast<uint16_t*>(d_sconv_k_all_.dev_ptr),
++                reinterpret_cast<const uint16_t*>(park_sc_[1].dev_ptr), reinterpret_cast<const uint16_t*>(park_sc_[1].dev_ptr),
++                reinterpret_cast<uint16_t*>(d_sconv_v_all_.dev_ptr),
++                slot, max_slots_, c_.n_visits, 0, kv_dim);
++            k_sconv_rollback_pair<<<dim3((c_.hidden + 255) / 256, c_.n_visits), 256, 0, stream_>>>(
++                reinterpret_cast<const uint16_t*>(park_sc_[2].dev_ptr), reinterpret_cast<const uint16_t*>(park_sc_[2].dev_ptr),
++                reinterpret_cast<uint16_t*>(d_sconv_attn_all_.dev_ptr),
++                reinterpret_cast<const uint16_t*>(park_sc_[3].dev_ptr), reinterpret_cast<const uint16_t*>(park_sc_[3].dev_ptr),
++                reinterpret_cast<uint16_t*>(d_sconv_mlp_all_.dev_ptr),
++                slot, max_slots_, c_.n_visits, 0, c_.hidden);
++            ok = hip_ok(hipGetLastError(), "restore sconv kernel", err);
++        }
++        // DSpark context rows; a grown slot's buffers go into the pointer tables (graphs are captured again)
++        int ds_len = 0;
++        if (ok && has_dspark_ && pk->dspark_len > 0) {
++            const int old_cap = sl.dspark_cap;
++            ok = ensure_dspark_slot_cap(sl, pk->dspark_len, err);
++            if (ok && sl.dspark_cap != old_cap) ok = write_dspark_ptr_tables(err);
++            const size_t ds_row = static_cast<size_t>(dspark_cfg_.n_kv) * dspark_cfg_.head_dim * 2;
++            const size_t frnn_row = static_cast<size_t>(dspark_cfg_.hidden) * 2;
++            for (int il = 0; ok && il < dspark_cfg_.n_layers; ++il) {
++                ok = hip_ok(hipMemcpyAsync(sl.dspark_k[il].dev_ptr, pk->ds_k[il].p.get(), pk->dspark_len * ds_row, hipMemcpyDefault, stream_), "restore ds k", err) &&
++                     hip_ok(hipMemcpyAsync(sl.dspark_v[il].dev_ptr, pk->ds_v[il].p.get(), pk->dspark_len * ds_row, hipMemcpyDefault, stream_), "restore ds v", err);
++            }
++            ok = ok && hip_ok(hipMemcpyAsync(sl.dspark_frnn.dev_ptr, pk->ds_frnn.p.get(), pk->dspark_len * frnn_row, hipMemcpyDefault, stream_), "restore ds frnn", err);
++            ds_len = pk->dspark_len;
++        }
++        // DFlash 2: the ring rows of the live end go back into the slot's ring (a checkpoint restore starts with an empty drafter
++        // context, as restore_prompt_checkpoint does, so it needs none). A slot that cannot get a ring does not draft.
++        bool df2_rows_back = false;
++        if (ok && has_df2_ && !at_ckpt && pk->df2_rows > 0 && df2_->ensure_slot(slot)) {
++            df2_rows_back = df2_->ring_copy(slot, pk->df2_hi - pk->df2_rows, pk->df2_rows, pk->df2_k.p.get(), pk->df2_v.p.get(), true, stream_);
++            if (!df2_rows_back) { err = "restore drafter ring copy"; ok = false; }
++        }
++        // The slot's prompt checkpoint becomes the parked one, as the slot had it: its ring pages (mapped by the copy above:
++        // the live ring maps every page the checkpoint's does) go to the pinned host copy with their physical pages, which
++        // restore_prompt_checkpoint checks, and its ShortConv state to the checkpoint's device buffers. The same slot limit
++        // as save_prompt_checkpoint.
++        const bool with_ck = pk->ckpt_len > 0 && max_slots_ <= kPromptCkptMaxSlots &&
++                             pk->swa_ck.size() == swa_pools_.size() * static_cast<size_t>(mpp) &&
++                             pk->sconv_ck.n == 2 * kv_one + 2 * h_one;
++        if (ok && with_ck) {
++            if (static_cast<int>(ckpts_.size()) < max_slots_) ckpts_.resize(max_slots_);
++            PromptCkpt& ck = ckpts_[slot];
++            const size_t n_hp = swa_pools_.size() * static_cast<size_t>(mpp);
++            // the host copy may still be the target of an earlier checkpoint's copies
++            ok = hip_ok(hipStreamSynchronize(stream_), "restore sync", err);
++            if (ok && !ck.alloc_host(n_hp * swa_page_b, fp8 ? n_hp * sc_page_b : 0)) {
++                err = "pinned host memory for the prompt checkpoint";
++                ok = false;
++            }
++            if (ok && !ck.sc_k.dev_ptr) {
++                ok = hip_ok(alloc_gpu_buffer(ck.sc_k, kv_one, mem_info_.is_uma), "ckpt sconv k", err) &&
++                     hip_ok(alloc_gpu_buffer(ck.sc_v, kv_one, mem_info_.is_uma), "ckpt sconv v", err) &&
++                     hip_ok(alloc_gpu_buffer(ck.sc_attn, h_one, mem_info_.is_uma), "ckpt sconv attn", err) &&
++                     hip_ok(alloc_gpu_buffer(ck.sc_mlp, h_one, mem_info_.is_uma), "ckpt sconv mlp", err);
++            }
++            ck.phys.assign(n_hp, -1);
++            for (size_t i = 0; ok && i < swa_pools_.size(); ++i) {
++                VisitKvPool& kvp = swa_pools_[i];
++                for (int lp = 0; ok && lp < mpp; ++lp) {
++                    const size_t hp = i * static_cast<size_t>(mpp) + lp;
++                    if (!pk->swa_ck[hp]) continue;
++                    ok = kvp.ensure_page(slot, lp, stream_, err);
++                    if (!ok) break;
++                    ck.phys[hp] = kvp.h_pt[static_cast<size_t>(slot) * kvp.max_pages_per_slot + lp];
++                    std::memcpy(ck.h_k + hp * swa_page_b, pk->ck_k.p.get() + hp * swa_page_b, swa_page_b);
++                    std::memcpy(ck.h_v + hp * swa_page_b, pk->ck_v.p.get() + hp * swa_page_b, swa_page_b);
++                    if (fp8) {
++                        std::memcpy(ck.h_ks + hp * sc_page_b, pk->ck_ks.p.get() + hp * sc_page_b, sc_page_b);
++                        std::memcpy(ck.h_vs + hp * sc_page_b, pk->ck_vs.p.get() + hp * sc_page_b, sc_page_b);
++                    }
++                }
++                ok = ok && kvp.sync_pt(stream_, err);
++            }
++            if (ok) {
++                GpuBuffer* dst[4] = {&ck.sc_k, &ck.sc_v, &ck.sc_attn, &ck.sc_mlp};
++                const size_t off[4] = {0, kv_one, 2 * kv_one, 2 * kv_one + h_one};
++                for (int i = 0; ok && i < 4; ++i)
++                    ok = hip_ok(hipMemcpyAsync(dst[i]->dev_ptr, pk->sconv_ck.p.get() + off[i], i < 2 ? kv_one : h_one,
++                                               hipMemcpyDefault, stream_), "restore ckpt sconv", err);
++            }
++            ck.seq_len = pk->ckpt_len;
++            ck.dspark_len = pk->ck_dspark_len;
++        }
++        // always synced: a failed restore's queued copies still read from the parked state
++        const bool synced = hip_ok(hipStreamSynchronize(stream_), "restore sync", err);
++        if (!ok || !synced) { (void)hipGetLastError(); return false; }
++        if (with_ck) {
++            ckpts_[slot].valid = true;
++            ckpt_restored = true;
++        }
++        sl.seq_len = len;
++        sl.has_snap = false;
++        sl.sconv_rec_n = 0;
++        if (has_df2_) {
++            // the slot's request-to-request state is the parked one in both cases (restore_prompt_checkpoint leaves it as the last
++            // request had it); the context is the parked rows at the live end and empty at the checkpoint
++            df2_->reset_slot(slot, len);
++            if (!at_ckpt && df2_rows_back) { df2_->lo[slot] = pk->df2_lo; df2_->hi[slot] = pk->df2_hi; }
++            else if (!at_ckpt && pk->df2_rows == 0) df2_->lo[slot] = df2_->hi[slot] = pk->df2_hi;
++            df2_skip_[slot] = pk->df2_skip;
++            df2_plain_run_[slot] = pk->df2_plain_run;
++        }
++        if (at_ckpt) {
++            // as restore_prompt_checkpoint: the context up to the checkpoint, and the adaptive draft state of a fresh prompt
++            sl.dspark_len = std::min(ds_len, pk->ck_dspark_len);
++            sl.dspark_ema_acc = 0.50f;
++            sl.dspark_last_draft = 0;
++            sl.dspark_last_anchor = -1;
++            sl.dspark_skip_rem = 0;
++            sl.dspark_had_rollback = false;
++            sl.tree_ema_gain = 1.25f;
++            sl.tree_cool_rem = 0;
++        } else {
++            sl.dspark_len = ds_len;
++            sl.dspark_ema_acc = pk->dspark_ema_acc;
++            sl.dspark_last_draft = pk->dspark_last_draft;
++            sl.dspark_last_anchor = pk->dspark_last_anchor;
++            sl.dspark_skip_rem = pk->dspark_skip_rem;
++            sl.dspark_had_rollback = pk->dspark_had_rollback;
++            sl.tree_ema_gain = pk->tree_ema_gain;
++            sl.tree_cool_rem = pk->tree_cool_rem;
++        }
++        return true;
++    }
++
+     // Largest batch forward_batch_chunk takes in one go: the TDR / VRAM guard cap, and the SWA ring margin when the
+     // batch could overwrite in-window keys: some slot reaches position swa_ring_ (the ring wraps) and its positions in
+     // this batch span more than swa_span_cap_. Split sub-batches then hold <= swa_span_cap_ tokens, so each slot's
+@@ -3264,21 +3743,7 @@ public:
+         // Pre-ensure DSpark context capacity for anchor_pos + 8 before capturing/launching graphs!
+         const int old_ds_cap = sl.dspark_cap;
+         if (!ensure_dspark_slot_cap(sl, anchor_pos + 8, err)) return 0;
+-        if (!d_ds_k_ptrs_[0].dev_ptr || sl.dspark_cap != old_ds_cap) {
+-            std::vector<uint16_t*> pt(max_slots_, nullptr);
+-            for (int il = 0; il < dspark_cfg_.n_layers; ++il) {
+-                for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_k[il].dev_ptr);
+-                if (!d_ds_k_ptrs_[il].dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_k_ptrs_[il], max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds k ptrs", err)) return 0;
+-                (void)hipMemcpyAsync(d_ds_k_ptrs_[il].dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
+-                for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_v[il].dev_ptr);
+-                if (!d_ds_v_ptrs_[il].dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_v_ptrs_[il], max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds v ptrs", err)) return 0;
+-                (void)hipMemcpyAsync(d_ds_v_ptrs_[il].dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
+-            }
+-            for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_frnn.dev_ptr);
+-            if (!d_ds_frnn_ptrs_.dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_frnn_ptrs_, max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds frnn ptrs", err)) return 0;
+-            (void)hipMemcpyAsync(d_ds_frnn_ptrs_.dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
+-            ++dspark_ptr_gen_;
+-        }
++        if ((!d_ds_k_ptrs_[0].dev_ptr || sl.dspark_cap != old_ds_cap) && !write_dspark_ptr_tables(err)) return 0;
+ 
+         // ---- STAGE 1 & 2: Realized-Gain Cooldown + On-GPU W=4 Beam Draft + Sparse-MoE Bayes Tree Sizing ----
+         const bool tprof = (std::getenv("STRATA_HIP_TREE_PROF") && std::atoi(std::getenv("STRATA_HIP_TREE_PROF")) > 0);
+@@ -7733,21 +8198,26 @@ private:
+             if (!ensure_dspark_slot_cap(sl, batch.pos[b] + 1, err)) return false;
+             if (sl.dspark_cap != old_cap) ptrs_changed = true;
+         }
+-        if (!d_ds_k_ptrs_[0].dev_ptr || ptrs_changed) {
+-            std::vector<uint16_t*> pt(max_slots_, nullptr);
+-            for (int il = 0; il < dspark_cfg_.n_layers; ++il) {
+-                for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_k[il].dev_ptr);
+-                if (!d_ds_k_ptrs_[il].dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_k_ptrs_[il], max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds k ptrs", err)) return false;
+-                (void)hipMemcpyAsync(d_ds_k_ptrs_[il].dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
+-                for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_v[il].dev_ptr);
+-                if (!d_ds_v_ptrs_[il].dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_v_ptrs_[il], max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds v ptrs", err)) return false;
+-                (void)hipMemcpyAsync(d_ds_v_ptrs_[il].dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
+-            }
+-            for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_frnn.dev_ptr);
+-            if (!d_ds_frnn_ptrs_.dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_frnn_ptrs_, max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds frnn ptrs", err)) return false;
+-            (void)hipMemcpyAsync(d_ds_frnn_ptrs_.dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
+-            ++dspark_ptr_gen_;
+-        }
++        if (!d_ds_k_ptrs_[0].dev_ptr || ptrs_changed) return write_dspark_ptr_tables(err);
++        return true;
++    }
++
++    // Writes the per-slot DSpark context pointer tables (allocated the first time) and moves dspark_ptr_gen_ on, so the
++    // graphs captured with the old context buffers are captured again: after any ensure_dspark_slot_cap that grew a slot.
++    bool write_dspark_ptr_tables(std::string& err) {
++        std::vector<uint16_t*> pt(max_slots_, nullptr);
++        for (int il = 0; il < dspark_cfg_.n_layers; ++il) {
++            for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_k[il].dev_ptr);
++            if (!d_ds_k_ptrs_[il].dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_k_ptrs_[il], max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds k ptrs", err)) return false;
++            (void)hipMemcpyAsync(d_ds_k_ptrs_[il].dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
++            for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_v[il].dev_ptr);
++            if (!d_ds_v_ptrs_[il].dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_v_ptrs_[il], max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds v ptrs", err)) return false;
++            (void)hipMemcpyAsync(d_ds_v_ptrs_[il].dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
++        }
++        for (int s = 0; s < max_slots_; ++s) pt[s] = reinterpret_cast<uint16_t*>(slots_[s].dspark_frnn.dev_ptr);
++        if (!d_ds_frnn_ptrs_.dev_ptr && !hip_ok(alloc_gpu_buffer(d_ds_frnn_ptrs_, max_slots_ * sizeof(uint16_t*), mem_info_.is_uma), "ds frnn ptrs", err)) return false;
++        (void)hipMemcpyAsync(d_ds_frnn_ptrs_.dev_ptr, pt.data(), max_slots_ * sizeof(uint16_t*), hipMemcpyHostToDevice, stream_);
++        ++dspark_ptr_gen_;
+         return true;
+     }
+ 
+@@ -10028,6 +10498,7 @@ private:
+         slots_.clear();
+         for (auto& ck : ckpts_) ck.release();
+         ckpts_.clear();
++        for (auto& b : park_sc_) free_gpu_buffer(b);
+         for (auto& p : swa_pools_) p.release();
+         for (auto& p : glob_pools_) p.release();
+         swa_pools_.clear(); glob_pools_.clear();
+@@ -10277,6 +10748,7 @@ private:
+         }
+     };
+     std::vector<PromptCkpt> ckpts_;
++    GpuBuffer park_sc_[4];  // conversation cache: one slot's ShortConv K | V | attn | mlp [n_visits, 3, C] (park_scratch)
+ 
+     int scratch_B_ = 0;
+     int sc_moe_gu_cap_ = 0;
+diff --git a/engine/src/inkling2/hip/ink_hip_df2.hip.h b/engine/src/inkling2/hip/ink_hip_df2.hip.h
+index c695ea991..1034a39cc 100644
+--- a/engine/src/inkling2/hip/ink_hip_df2.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_df2.hip.h
+@@ -1420,6 +1420,38 @@ struct InkHipDFlash2 {
+         if (!skip_below.empty()) skip_below[slot] = 0;
+     }
+ 
++    // Conversation cache (HipBackend::park_slot / restore_parked, firemine). What a slot's drafts read is its ring cells of the positions
++    // [lo[slot], hi[slot]) (every layer, K and V) and those two numbers: the kernels mask every other cell out (a masked score is exactly
++    // zero weight), so a park copies only these rows. They go to host memory in position order, [layer][row][kKV] for K and for V; the ring
++    // holds a position at cell pos % kRingCap, so a layer's rows are one run of cells or two where the ring wraps (lo >= hi - kKeep: never
++    // more rows than cells). A slot without a ring has no rows to park (its drafts fail in ensure_slot).
++    int park_rows(int slot) const {
++        if (!ready || slot < 0 || slot >= max_slots || !ring_k_h[slot]) return 0;
++        return (int)std::max<int64_t>(0, std::min<int64_t>(hi[slot] - lo[slot], hdf2::kRingCap));
++    }
++    static size_t park_row_bytes() { return (size_t)hdf2::kLayers * hdf2::kKV * sizeof(half_t); }   // one row of K (or of V), all layers
++    // park: the rows of the positions [first, first + n) from the slot's ring into hk / hv (n * park_row_bytes() each); restore: the other
++    // way (ensure_slot first). Queued on `st`; false when a copy was refused.
++    bool ring_copy(int slot, int64_t first, int n, uint8_t* hk, uint8_t* hv, bool restore, hipStream_t st) {
++        const size_t row = (size_t)hdf2::kKV * sizeof(half_t);
++        for (int l = 0; l < hdf2::kLayers; ++l) {
++            for (int done = 0; done < n;) {
++                const int cell = (int)((first + done) % hdf2::kRingCap);
++                const int run = std::min(n - done, hdf2::kRingCap - cell);
++                const size_t dev = ((size_t)l * hdf2::kRingCap + cell) * row, host = ((size_t)l * n + done) * row;
++                uint8_t* dk = reinterpret_cast<uint8_t*>(ring_k_h[slot]) + dev;
++                uint8_t* dv = reinterpret_cast<uint8_t*>(ring_v_h[slot]) + dev;
++                const bool ok = restore ? hipMemcpyAsync(dk, hk + host, run * row, hipMemcpyDefault, st) == hipSuccess &&
++                                              hipMemcpyAsync(dv, hv + host, run * row, hipMemcpyDefault, st) == hipSuccess
++                                        : hipMemcpyAsync(hk + host, dk, run * row, hipMemcpyDefault, st) == hipSuccess &&
++                                              hipMemcpyAsync(hv + host, dv, run * row, hipMemcpyDefault, st) == hipSuccess;
++                if (!ok) return false;
++                done += run;
++            }
++        }
++        return true;
++    }
++
+     // ---- the draft ------------------------------------------------------------------------------------------------------------
+     // One slot: the anchor token at position pos0; out_ids / out_conf [7]. ctx_hi < 0: the context ends at pos0. Returns false when nothing was drafted.
+     bool draft(int slot, int32_t anchor, int32_t pos0, int32_t* out_ids, float* out_conf, std::string& err) {
+diff --git a/engine/src/inkling2/ink_backend.h b/engine/src/inkling2/ink_backend.h
+index 8ff0065d6..195075e05 100644
+--- a/engine/src/inkling2/ink_backend.h
++++ b/engine/src/inkling2/ink_backend.h
+@@ -127,6 +127,38 @@ public:
+         return false;
+     }
+ 
++    // Conversation cache (--conversation-cache-mib, firemine): a slot's whole conversation copied to host memory and
++    // back, so a conversation that another prompt displaces from its slot is not read again from token 0. A parked state
++    // can be restored into any slot at its live end (`live_len` positions: what the slot held when parked) or at its
++    // prompt checkpoint (`ckpt_len`, 0 when the slot had no valid one), and the slot then holds byte for byte what it
++    // held at that point. The serve loop owns the cache (which states to keep, the budget); the backend only copies.
++    struct Parked {
++        virtual ~Parked() = default;
++        int live_len = 0;
++        int ckpt_len = 0;
++        size_t bytes = 0;  // host memory the state holds
++    };
++    virtual bool supports_park() const { return false; }
++    // The slot's positions (what forward_batch has written), -1 when the backend does not say.
++    virtual int slot_seq_len(int slot) const { (void)slot; return -1; }
++    // The host bytes park_slot would take now (0 when the slot cannot be parked).
++    virtual size_t park_bytes(int slot) const { (void)slot; return 0; }
++    virtual std::unique_ptr<Parked> park_slot(int slot, std::string& err) {
++        (void)slot;
++        err = "this backend has no conversation cache";
++        return nullptr;
++    }
++    // at_ckpt: restore the prompt checkpoint's state (seq_len = ckpt_len), else the live end (seq_len = live_len). The
++    // slot's prompt checkpoint becomes the parked one when the state has one (ckpt_restored: then a prompt that continues
++    // it can resume there, as in the slot before the park). A failed restore leaves the slot to be reset and the parked
++    // state unchanged.
++    virtual bool restore_parked(int slot, const Parked& parked, bool at_ckpt, bool& ckpt_restored, std::string& err) {
++        (void)slot; (void)parked; (void)at_ckpt;
++        ckpt_restored = false;
++        err = "this backend has no conversation cache";
++        return false;
++    }
++
+     // Returns true when the on-device DSpark drafter is initialized and ready to serve drafts (#6633).
+     virtual bool dspark_ready() const { return false; }
+ 
+diff --git a/engine/src/inkling2/ink_main.cpp b/engine/src/inkling2/ink_main.cpp
+index 8cefc9a1c..b4b878dd4 100644
+--- a/engine/src/inkling2/ink_main.cpp
++++ b/engine/src/inkling2/ink_main.cpp
+@@ -1023,6 +1023,10 @@ int main(int argc, char** argv) {
+             cfg.bopts.max_ctx = std::atoi(next().c_str());
+         } else if (a == "--parallel" || a == "--batch" || a == "--slots") {
+             cfg.bopts.parallel = std::max(1, std::min(kMaxParallelSlots, std::atoi(next().c_str())));
++        } else if (a == "--conversation-cache-mib") {
++            cfg.conv_cache_mib = std::max(0, std::atoi(next().c_str()));
++        } else if (a == "--conversation-cache-min-tokens") {
++            cfg.conv_cache_min_tokens = std::max(0, std::atoi(next().c_str()));
+         } else if (a == "--tail-role-token") {
+             // #7241 (opt-in): the id of <|message_system|>; with --serve, the prompt checkpoint goes in front of a trailing level turn (ink_serve.h)
+             cfg.tail_role_token = std::atoll(next().c_str());
+@@ -1131,7 +1135,7 @@ int main(int argc, char** argv) {
+                    "  --bench --native PATH [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--ep-split F] [--vram-experts-gb F] [--ram-experts-gb F] [--ssd-experts] [--vram-reserve-mib N] [--cpu-threads N] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--prompt-len N] [--gen N]\n"
+                    "  --turbo | --turbo-max   opt-in router tail skip presets (answers differ slightly; CUDA and HIP; see docs/INKLING_TURBO.md)\n"
+                    "  --kld-eval REF.bin --native PATH\n"
+-                   "  --serve --native PATH [--vision VISION] [--vision-reader auto|gpu|cpu] [--vision-idle-s N] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off]\n",
++                   "  --serve --native PATH [--vision VISION] [--vision-reader auto|gpu|cpu] [--vision-idle-s N] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off] [--conversation-cache-mib N] [--conversation-cache-min-tokens N]\n",
+                    INKLING_VERSION);
+             return 0;
+         } else {
+diff --git a/engine/src/inkling2/ink_prefix_mock.cpp b/engine/src/inkling2/ink_prefix_mock.cpp
+index 775f4bbc0..bf486f2e4 100644
+--- a/engine/src/inkling2/ink_prefix_mock.cpp
++++ b/engine/src/inkling2/ink_prefix_mock.cpp
+@@ -38,6 +38,13 @@ class MockBackend final : public ink2::InkBackend {
+         if (depth > 0) scribble_stack(depth - 1);
+         buf[0] = buf[sizeof buf - 1];
+     }
++    // Conversation cache (INK_TEST_PARK=1): a parked state is a copy of the slot; one token takes 1 MiB, so the tests' budgets
++    // in MiB count tokens.
++    struct MockParked final : ink2::InkBackend::Parked {
++        std::vector<int32_t> global;
++        uint64_t recurrent = 0;
++        Checkpoint prompt;
++    };
+ public:
+     // INK_TEST_SLOW_TEARDOWN_MS: the real backends take seconds to free a model after the serve loop returns (QUIT); the shutdown test uses this
+     // to hold that window open while the client has already closed stdin, and the stack below main is overwritten as a real teardown does.
+@@ -47,6 +54,36 @@ public:
+             std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(ms)));
+         }
+     }
++    bool supports_park() const override { return std::getenv("INK_TEST_PARK") != nullptr; }
++    // INK_TEST_PARK_AHEAD=n: the slot holds n positions more than the serve has tokens (a stop token inside a verify window)
++    int slot_seq_len(int s) const override { return position[s] + (std::getenv("INK_TEST_PARK_AHEAD") ? std::atoi(std::getenv("INK_TEST_PARK_AHEAD")) : 0); }
++    size_t park_bytes(int s) const override { return static_cast<size_t>(position[s]) << 20; }
++    std::unique_ptr<Parked> park_slot(int s, std::string&) override {
++        auto pk = std::make_unique<MockParked>();
++        pk->global = global[s];
++        pk->recurrent = recurrent[s];
++        pk->prompt = prompt[s];
++        pk->live_len = position[s];
++        pk->ckpt_len = static_cast<int>(prompt[s].prefix.size());
++        pk->bytes = park_bytes(s);
++        return pk;
++    }
++    bool restore_parked(int s, const Parked& parked, bool at_ckpt, bool& ckpt_restored, std::string&) override {
++        const auto& pk = dynamic_cast<const MockParked&>(parked);
++        ckpt_restored = false;
++        static bool failed_once = false;  // INK_TEST_RESTORE_FAILS=1: the first restore fails, before the slot is touched
++        if (std::getenv("INK_TEST_RESTORE_FAILS") && !failed_once) { failed_once = true; return false; }
++        require(!at_ckpt || pk.ckpt_len > 0);
++        global[s] = pk.global;
++        position[s] = at_ckpt ? pk.ckpt_len : pk.live_len;
++        recurrent[s] = at_ckpt ? pk.prompt.recurrent : pk.recurrent;
++        // what the scheduler resumes from must be the parked conversation's own tokens
++        require(static_cast<int>(global[s].size()) >= position[s]);
++        prompt[s] = pk.prompt;  // the slot's checkpoint is the parked one's, as in the slot before the park
++        ckpt_restored = !pk.prompt.prefix.empty();
++        shared[s] = {};
++        return true;
++    }
+     const char* backend_name() const noexcept override { return "prefix-test"; }
+     std::string device_info() const override { return "mock"; }
+     ink2::BackendStats stats() const override { return {}; }
+@@ -92,6 +129,8 @@ int main() {
+     cfg.bopts.max_ctx = 32768;
+     cfg.draft_mode = "off";
+     if (const char* t = std::getenv("INK_TEST_TAIL_ROLE")) cfg.tail_role_token = std::atoll(t);   // --tail-role-token
++    if (const char* e = std::getenv("INK_TEST_CACHE_MIB")) cfg.conv_cache_mib = std::atoi(e);
++    if (const char* e = std::getenv("INK_TEST_CACHE_MIN")) cfg.conv_cache_min_tokens = std::atoi(e);
+     int rc;
+     {
+         MockBackend backend;
+diff --git a/engine/src/inkling2/ink_serve.h b/engine/src/inkling2/ink_serve.h
+index fd69e5c38..b72b30ea4 100644
+--- a/engine/src/inkling2/ink_serve.h
++++ b/engine/src/inkling2/ink_serve.h
+@@ -497,6 +497,7 @@ struct ActiveReq {
+     bool cancelled = false;
+     bool admitted = false;
+     bool slot_read = false;
++    bool slot_images = false;  // the slot's tokens include a picture's pads: its conversation is not parked
+     // STRATA_INK_SPEC=adapt governor state (measurement experiment, see run_serve_loop)
+     int gov_plain_left = 0;    // plain decode steps still to run before the next speculative probe
+     int gov_calib_left = 0;    // plain steps to run first to learn what one plain step costs
+@@ -517,6 +518,10 @@ struct ServeConfig {
+     // token in front of that turn instead of at the end of the prompt, so a request that changes only the level reads only the tail.
+     int64_t tail_role_token = -1;
+     std::string version = "0.1.70";
++    int conv_cache_mib = 0;           // --conversation-cache-mib: host RAM for parked conversations, 0 = off (firemine)
++    // --conversation-cache-min-tokens: shorter conversations are not parked (upstream's server passes the same 1024 to
++    // the strata engine, so a client's short side requests do not push a main conversation out)
++    int conv_cache_min_tokens = 1024;
+ };
+ 
+ /// Where the prompt checkpoint of `ids` goes: prompt_len - 1 (the end of the prompt; the default), or with tail_role_token >= 0 and a system turn
+@@ -532,6 +537,19 @@ inline int prompt_ckpt_position(const std::vector<int32_t>& ids, int64_t tail_ro
+     return at;
+ }
+ 
++// MemAvailable of /proc/meminfo in MiB, -1 when it cannot be read.
++inline long mem_available_mib() {
++    FILE* f = std::fopen("/proc/meminfo", "r");
++    if (!f) return -1;
++    char line[256];
++    long kb = -1;
++    while (std::fgets(line, sizeof line, f)) {
++        if (std::sscanf(line, "MemAvailable: %ld kB", &kb) == 1) break;
++    }
++    std::fclose(f);
++    return kb < 0 ? -1 : kb / 1024;
++}
++
+ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& backend) {
+     const InkCfg& c = mf.m.c;
+     const int V = c.vocab_unpadded;
+@@ -611,12 +629,19 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend&
+         if (kd == KvDtype::K8V4)     return "k8v4";
+         return "fp16";
+     }();
+-    proto("INFO engine=strata-inkling-%s arch=inkling2_loop backend=%s model=%s layers=%d visits=%d vocab=%d chunk=%d batch_slots=%d slot_read=1 shared_prefix=%d kv_dtype=%s drafter=%s drafting=%s images=%d image_pad=%d parallel=%d ckpt_key=1 vision_reader=%s",
++    // Conversation cache (firemine, --conversation-cache-mib): conversations that a prompt displaces from their slot are
++    // parked in host RAM by the backend (InkBackend::park_slot) and restored into a slot when a later prompt continues one,
++    // so switching between conversations (two agents, an agent and a chat) costs a copy instead of reading the prompt again.
++    const size_t park_budget = static_cast<size_t>(std::max(0, cfg.conv_cache_mib)) << 20;
++    const bool park_on = park_budget > 0 && backend.supports_park();
++    if (cfg.conv_cache_mib > 0 && !park_on)
++        fprintf(stderr, "strata serve: conversation cache: the %s backend cannot park conversations; it stays off\n", backend.backend_name());
++    proto("INFO engine=strata-inkling-%s arch=inkling2_loop backend=%s model=%s layers=%d visits=%d vocab=%d chunk=%d batch_slots=%d slot_read=1 shared_prefix=%d kv_dtype=%s drafter=%s drafting=%s images=%d image_pad=%d parallel=%d ckpt_key=1 vision_reader=%s conversation_cache_mib=%d",
+           cfg.version.c_str(), backend.backend_name(), base.c_str(), c.n_phys, c.n_visits, V, chunk_sz,
+           P, backend.supports_shared_checkpoint() ? 1 : 0, kv_str,
+           (mf.m.dspark.present || backend.dspark_ready()) ? "dspark" : "none",
+           use_dspark ? "dspark" : "off",
+-          images_ok ? 1 : 0, c.image_token_id, kMaxParallelSlots, images_ok ? (vision_gpu ? "gpu" : "cpu") : "off");
++          images_ok ? 1 : 0, c.image_token_id, kMaxParallelSlots, images_ok ? (vision_gpu ? "gpu" : "cpu") : "off", park_on ? cfg.conv_cache_mib : 0);
+     proto("READY %d stop hold holdb", eff_max_ctx);
+ 
+     std::vector<ActiveReq> reqs(P);
+@@ -624,6 +649,88 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend&
+     ServeInput in;
+     in.start();
+ 
++    // The parked conversations: a state restores at its live end (the tokens the slot held) or at its prompt checkpoint.
++    struct ParkedConv {
++        std::vector<int32_t> live;
++        std::vector<int32_t> ckpt;  // empty: no checkpoint in the state
++        std::unique_ptr<InkBackend::Parked> state;
++        uint64_t used = 0;          // when it was parked, for LRU eviction
++    };
++    std::vector<ParkedConv> parked;
++    size_t parked_bytes = 0;
++    long park_evictions = 0;
++    uint64_t park_clock = 0;
++    constexpr long kParkRamFloorMib = 2560;  // MemAvailable left after a park
++    constexpr int kParkMaxAhead = 8;         // positions a slot may hold beyond the serve's tokens (a verify window is at most 8)
++    auto park_skip = [&](const char* fmt, auto... a) {
++        char why[256];
++        std::snprintf(why, sizeof why, fmt, a...);
++        fprintf(stderr, "strata serve: conversation cache: skip parking (%s)\n", why);
++    };
++    // Parks slot s's conversation before a prompt overwrites it; a refused park only says why. `leaving` is the state that
++    // is restored right after (it leaves the cache then): it is not evicted, and its bytes do not count against the budget,
++    // so a budget of one conversation still swaps two (both are held for the moment between the park and the restore).
++    auto park_conv = [&](ActiveReq& rq, int s, const InkBackend::Parked* leaving) {
++        const size_t live_n = rq.cached_prefix.size();
++        if (!park_on || live_n == 0) return;
++        if (rq.slot_images) { park_skip("%zu tokens with pictures", live_n); return; }
++        if (static_cast<long>(live_n) < cfg.conv_cache_min_tokens) {
++            park_skip("%zu tokens, below the %d minimum", live_n, cfg.conv_cache_min_tokens);
++            return;
++        }
++        // The slot may hold more positions than the serve has tokens: a stop token in the middle of a speculative verify window
++        // ends the request without a rollback, so the rest of the window stays fed (the draft path below). The park keeps those
++        // positions, as the slot does, and a restore resumes at the tokens over the same state. Any other difference means the
++        // serve and the backend disagree about the slot, and nothing is parked.
++        const int held = backend.slot_seq_len(s);
++        if (held < static_cast<int>(live_n) || held > static_cast<int>(live_n) + kParkMaxAhead) {
++            park_skip("the slot holds %d positions and the serve %zu tokens", held, live_n);
++            return;
++        }
++        const size_t need = backend.park_bytes(s);
++        if (need == 0) { park_skip("the backend cannot park slot %d", s); return; }
++        if (need > park_budget) { park_skip("snapshot %zu MiB exceeds available budget", need >> 20); return; }
++        const size_t freed = leaving ? leaving->bytes : 0;
++        while (parked_bytes - freed + need > park_budget) {
++            auto lru = parked.end();
++            for (auto it = parked.begin(); it != parked.end(); ++it)
++                if (it->state.get() != leaving && (lru == parked.end() || it->used < lru->used)) lru = it;
++            if (lru == parked.end()) break;
++            parked_bytes -= lru->state->bytes;
++            parked.erase(lru);
++            ++park_evictions;
++        }
++        if (parked_bytes - freed + need > park_budget) {
++            park_skip("snapshot %zu MiB exceeds available budget", need >> 20);
++            return;
++        }
++        const long avail = mem_available_mib();
++        if (avail >= 0 && avail < static_cast<long>(need >> 20) + kParkRamFloorMib) {
++            park_skip("physical RAM admission; need %zu MiB plus %ld MiB floor, MemAvailable %ld MiB", need >> 20,
++                      kParkRamFloorMib, avail);
++            return;
++        }
++        const double t0 = now_s();
++        std::string perr;
++        std::unique_ptr<InkBackend::Parked> st = backend.park_slot(s, perr);
++        if (!st) {
++            fprintf(stderr, "strata serve: conversation cache: allocation failed; skip parking slot %d (%s)\n", s, perr.c_str());
++            return;
++        }
++        ParkedConv pc;
++        pc.live = rq.cached_prefix;
++        // the state's checkpoint is the serve's prompt checkpoint when both name the same length
++        if (st->ckpt_len > 0 && st->ckpt_len == static_cast<int>(rq.prompt_ckpt_prefix.size())) pc.ckpt = rq.prompt_ckpt_prefix;
++        pc.used = ++park_clock;
++        parked_bytes += st->bytes;
++        pc.state = std::move(st);
++        parked.push_back(std::move(pc));
++        char ahead_note[48] = "";
++        if (held > static_cast<int>(live_n)) std::snprintf(ahead_note, sizeof ahead_note, " (+%d positions past them)", held - static_cast<int>(live_n));
++        fprintf(stderr, "strata serve: conversation cache: parked %zu tokens%s in %.1f ms; parked=%zu bytes=%zu evictions=%ld\n",
++                live_n, ahead_note, (now_s() - t0) * 1000.0, parked.size(), parked_bytes, park_evictions);
++    };
++
+     auto is_stop_tok = [&](int32_t tok) -> bool {
+         return tok == c.eos_token_id || tok == c.eot_token_id;
+     };
+@@ -728,6 +835,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend&
+         // Because prompt_ckpt_prefix is saved at prompt_len - 1 before generation, BOTH multi-turn follow-ups
+         // (even if hidden thinking or stop tokens differed) AND exact repeats reuse the full prior prompt!
+         int reuse = 0;
++        if (!pg.images.empty()) park_conv(rq, rq.slot, nullptr);  // a prompt with pictures is read from token 0
+         if (pg.images.empty()) {
+             int full_match = 0;
+             if (!rq.cached_prefix.empty() && static_cast<int>(rq.cached_prefix.size()) < rq.prompt_len) {
+@@ -748,7 +856,59 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend&
+                 std::equal(rq.shared_prefix.begin(), rq.shared_prefix.end(), rq.prompt_ids.begin())) {
+                 shared_match = pg.pin;
+             }
+-            if (shared_match > full_match && shared_match > ckpt_match &&
++            // Conversation cache: a parked conversation that this prompt continues further than the slot's own tokens do is
++            // restored (its live end first, as above). A prompt that does not continue the slot's conversation up to its
++            // checkpoint parks that conversation first, so its next turn finds it parked.
++            bool cache_done = false;
++            if (park_on) {
++                const int in_slot = std::max(full_match, std::max(ckpt_match, shared_match));
++                auto starts = [&](const std::vector<int32_t>& t) {
++                    return !t.empty() && static_cast<int>(t.size()) < rq.prompt_len &&
++                           std::equal(t.begin(), t.end(), rq.prompt_ids.begin());
++                };
++                int best = -1, best_len = 0;
++                bool best_at_ckpt = false;
++                for (size_t i = 0; i < parked.size(); ++i) {
++                    const bool at_live = starts(parked[i].live);
++                    const bool at_ckpt = !at_live && starts(parked[i].ckpt);
++                    const int m = at_live ? static_cast<int>(parked[i].live.size())
++                                          : at_ckpt ? static_cast<int>(parked[i].ckpt.size()) : 0;
++                    if (m > best_len) { best = static_cast<int>(i); best_len = m; best_at_ckpt = at_ckpt; }
++                }
++                const int held = static_cast<int>(rq.prompt_ckpt_prefix.empty() ? rq.cached_prefix.size()
++                                                                                  : rq.prompt_ckpt_prefix.size());
++                InkBackend::Parked* want = nullptr;  // the state to restore
++                if (best >= 0 && best_len > in_slot) want = parked[best].state.get();
++                if (want || in_slot < held) park_conv(rq, rq.slot, want);
++                auto it = std::find_if(parked.begin(), parked.end(),
++                                       [&](const ParkedConv& pc) { return want && pc.state.get() == want; });
++                if (it != parked.end()) {
++                    cache_done = true;
++                    const double t0 = now_s();
++                    std::string rerr;
++                    bool ckpt_restored = false;
++                    const bool ok = backend.restore_parked(rq.slot, *it->state, best_at_ckpt, ckpt_restored, rerr);
++                    rq.prompt_ckpt_prefix.clear();
++                    rq.shared_prefix.clear();
++                    rq.slot_images = false;
++                    if (ok) {
++                        reuse = best_len;
++                        rq.cached_prefix = best_at_ckpt ? it->ckpt : std::move(it->live);
++                        if (ckpt_restored) rq.prompt_ckpt_prefix = std::move(it->ckpt);
++                        parked_bytes -= it->state->bytes;
++                        parked.erase(it);  // the slot holds the conversation again
++                        fprintf(stderr, "strata serve: conversation cache: restored %d tokens (exact) in %.1f ms; parked=%zu bytes=%zu\n",
++                                best_len, (now_s() - t0) * 1000.0, parked.size(), parked_bytes);
++                    } else {
++                        // the parked state is unchanged (a restore only reads it) and stays; the slot is reset below
++                        rq.cached_prefix.clear();
++                        fprintf(stderr, "strata serve: conversation cache: restore failed (%s); reading the prompt from token 0\n",
++                                rerr.c_str());
++                    }
++                }
++            }
++            if (cache_done) {
++            } else if (shared_match > full_match && shared_match > ckpt_match &&
+                 backend.restore_shared_checkpoint(rq.slot, shared_match)) {
+                 reuse = shared_match;
+                 rq.cached_prefix = rq.shared_prefix;
+@@ -776,6 +936,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend&
+         } else {
+             proto("RESUME %d", reuse);
+         }
++        rq.slot_images = (reuse > 0 && rq.slot_images) || !pg.images.empty();
+         if (reuse < static_cast<int>(rq.shared_prefix.size())) rq.shared_prefix.clear();
+         rq.pin = pg.images.empty() ? pg.pin : 0;
+         rq.shared_pending = rq.pin > reuse && static_cast<int>(rq.shared_prefix.size()) != rq.pin;
+@@ -838,7 +999,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend&
+                 std::vector<int32_t> cids;
+                 std::string cerr;
+                 if (s >= 0 && s < P && !reqs[s].active && parse_id_list(line.substr(sp + 1), cids, cerr)) {
++                    park_conv(reqs[s], s, nullptr);
+                     backend.reset_slot(s);
++                    reqs[s].slot_images = false;
+                     reqs[s].cached_prefix.clear();
+                     reqs[s].prompt_ckpt_prefix.clear();
+                     reqs[s].shared_prefix.clear();
+diff --git a/engine/src/inkling2/test_conversation_cache.py b/engine/src/inkling2/test_conversation_cache.py
+new file mode 100644
+index 000000000..30052bac0
+--- /dev/null
++++ b/engine/src/inkling2/test_conversation_cache.py
+@@ -0,0 +1,269 @@
++"""The conversation cache (--conversation-cache-mib) through the real native-protocol scheduler, without a GPU: the mock
++backend parks a copy of a slot (one token = 1 MiB, so budgets count tokens) and checks on every step that the positions it
++is fed follow what it holds. Every answer after a restore must be the answer of a cold engine."""
++import os
++import subprocess
++import sys
++import unittest
++
++ENGINE = sys.argv.pop(1)
++X = list(range(1, 25))    # three conversations that share no token
++Y = list(range(25, 49))
++Z = list(range(49, 61)) + list(range(1, 13))
++
++
++class Engine:
++    def __init__(self, mib=4096, min_tokens=8, park=True, restore_fails=False, tail_role=None, ahead=0):
++        env = dict(os.environ, INK_TEST_CACHE_MIB=str(mib), INK_TEST_CACHE_MIN=str(min_tokens))
++        if ahead:
++            env["INK_TEST_PARK_AHEAD"] = str(ahead)
++        if tail_role is not None:
++            env["INK_TEST_TAIL_ROLE"] = str(tail_role)
++        if restore_fails:
++            env["INK_TEST_RESTORE_FAILS"] = "1"
++        if park:
++            env["INK_TEST_PARK"] = "1"
++        self.p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
++                                  text=True, env=env)
++        self.info = {}
++        while True:
++            line = self.p.stdout.readline()
++            if not line:
++                raise AssertionError("engine exited before READY")
++            if line.startswith("INFO "):
++                self.info = dict(part.split("=", 1) for part in line.split()[1:] if "=" in part)
++            if line.startswith("READY "):
++                break
++
++    def request(self, ids, slot=None, n=3, ckpt=None):
++        cmd = f"GEN {n}" if slot is None else f"BGEN {slot} {n}"
++        if ckpt is not None:
++            cmd += f" ckpt={ckpt}"
++        self.p.stdin.write(cmd + " " + ",".join(map(str, ids)) + "\n")
++        self.p.stdin.flush()
++        tokens, reuse = [], 0
++        while True:
++            line = self.p.stdout.readline()
++            if not line:
++                raise AssertionError("engine exited during request")
++            if line.startswith("ERR "):
++                return line.strip()
++            if line.startswith("T ") or (slot is not None and line.startswith(f"BT {slot} ")):
++                tokens.append(int(line.split()[-1]))
++            if line.startswith("DONE "):
++                reuse = int(line.split()[-1])
++                if slot is None:
++                    return tokens, reuse
++            if line.startswith("BDONE ") and slot is not None:
++                return tokens, reuse
++
++    def close(self):
++        """Ends the engine and returns its log (stderr); a second call returns the same log."""
++        if self.p.stdin.closed:
++            return self.log
++        self.p.stdin.write("QUIT\n")
++        self.p.stdin.flush()
++        self.p.stdin.close()
++        self.p.wait(timeout=10)
++        log = self.p.stderr.read()
++        self.p.stdout.close()
++        self.p.stderr.close()
++        if self.p.returncode:
++            raise AssertionError(f"engine exit {self.p.returncode}")
++        self.log = log
++        return log
++
++
++def cold(ids):
++    engine = Engine(park=False, mib=0)
++    try:
++        return engine.request(ids)[0]
++    finally:
++        engine.close()
++
++
++class ConversationCache(unittest.TestCase):
++    def start(self, **kw):
++        engine = Engine(**kw)
++        self.addCleanup(engine.close)
++        return engine
++
++    def test_info_names_the_budget(self):
++        self.assertEqual(self.start(mib=4096).info.get("conversation_cache_mib"), "4096")
++        self.assertEqual(self.start(mib=0).info.get("conversation_cache_mib"), "0")
++        # a backend that cannot park keeps it off
++        self.assertEqual(self.start(mib=4096, park=False).info.get("conversation_cache_mib"), "0")
++
++    def test_a_displaced_conversation_comes_back_at_its_live_end(self):
++        e = self.start()
++        x_out, _ = e.request(X)
++        e.request(Y)                                      # parks X
++        follow = X + x_out + [61, 62]
++        tokens, reuse = e.request(follow)                 # parks Y, restores X
++        self.assertEqual(reuse, len(X) + len(x_out) - 1)  # what the slot held: the prompt and the fed answer tokens
++        self.assertEqual(tokens, cold(follow))
++        y_follow = Y + [61, 62, 1, 2]
++        tokens, reuse = e.request(y_follow)               # Y comes back at its prompt checkpoint (its answer is not sent)
++        self.assertEqual(reuse, len(Y) - 1)
++        self.assertEqual(tokens, cold(y_follow))
++
++    def test_a_continuation_without_the_answer_restores_the_checkpoint(self):
++        e = self.start()
++        e.request(X)
++        e.request(Y)
++        follow = X + [61, 62, 1]
++        tokens, reuse = e.request(follow)
++        self.assertEqual(reuse, len(X) - 1)
++        self.assertEqual(tokens, cold(follow))
++
++    def test_an_exact_repeat_keeps_the_checkpoint_for_the_next_turn(self):
++        e = self.start()
++        e.request(X)
++        e.request(Y)
++        self.assertEqual(e.request(X)[1], len(X) - 1)       # restored at the checkpoint, which is the whole prompt less one
++        follow = X + [61, 62, 1]                            # the next turn without the answer (a client that drops thinking)
++        tokens, reuse = e.request(follow)
++        self.assertEqual(reuse, len(X) - 1)
++        self.assertEqual(tokens, cold(follow))
++
++    def test_a_ckpt_0_pass_after_a_restore_keeps_the_parked_checkpoint(self):
++        # the server's thinking-budget wrap-up (ckpt=0) right after a switch: the next turn resumes at the first pass's checkpoint
++        e = self.start()
++        x_out, _ = e.request(X)
++        e.request(Y)
++        cont = X + x_out + [41, 42, 43, 44, 45, 46, 47, 48]
++        self.assertEqual(e.request(cont, ckpt=0)[1], len(X) + len(x_out) - 1)
++        nxt = X + [51, 52, 53, 54, 55]
++        tokens, reuse = e.request(nxt)
++        self.assertEqual(reuse, len(X) - 1)
++        self.assertEqual(tokens, cold(nxt))
++
++    def test_a_failed_restore_keeps_the_parked_state(self):
++        e = self.start(restore_fails=True)
++        x_out, _ = e.request(X)
++        e.request(Y)                                        # parks X
++        follow = X + x_out + [61]
++        tokens, reuse = e.request(follow)                   # parks Y; restoring X fails: read from token 0
++        self.assertEqual(reuse, 0)
++        self.assertEqual(tokens, cold(follow))
++        e.request(Z)                                        # parks the conversation read again: X, Y and it are parked
++        log = e.close()
++        self.assertIn("restore failed", log)
++        self.assertIn("parked=3", log)
++
++    def test_a_displaced_conversation_resumes_in_front_of_its_tail_turn(self):
++        # --tail-role-token: the prompt checkpoint sits one token in front of the trailing level turn, and a parked
++        # conversation keeps it there, so a request that only changes the level reads just the tail
++        e = self.start(tail_role=20)                      # X holds token 20 at index 19: its checkpoint is at 18
++        e.request(X)
++        e.request(Y)                                      # parks X
++        again = X[:19] + [20, 90, 91, 92, 93]             # the same conversation with another level turn
++        tokens, reuse = e.request(again)
++        self.assertEqual(reuse, 18)
++        self.assertEqual(tokens, cold(again))
++
++    def test_a_slot_ahead_by_a_verify_window_is_still_parked(self):
++        # a stop token in the middle of a speculative verify window leaves the rest of the window fed: the slot holds up to 7 positions more than the serve has tokens
++        e = self.start(ahead=7)
++        x_out, _ = e.request(X)
++        e.request(Y)                                      # parks X
++        follow = X + x_out + [61, 62]
++        tokens, reuse = e.request(follow)
++        self.assertEqual(reuse, len(X) + len(x_out) - 1)
++        self.assertEqual(tokens, cold(follow))
++
++    def test_a_slot_further_ahead_than_a_window_is_not_parked(self):
++        e = self.start(ahead=9)
++        x_out, _ = e.request(X)
++        e.request(Y)
++        self.assertEqual(e.request(X + x_out + [61])[1], 0)
++        self.assertIn("skip parking (the slot holds", e.close())
++
++    def test_off_reads_again(self):
++        e = self.start(mib=0)
++        x_out, _ = e.request(X)
++        e.request(Y)
++        follow = X + x_out + [61, 62]
++        tokens, reuse = e.request(follow)
++        self.assertEqual(reuse, 0)
++        self.assertEqual(tokens, cold(follow))
++
++    def test_a_budget_of_one_conversation_still_swaps_two(self):
++        e = self.start(mib=30)                            # X or Y (about 26 tokens = 26 MiB each), not both
++        x_out, _ = e.request(X)
++        y_out, _ = e.request(Y)
++        x2 = X + x_out + [61]
++        x2_out, reuse = e.request(x2)                     # Y is parked although X still is: X leaves the cache now
++        self.assertEqual(reuse, len(X) + len(x_out) - 1)
++        y2 = Y + y_out + [62]
++        tokens, reuse = e.request(y2)
++        self.assertEqual(reuse, len(Y) + len(y_out) - 1)
++        self.assertEqual(tokens, cold(y2))
++        x3 = x2 + x2_out + [60]
++        tokens, reuse = e.request(x3)
++        self.assertEqual(reuse, len(x2) + len(x2_out) - 1)
++        self.assertEqual(tokens, cold(x3))
++
++    def test_a_conversation_larger_than_the_budget_is_not_parked(self):
++        e = self.start(mib=10)
++        x_out, _ = e.request(X)
++        e.request(Y)
++        follow = X + x_out + [61]
++        self.assertEqual(e.request(follow)[1], 0)
++        self.assertIn("exceeds available budget", e.close())
++
++    def test_short_conversations_are_not_parked(self):
++        e = self.start(min_tokens=100)
++        x_out, _ = e.request(X)
++        e.request(Y)
++        self.assertEqual(e.request(X + x_out + [61])[1], 0)
++        self.assertIn("below the 100 minimum", e.close())
++
++    def test_the_least_recently_parked_goes_first(self):
++        e = self.start(mib=60)                            # two conversations
++        x_out, _ = e.request(X)
++        y_out, _ = e.request(Y)                           # parks X
++        z_out, _ = e.request(Z)                           # parks Y
++        e.request(list(range(13, 37)))                    # parks Z, evicting X
++        follow = Y + y_out + [61]
++        tokens, reuse = e.request(follow)                 # parks W, restores Y
++        self.assertEqual(reuse, len(Y) + len(y_out) - 1)
++        self.assertEqual(tokens, cold(follow))
++        self.assertEqual(e.request(X + x_out + [61])[1], 0)
++        self.assertIn("evictions=1", e.close())
++
++    def test_a_restored_conversation_leaves_the_cache(self):
++        e = self.start()
++        x_out, _ = e.request(X)
++        e.request(Y)
++        x2 = X + x_out + [61]
++        x2_out, _ = e.request(x2)                         # restores X: the slot holds it, the cache no longer
++        x3 = x2 + x2_out + [62]
++        tokens, reuse = e.request(x3)                     # the slot's own tokens
++        self.assertEqual(reuse, len(x2) + len(x2_out) - 1)
++        self.assertEqual(tokens, cold(x3))
++        self.assertEqual(e.close().count("conversation cache: restored"), 1)
++
++    def test_a_conversation_parked_from_one_slot_restores_into_another(self):
++        e = self.start()
++        x_out, _ = e.request(X, slot=0)
++        e.request(Y, slot=0)                              # parks X from slot 0
++        follow = X + x_out + [61]
++        tokens, reuse = e.request(follow, slot=1)
++        self.assertEqual(reuse, len(X) + len(x_out) - 1)
++        self.assertEqual(tokens, cold(follow))
++
++    def test_bco_parks_before_its_reset(self):
++        e = self.start()
++        x_out, _ = e.request(X, slot=0)
++        e.p.stdin.write("BCO 0 1,2,3\n")
++        e.p.stdin.flush()
++        self.assertTrue(e.p.stdout.readline().startswith("BCOK 0 "))
++        follow = X + x_out + [61]
++        tokens, reuse = e.request(follow)
++        self.assertEqual(reuse, len(X) + len(x_out) - 1)
++        self.assertEqual(tokens, cold(follow))
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.56.0
+

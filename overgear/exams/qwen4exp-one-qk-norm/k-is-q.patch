@@ -1,0 +1,15 @@
+Both halves of the normalized heads are taken at offset 0, so the keys are the queries.
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 91e96af..cbe5a55 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1218,7 +1218,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+     ggml_tensor * q_conv = ggml_view_4d(ctx0, qk_conv, head_k_dim, num_k_heads, n_seq_tokens, n_seqs,
+             qk_conv->nb[1], qk_conv->nb[2], qk_conv->nb[3], 0);
+     ggml_tensor * k_conv = ggml_view_4d(ctx0, qk_conv, head_k_dim, num_k_heads, n_seq_tokens, n_seqs,
+-            qk_conv->nb[1], qk_conv->nb[2], qk_conv->nb[3], num_k_heads * qk_conv->nb[1]);
++            qk_conv->nb[1], qk_conv->nb[2], qk_conv->nb[3], 0);
+ 
+     cb(q_conv, "q_conv_predelta", il);
+     cb(k_conv, "k_conv_predelta", il);

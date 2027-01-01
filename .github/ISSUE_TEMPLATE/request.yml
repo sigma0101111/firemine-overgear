@@ -1,0 +1,44 @@
+name: A wish, or a new model
+description: A function, a card, an engine or a model that you would like to see supported
+labels: ["request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything here is public: no personal data, please. Asking is free, and there is no promise that a wish is carried out. If you want to make the change yourself, see CONTRIBUTING.md.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about?
+      options:
+        - a model
+        - a graphics card
+        - an engine
+        - the launcher or its web page
+        - overgear
+        - the documents
+        - permission for a use that the licence does not cover
+        - something else
+    validations:
+      required: true
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would you like, and what for?
+      description: The problem that you want solved helps more than the solution alone.
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: For a model
+      description: The page where its maker publishes it, its licence, `general.architecture` of the GGUF, the size of the file and the length of context that you need
+  - type: input
+    id: card
+    attributes:
+      label: Your card, its memory and your RAM
+      placeholder: Radeon RX 7900 XTX, 24 GB; 64 GB of RAM
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried already

@@ -1,0 +1,165 @@
+{
+  "branch": "master",
+  "paths": [
+    "ggml/src/ggml-vulkan/**",
+    "ggml/src/ggml-cuda/**",
+    "ggml/src/ggml.c",
+    "ggml/src/ggml-backend*.cpp",
+    "ggml/src/ggml-cpu/**",
+    "src/llama-graph.cpp",
+    "src/llama-context.cpp",
+    "src/llama-kv-cache*.cpp",
+    "src/llama-memory*.cpp",
+    "src/llama-mmap.cpp",
+    "src/llama-model-loader.cpp",
+    "common/speculative*.cpp",
+    "src/llama-moe-cache*.cpp",
+    "src/llama-model.cpp",
+    "src/llama.cpp",
+    "src/llama-batch.cpp",
+    "ggml/src/ggml-alloc.c",
+    "ggml/include/**",
+    "tools/server/server-context.cpp"
+  ],
+  "skip_paths": [
+    "docs/**",
+    "**/*.md",
+    ".github/**",
+    "ci/**",
+    "examples/**",
+    "tests/**"
+  ],
+  "skip_subjects": [
+    "^(docs|ci|readme)\\b",
+    "\\bwebui\\b",
+    "^(mtmd, )?models?\\s*:\\s*(support|add)\\b"
+  ],
+  "max_files": 30,
+  "max_lines": 1500,
+  "not_built": {
+    "vulkan": [
+      "ggml/src/ggml-blas/**",
+      "ggml/src/ggml-cann/**",
+      "ggml/src/ggml-cpu/arch/arm/**",
+      "ggml/src/ggml-cpu/arch/loongarch/**",
+      "ggml/src/ggml-cpu/arch/powerpc/**",
+      "ggml/src/ggml-cpu/arch/riscv/**",
+      "ggml/src/ggml-cpu/arch/s390/**",
+      "ggml/src/ggml-cpu/arch/wasm/**",
+      "ggml/src/ggml-cpu/kleidiai/**",
+      "ggml/src/ggml-cpu/spacemit/**",
+      "ggml/src/ggml-cuda/**",
+      "ggml/src/ggml-et/**",
+      "ggml/src/ggml-hexagon/**",
+      "ggml/src/ggml-hip/**",
+      "ggml/src/ggml-hrx/**",
+      "ggml/src/ggml-metal/**",
+      "ggml/src/ggml-musa/**",
+      "ggml/src/ggml-opencl/**",
+      "ggml/src/ggml-openvino/**",
+      "ggml/src/ggml-rpc/**",
+      "ggml/src/ggml-sycl/**",
+      "ggml/src/ggml-virtgpu/**",
+      "ggml/src/ggml-webgpu/**",
+      "ggml/src/ggml-zdnn/**",
+      "ggml/src/ggml-zendnn/**"
+    ],
+    "hip": [
+      "ggml/src/ggml-blas/**",
+      "ggml/src/ggml-cann/**",
+      "ggml/src/ggml-cpu/arch/arm/**",
+      "ggml/src/ggml-cpu/arch/loongarch/**",
+      "ggml/src/ggml-cpu/arch/powerpc/**",
+      "ggml/src/ggml-cpu/arch/riscv/**",
+      "ggml/src/ggml-cpu/arch/s390/**",
+      "ggml/src/ggml-cpu/arch/wasm/**",
+      "ggml/src/ggml-cpu/kleidiai/**",
+      "ggml/src/ggml-cpu/spacemit/**",
+      "ggml/src/ggml-et/**",
+      "ggml/src/ggml-hexagon/**",
+      "ggml/src/ggml-hrx/**",
+      "ggml/src/ggml-metal/**",
+      "ggml/src/ggml-musa/**",
+      "ggml/src/ggml-opencl/**",
+      "ggml/src/ggml-openvino/**",
+      "ggml/src/ggml-rpc/**",
+      "ggml/src/ggml-sycl/**",
+      "ggml/src/ggml-virtgpu/**",
+      "ggml/src/ggml-vulkan/**",
+      "ggml/src/ggml-webgpu/**",
+      "ggml/src/ggml-zdnn/**",
+      "ggml/src/ggml-zendnn/**"
+    ]
+  },
+  "checks": [
+    {
+      "name": "reaches-build",
+      "argv": [
+        "python3",
+        "-m",
+        "overgear.reach",
+        "{build}",
+        "{bin}",
+        "{base_bin}"
+      ],
+      "took_effect": true,
+      "base_exit": 3,
+      "timeout_s": 900,
+      "env": {
+        "PYTHONPATH": "{repo}"
+      }
+    },
+    {
+      "name": "backend-ops",
+      "argv": [
+        "{bin}/test-backend-ops",
+        "test",
+        "-b",
+        "Vulkan0"
+      ],
+      "gpu": true,
+      "timeout_s": 3600,
+      "expect": {
+        "exit": 0,
+        "stdout_matches": "Backend Vulkan0: .*OK"
+      }
+    }
+  ],
+  "check_paths": {
+    "backend-ops": [
+      "ggml/**"
+    ]
+  },
+  "after_faster": [
+    "backend-ops"
+  ],
+  "drafter_paths": [
+    "common/speculative*.cpp"
+  ],
+  "about": {
+    "MUL_MAT": [
+      "mul_mm",
+      "mul_mat(?!_vec|_id)",
+      "matmul",
+      "coopmat",
+      "\\bmmq\\b"
+    ],
+    "MUL_MAT_ID": [
+      "mul_mm",
+      "mul_mat(?!_vec|_id)",
+      "matmul",
+      "coopmat",
+      "\\bmmq\\b",
+      "mul_mat_id"
+    ],
+    "FLASH_ATTN_EXT": [
+      "flash_attn",
+      "\\bFA\\b"
+    ]
+  },
+  "workloads": [
+    "u2",
+    "u5",
+    "w4"
+  ]
+}

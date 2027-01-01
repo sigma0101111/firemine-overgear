@@ -1,0 +1,64 @@
+{
+  "branch": "feat/nemochonk-nano-95b",
+  "paths": [
+    "engine/src/nemochonk/**",
+    "engine/src/quant/**",
+    "engine/include/strata/hip_compat/**",
+    "terminal/serve/**"
+  ],
+  "skip_paths": [
+    "docs/**",
+    "**/*.md"
+  ],
+  "skip_subjects": [
+    "^(docs|ci|readme)\\b"
+  ],
+  "max_files": 30,
+  "max_lines": 1500,
+  "not_built": {},
+  "checks": [
+    {
+      "name": "reaches-build",
+      "argv": [
+        "python3",
+        "-m",
+        "overgear.reach",
+        "{build}",
+        "{bin}",
+        "{base_bin}"
+      ],
+      "took_effect": true,
+      "base_exit": 3,
+      "timeout_s": 900,
+      "env": {
+        "PYTHONPATH": "{repo}"
+      }
+    },
+    {
+      "name": "unit",
+      "argv": [
+        "ctest",
+        "--test-dir",
+        "{build}",
+        "--no-tests=error",
+        "-R",
+        "^nc_unit_test$",
+        "--output-on-failure"
+      ],
+      "gpu": true,
+      "env": {
+        "HIP_VISIBLE_DEVICES": "0"
+      },
+      "timeout_s": 1800
+    }
+  ],
+  "check_paths": {},
+  "after_faster": [],
+  "drafter_paths": [],
+  "about": {},
+  "workloads": [
+    "u2",
+    "u5",
+    "w4"
+  ]
+}

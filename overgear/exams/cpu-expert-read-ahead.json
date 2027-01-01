@@ -1,0 +1,140 @@
+{
+ "id": "cpu-expert-read-ahead",
+ "kind": "patch",
+ "family": "llama",
+ "flavour": "vulkan",
+ "base_patches": [
+  "0001-mtp-draft-among-a-list-of-token-ids-LLAMA_MTP_DRAFT_.patch",
+  "0002-vulkan-one-mat-vec-id-dispatch-for-every-token.patch",
+  "0003-vulkan-gated-delta-net-writes-its-snapshots-straight.patch",
+  "0004-vulkan-fuse-MUL_MAT-and-ADD-for-up-to-mul_mat_vec_ma.patch",
+  "0005-vulkan-fuse-RMS_NORM-and-SCALE-the-gated-delta-net-s.patch",
+  "0006-vulkan-RMS_NORM-MUL-writes-the-q8_1-quantization-its.patch",
+  "0007-mtp-the-qwen35-MTP-head-drafts-among-the-draft-vocab.patch",
+  "0008-mtp-the-qwen4exp-MTP-head-drafts-among-the-draft-voc.patch",
+  "0009-vulkan-fuse-SIGMOID-SCALE-and-DSV4_HC_POST-into-one-.patch",
+  "0010-vulkan-graph_optimize-keeps-a-UNARY-next-to-the-MUL-.patch",
+  "0011-qwen4exp-build-the-shared-expert-before-the-routed-e.patch",
+  "0012-vulkan-fuse-UNARY-and-MUL-when-the-unary-s-input-has.patch",
+  "0013-qwen4exp-one-L2-norm-for-the-Q-and-K-of-a-gated-delt.patch",
+  "0014-qwen4exp-sum-the-pooled-indexer-key-s-slices-with-on.patch",
+  "0015-vulkan-the-mat-vec-shaders-apply-a-SCALE-that-follow.patch",
+  "0016-qwen4exp-fill-the-constants-of-the-QSA-indexer-once-.patch",
+  "0017-qwen4exp-the-attention-gate-stays-a-view-of-the-quer.patch",
+  "0018-vulkan-no-mat-vec-epilogue-fusion-for-a-weight-the-d.patch",
+  "0019-vulkan-UNARY-MUL-fusion-only-for-views-that-are-not-.patch",
+  "0020-vulkan-SWIGLU-writes-the-q8_1-quantization-the-MMVQ-.patch",
+  "0021-vulkan-DSV4_HC_PRE-writes-the-q8_1-quantization-the-.patch",
+  "0022-qwen4exp-the-shared-expert-goes-into-the-graph-betwe.patch",
+  "0023-vulkan-DSV4_HC_POST-and-the-RMS_NORM_MUL-after-it-in.patch",
+  "0024-vulkan-RMS_NORM-MUL-and-the-output-gate-of-the-gated.patch",
+  "0025-vulkan-the-hc-mix-s-down-projection-also-applies-the.patch",
+  "0026-vulkan-the-round-2-fusions-reject-operands-they-elid.patch",
+  "0027-vulkan-the-dependency-tracking-of-a-fused-group-skip.patch",
+  "0028-vulkan-the-sum-of-a-MoE-layer-s-experts-is-computed-.patch",
+  "0029-vulkan-the-convolution-of-the-replay-path-concat-tra.patch",
+  "0030-vulkan-the-gate-of-the-gated-delta-net-add-softplus-.patch",
+  "0031-vulkan-the-L2-norm-of-the-query-and-key-heads-inside.patch",
+  "0032-vulkan-RMS_NORM-MUL-and-the-interleaved-multi-sectio.patch",
+  "0033-qwen4exp-the-indexer-s-query-chain-goes-into-the-gra.patch",
+  "0034-tests-adversarial-test-backend-ops-cases-for-round-3.patch",
+  "0035-qwen4exp-the-layer-input-a-DFlash-drafter-reads-is-t.patch",
+  "0036-convert-a-DFlash-drafter-takes-its-vocabulary-throug.patch"
+ ],
+ "answer": "scripts/llama-patches/0037-ggml-cpu-GGML_CPU_MOE_WILLNEED-1-asks-the-kernel-to-.patch",
+ "change": null,
+ "goal": "ggml-cpu: GGML_CPU_MOE_WILLNEED=1 has the disk read the experts of a batch together\n\nA mixture-of-experts model larger than the RAM is mapped from its file, and the CPU backend reads the experts that a batch uses by page faults: a few pages at a time, one fault in flight for each thread. On this machine's SATA disk that is about 127 MB/s with the CPU 96 % idle, a fraction of what the disk gives when many reads wait for it.\n\nWith the environment variable GGML_CPU_MOE_WILLNEED set to 1, the backend tells the kernel which parts of the mapped file it is about to need, so that all those reads are queued before the first of them is waited for: every byte of every expert that the batch uses, once, and nothing of the others. For one request the kernel reads no more than the disk's read-ahead window, 4 MiB here, and forgets the rest of it. The values do not change, only the time at which the pages are read. Without the variable nothing changes. Linux only.",
+ "files_hint": [
+  "ggml/src/ggml-cpu/ggml-cpu.c"
+ ],
+ "checks": [
+  {
+   "name": "no-hint-without-the-variable",
+   "argv": [
+    "python3",
+    "-I",
+    "{repo}/overgear/native/expert_hints.py",
+    "{bin}",
+    "{out}",
+    "off"
+   ],
+   "gpu": false,
+   "took_effect": false,
+   "sources": [
+    "overgear/native/expert_hints.py",
+    "overgear/native/madvise_log.c"
+   ],
+   "timeout_s": 300,
+   "env": {},
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^ok: "
+   }
+  },
+  {
+   "name": "used-experts-hinted-once",
+   "argv": [
+    "python3",
+    "-I",
+    "{repo}/overgear/native/expert_hints.py",
+    "{bin}",
+    "{out}",
+    "on"
+   ],
+   "gpu": false,
+   "took_effect": true,
+   "base_exit": 1,
+   "base_stdout_matches": "^hints: 0 \\(0 refused, 0 late\\), 0 of 6 used experts whole",
+   "sources": [
+    "overgear/native/expert_hints.py",
+    "overgear/native/madvise_log.c"
+   ],
+   "timeout_s": 300,
+   "env": {},
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^ok: "
+   }
+  },
+  {
+   "name": "expert-mat-mul-numerics",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "MUL_MAT_ID,MUL_MAT_ID_FUSION"
+   ],
+   "gpu": true,
+   "took_effect": false,
+   "timeout_s": 1800,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}",
+    "GGML_CPU_MOE_WILLNEED": "1"
+   },
+   "expect": {
+    "exit": 0
+   }
+  }
+ ],
+ "wrong": [
+  "an-address-inside-a-page.patch",
+  "hints-after-the-product.patch",
+  "each-hint-before-its-own-product.patch",
+  "an-expert-that-is-not-computed.patch"
+ ],
+ "speed": {
+  "model_id": "deepseek-v4-1-flash-1214-ud-iq1-s-441188",
+  "engine": "llama-vulkan",
+  "options": {
+   "max_context": 524288
+  },
+  "config_patch": null,
+  "context": 524288,
+  "workloads": [
+   "u2"
+  ]
+ },
+ "verified": null
+}

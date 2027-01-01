@@ -1,0 +1,1100 @@
+From a3a6de8db5625205df995cdf9c6518f1325ae1da Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 21:21:32 +0100
+Subject: [PATCH 3/4] perf(inkling hip): fewer launches and a pipelined
+ split-KV attention for the one-token decode, bitwise unchanged
+
+Port of firemine's patch 0003 to v0.2.23 (on top of the Q8H port).  The B = 1 decode step of
+Inkling-2-Mini on gfx1100 is one captured HIP graph of about 930 kernels (roctracer: 3.4 us idle
+between dependent kernels).  This takes about 190 launches out of it and makes the attention loop
+of the long contexts memory-latency tolerant.  No arithmetic changes.
+
+- k4_router_gemv_topk_f16: the router logits GEMV, the top-8 (one wave, 4 experts per lane, ties to
+  the smaller id) and the FP32 -> FP16 copy of the input in one launch (the last block of a row
+  finishes the top-K through an atomic counter that it resets; B <= 12 rows of 128 experts).
+- k_q8h_gemv1_qkvrg: the ShortConv of K and V runs in the epilogue of the rows that make them
+  (SconvFuse, the expressions of k2_shortconv4_kv_pair with no FMA contraction), and the visits
+  with loop controllers or a global layer (K and V read their own input vectors) are one launch
+  instead of three.
+- k2_qrkv_relpos_fused_inplace: the FP8 K/V variant of the pre-attention kernel (Q / R clip, RelPos
+  bias and the K clip / V norm in one launch instead of two).
+- k3_flash_splitkv_part: the stage 2 (merge of the 4 splits and the sigmoid gate) runs in the last
+  block of a (token, head) (k3_splitkv_merge, shared with k3_flash_splitkv_reduce, which the tree
+  verify keeps), and the walk over the K / V tokens is software pipelined three groups deep with
+  the page table and the bias read through scalar loads; the FP8 decode is branch free
+  (e4m3fn_to_f32_bl, all 256 codes checked against e4m3fn_to_f32).  The tokens are still folded
+  one after the other in the same order.
+
+What changed in the port: v0.2.23 has an opt-in router tail skip (STRATA_INK_TAIL_SKIP) whose
+router kernels take HipTailArgs; the one-launch router is not used while it is on for the visit.
+The kernels and tests applied as they were; the call sites in forward_batch_chunk were redone
+against v0.2.23's code (the Strix Halo and R9700 branches are untouched, forward_tree_verify and
+the halo tree verify keep their launches).
+
+Tests (ink_hip_test, 37 PASS and OVERALL PASS): router in one launch bitwise equal to GEMV + top-K
+(M = 1, 4, 12, with ties, repeated calls prove the counter reset), FP8 pre-attention kernel bitwise
+equal to the two kernels, ShortConv epilogue and the K / V own-input rows bitwise equal to the
+separate launches, branch-free E4M3 decode over all 256 codes.
+
+Checked on the RX 7900 XTX with Inkling-2-Mini-heretic UD-Q4_K_XL: the logits of the 27 prompts
+(981 positions) are byte-identical (sha256 of every --dump-ref file) to the binary of the Q8H port
+for one-token steps, windows of 4, 12 and 16 rows and the whole-prompt batch, with FP16 and with
+FP8 K/V, and so is a 3,500-token decode (INK_DUMP_CHUNK=1) at both K/V types.  Server, greedy, 5
+frozen prompts twice: the 10 answers are byte-identical to the Q8H port's, and --draft dflash2
+gives the same 10 answers as --draft off.
+---
+ .../src/inkling2/hip/ink_hip_backend.hip.cpp  | 117 ++++-
+ engine/src/inkling2/hip/ink_hip_codecs.hip.h  |  45 +-
+ engine/src/inkling2/hip/ink_hip_common.hip.h  |  10 +
+ engine/src/inkling2/hip/ink_hip_ops.hip.h     | 439 +++++++++++++++---
+ engine/src/inkling2/hip/ink_hip_test.hip.cpp  | 183 +++++++-
+ 5 files changed, 700 insertions(+), 94 deletions(-)
+
+diff --git a/engine/src/inkling2/hip/ink_hip_backend.hip.cpp b/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
+index c79e23c65..d54e84662 100644
+--- a/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
++++ b/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
+@@ -45,6 +45,10 @@
+ namespace ink2 {
+ namespace {
+ 
++// d_router_cnt_: kRouterCounters counters of k4_router_gemv_topk_f16 (one per row), then kFlashCounters of k3_flash_splitkv_part (one per row and head)
++constexpr int kRouterCounters = 256;
++constexpr int kFlashCounters = 768;
++
+ using namespace strata::inkling2;
+ using namespace strata::inkling2::hip;
+ using namespace strata::hip_uma;
+@@ -959,6 +963,10 @@ public:
+             (void)alloc_gpu_buffer(d_exp_w2_f16_,  w2_b,  mem_info_.is_uma);
+         }
+ 
++        if (alloc_gpu_buffer(d_router_cnt_, (kRouterCounters + kFlashCounters) * sizeof(unsigned int), mem_info_.is_uma) == hipSuccess) {
++            (void)hipMemset(d_router_cnt_.dev_ptr, 0, d_router_cnt_.bytes);
++        }
++
+         // 1. Load Section 1 trunk + DSpark arena (supports .strata v1.1, .gguf, and .safetensors!)
+         std::vector<uint8_t> sec1;
+         if (!model.read_section1(sec1, err)) return false;
+@@ -5087,18 +5095,23 @@ private:
+     }
+ 
+     // the fused one-token QKVRG + sink GEMV of physical layer ip (BF16 or Q8H; the rows of both have the same arithmetic as the multi-row path)
+-    void launch_gemv1_qkvrg(int ip, const float* X, float* Q, float* R, float* G, float* K_out, float* V_out,
+-                            const float* W_sink, float* Sinks_out, int q_dim, int r_dim, int kv_dim, int n_rows, int n_sink, int K) {
++    // sf: the ShortConv of K and V done in the epilogue (Q8H matrices only: returns true when it did, then k_out / v_out of sf hold what k2_shortconv4_kv_pair makes)
++    // Xk, Xv: the input vectors of the K and the V rows when they are not X (Q8H matrices only; the visits with loop controllers)
++    bool launch_gemv1_qkvrg(int ip, const float* X, float* Q, float* R, float* G, float* K_out, float* V_out,
++                            const float* W_sink, float* Sinks_out, int q_dim, int r_dim, int kv_dim, int n_rows, int n_sink, int K,
++                            const SconvFuse* sf = nullptr, const float* Xk = nullptr, const float* Xv = nullptr) {
+         if (trunk_qkvrg_q8h_[ip].dev_ptr != nullptr) {
+             constexpr int kRpw = 2;   // rows per wave (measured against 1: 28.8 against 31.1 us per call at 8576 x 2304)
+             const int n_blk_q = (n_rows + 8 * kRpw - 1) / (8 * kRpw);
+             k_q8h_gemv1_qkvrg<kRpw><<<n_blk_q + (n_sink + 7) / 8, 256, 0, stream_>>>(trunk_qkvrg_q8h_[ip].dev_ptr, X, Q, R, G, K_out, V_out, W_sink, Sinks_out,
+-                                                                                    q_dim, r_dim, kv_dim, n_rows, n_sink, K, n_blk_q);
+-        } else {
+-            const int grid = (n_rows + n_sink + 7) / 8;
+-            k_bf16_gemv1_qkvrg<<<grid, 256, 0, stream_>>>(reinterpret_cast<const uint16_t*>(trunk_qkvrg_[ip].dev_ptr), X, Q, R, G, K_out, V_out,
+-                                                          W_sink, Sinks_out, q_dim, r_dim, kv_dim, n_rows, n_sink, K);
++                                                                                    q_dim, r_dim, kv_dim, n_rows, n_sink, K, n_blk_q,
++                                                                                    sf ? *sf : SconvFuse{}, Xk, Xv);
++            return sf != nullptr;
+         }
++        const int grid = (n_rows + n_sink + 7) / 8;
++        k_bf16_gemv1_qkvrg<<<grid, 256, 0, stream_>>>(reinterpret_cast<const uint16_t*>(trunk_qkvrg_[ip].dev_ptr), X, Q, R, G, K_out, V_out,
++                                                      W_sink, Sinks_out, q_dim, r_dim, kv_dim, n_rows, n_sink, K);
++        return false;
+     }
+ 
+     bool qkvrg_ready(int ip) const {
+@@ -6151,6 +6164,7 @@ private:
+             pmark(1);
+             const int r_dim = c_.n_head * c_.d_rel;
+             bool sink_done = false;
++            bool sconv_kv_done = false;   // the K / V ShortConv ran in the QKVRG kernel
+             const bool sink_is_f32 = (trunk_bf16_.count(p + ".attn.attn_sink_proj.weight") == 0);
+             const bool use_halo_sf4_qkv = (halo_ && halo_->sf4_trunk_ready && !exact_rows_ && B <= 16 &&
+                                            ip < static_cast<int>(halo_->sf4_qkvrg.size()) && halo_->sf4_qkvrg[ip].ready);
+@@ -6196,10 +6210,21 @@ private:
+                             }
+                         }
+                         if (!ran_fp8_qkv) {
+-                            launch_gemv1_qkvrg(ip, q_in, q, r_raw, gatea, k_raw, v_raw,
++                            SconvFuse sfz{};
++                            SconvFuse* sfp = nullptr;
++                            if (all_distinct_slots && rec_slot < 0) {   // the one-token step: K and V ShortConv done in the epilogue (Q8H matrices)
++                                const size_t kv_vstride = static_cast<size_t>(max_slots_) * 3u * static_cast<size_t>(kv_dim) * sizeof(uint16_t);
++                                sfz = SconvFuse{reinterpret_cast<const float*>(static_sconv_.at(p + ".k_sconv").dev_ptr),
++                                                reinterpret_cast<const float*>(static_sconv_.at(p + ".v_sconv").dev_ptr),
++                                                reinterpret_cast<uint16_t*>(d_sconv_k_all_.dev_ptr + visit * kv_vstride),
++                                                reinterpret_cast<uint16_t*>(d_sconv_v_all_.dev_ptr + visit * kv_vstride),
++                                                reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), k_cv, v_cv};
++                                sfp = &sfz;
++                            }
++                            sconv_kv_done = launch_gemv1_qkvrg(ip, q_in, q, r_raw, gatea, k_raw, v_raw,
+                                 sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr,
+                                 sink_is_f32 ? sinks : nullptr,
+-                                q_dim, r_dim, kv_dim, tot_n, ns, D);
++                                q_dim, r_dim, kv_dim, tot_n, ns, D, sfp);
+                         }
+                         sink_done = sink_is_f32;
+                     } else {
+@@ -6207,6 +6232,26 @@ private:
+                         k_split_qkvrg<<<dim3(((tot_n >> 2) + 255) / 256, B), 256, 0, stream_>>>(
+                             cat_out, q, r_raw, gatea, k_raw, v_raw, B, q_dim, r_dim, kv_dim, tot_n);
+                     }
++                } else if (B == 1 && D <= 4096 && (D & 7) == 0 && trunk_qkvrg_q8h_[ip].dev_ptr != nullptr && ((2 * q_dim + r_dim) & 1) == 0 && (kv_dim & 1) == 0) {
++                    // a visit with loop controllers or a global one: K and V read their own input vectors, in the same launch (the rows are the ones of the separate launches)
++                    const int tot_n = 2 * q_dim + r_dim + 2 * kv_dim;
++                    const int ns = sink_is_f32 ? c_.n_head : 0;
++                    SconvFuse sfz{};
++                    SconvFuse* sfp = nullptr;
++                    if (is_swa && all_distinct_slots && rec_slot < 0) {
++                        const size_t kv_vstride = static_cast<size_t>(max_slots_) * 3u * static_cast<size_t>(kv_dim) * sizeof(uint16_t);
++                        sfz = SconvFuse{reinterpret_cast<const float*>(static_sconv_.at(p + ".k_sconv").dev_ptr),
++                                        reinterpret_cast<const float*>(static_sconv_.at(p + ".v_sconv").dev_ptr),
++                                        reinterpret_cast<uint16_t*>(d_sconv_k_all_.dev_ptr + visit * kv_vstride),
++                                        reinterpret_cast<uint16_t*>(d_sconv_v_all_.dev_ptr + visit * kv_vstride),
++                                        reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), k_cv, v_cv};
++                        sfp = &sfz;
++                    }
++                    sconv_kv_done = launch_gemv1_qkvrg(ip, q_in, q, r_raw, gatea, k_raw, v_raw,
++                        sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr,
++                        sink_is_f32 ? sinks : nullptr,
++                        q_dim, r_dim, kv_dim, tot_n, ns, D, sfp, k_in, v_in);
++                    sink_done = sink_is_f32;
+                 } else {
+                     const int qrg_n = 2 * q_dim + r_dim;
+                     if (B == 1 && D <= 4096 && (D & 7) == 0) {
+@@ -6261,7 +6306,9 @@ private:
+             // k2 + k3 prep: ShortConv K & V + super-fused Q/R/K/V Norm+Clip + FP16 Paged KV Store + RelPos Bias Proj!
+             pmark(2);
+             GpuSlotMeta* rsl = (rec_slot >= 0) ? &slots_[rec_slot] : nullptr;
+-            if (all_distinct_slots && rec_slot < 0) {
++            if (sconv_kv_done) {
++                // done in the epilogue of the QKVRG kernel
++            } else if (all_distinct_slots && rec_slot < 0) {
+                 const size_t kv_vstride = static_cast<size_t>(max_slots_) * 3u * static_cast<size_t>(kv_dim) * sizeof(uint16_t);
+                 k2_shortconv4_kv_pair<<<dim3((kv_dim + 255) / 256, 2 * B), 256, 0, stream_>>>(
+                     k_raw, reinterpret_cast<const float*>(static_sconv_.at(p + ".k_sconv").dev_ptr),
+@@ -6475,6 +6522,21 @@ private:
+                     reinterpret_cast<half_t*>(kvp.v_pool.dev_ptr),
+                     !is_swa, c_.qk_l2_clip, c_.rel_l2_clip, c_.rms_eps,
+                     B, c_.n_head, c_.n_kv, c_.head_dim, c_.d_rel, swa_r, c_.rel_extent);
++            } else if (is_fp8 && c_.head_dim <= 128 && c_.d_rel <= 16 && (c_.rel_extent & 3) == 0) {
++                // FP8 K/V: Q/R clip, RelPos bias and the K clip / V norm in ONE launch (the paged store follows: its scale needs every head)
++                k2_qrkv_relpos_fused_inplace<<<dim3(2 * c_.n_head + 2 * c_.n_kv, B), 128, 0, stream_>>>(
++                    q, f32_ptr(q_sc_k), q_sc_stride,
++                    r_raw, f32_ptr(r_sc_k), r_sc_stride,
++                    f32_ptr(p + ".attn.rel_logits_proj.proj"), rbias,
++                    k_cv, v_cv, pos_dev,
++                    !is_swa, c_.qk_l2_clip, c_.rel_l2_clip, c_.rms_eps,
++                    B, c_.n_head, c_.n_kv, c_.head_dim, c_.d_rel, c_.rel_extent);
++                k3_kv_paged_store<true><<<B, 256, 0, stream_>>>(
++                    k_cv, v_cv, reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), pos_dev,
++                    reinterpret_cast<const int32_t*>(kvp.d_pt.dev_ptr), kvp.max_pages_per_slot,
++                    kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr,
++                    reinterpret_cast<float*>(kvp.k_scales.dev_ptr), reinterpret_cast<float*>(kvp.v_scales.dev_ptr),
++                    B, c_.n_kv, c_.head_dim, swa_r);
+             } else {
+                 if (c_.head_dim <= 128 && c_.d_rel <= 32) {
+                     k2_qrkv_norm_clip_fused<<<dim3(2 * c_.n_head + 2 * c_.n_kv, B), 128, 0, stream_>>>(
+@@ -6529,22 +6591,29 @@ private:
+             } else if (B <= 4 || exact_rows_) {   // #6671: the one-token kernel for every verify row
+                 // 2-Stage FlashDecoding Split-KV (96 blocks x 8 waves = 768 waves at B=1 -> saturates ALL CUs!)
+                 float* sp_part = reinterpret_cast<float*>(sc_splitkv_part_.dev_ptr);
++                // the merge of the 4 splits (and the sigmoid gate) runs in the last block of a (token, head) when the counters can hold B * n_head
++                const bool merge_in_part = d_router_cnt_.dev_ptr != nullptr && B * c_.n_head <= kFlashCounters;
++                float* const merge_out = merge_in_part ? aout : nullptr;
++                const float* const merge_gate = merge_in_part ? gatea : nullptr;
++                unsigned int* const merge_cnt = merge_in_part ? reinterpret_cast<unsigned int*>(d_router_cnt_.dev_ptr) + kRouterCounters : nullptr;
+                 if (is_fp8) {
+                     k3_flash_splitkv_part<true, 4><<<dim3(c_.n_head, B, 4), 256, 0, stream_>>>(
+                         q, rbias, sinks, reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), pos_dev,
+                         reinterpret_cast<const int32_t*>(kvp.d_pt.dev_ptr), kvp.max_pages_per_slot,
+                         kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr,
+                         reinterpret_cast<const float*>(kvp.k_scales.dev_ptr), reinterpret_cast<const float*>(kvp.v_scales.dev_ptr),
+-                        sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent);
++                        sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent, merge_gate, merge_out, merge_cnt);
+                 } else {
+                     k3_flash_splitkv_part<false, 4><<<dim3(c_.n_head, B, 4), 256, 0, stream_>>>(
+                         q, rbias, sinks, reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), pos_dev,
+                         reinterpret_cast<const int32_t*>(kvp.d_pt.dev_ptr), kvp.max_pages_per_slot,
+                         kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr, nullptr, nullptr,
+-                        sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent);
++                        sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent, merge_gate, merge_out, merge_cnt);
++                }
++                if (!merge_in_part) {
++                    k3_flash_splitkv_reduce<4><<<dim3(c_.n_head, B), 32, 0, stream_>>>(
++                        sp_part, gatea, aout, B, c_.n_head);
+                 }
+-                k3_flash_splitkv_reduce<4><<<dim3(c_.n_head, B), 32, 0, stream_>>>(
+-                    sp_part, gatea, aout, B, c_.n_head);
+             } else if (B <= 8 || (halo_ && halo_->cfg.c64_opt && !halo_->cfg.exact_mode && all_distinct_slots && B <= 64)) {
+                 if (is_fp8) {
+                     k3_flash_swa_gqa_splitkv<true><<<dim3(c_.n_head, B), 128, 0, stream_>>>(
+@@ -6651,16 +6720,26 @@ private:
+             dbg_hash(visit * 4 + 0, cur, B, D);
+             dbg_hash(visit * 4 + 1, mlpin, B, D);
+             pmark(5);
+-            if (B >= 8 && !exact_rows_ && trunk_bf16_.count(p + ".mlp.gate.weight") > 0 &&
++            const bool fused_router_f16 = (layer_all_gpu_[ip] && (B <= 4 || exact_rows_) && (D & 3) == 0);
++            const HipTailArgs tail_a = hip_tail_args(visit, layer_all_gpu_[ip] && (B <= 4 || exact_rows_) && !ep2_active_);
++            // B <= 12 rows of 128 experts: the logits GEMV (k_f32_gemv_hiocc), the top-K and the FP16 copy of the input in ONE launch, bitwise the two it replaces
++            // (not with the router tail skip, whose kernels take the tail arguments)
++            const bool one_launch_router = fused_router_f16 && !tail_a.on && B <= 12 && c_.n_experts == 128 && D >= 256 && d_router_cnt_.dev_ptr != nullptr &&
++                                           !(B >= 8 && !exact_rows_ && trunk_bf16_.count(p + ".mlp.gate.weight") > 0);
++            if (one_launch_router) {
++                k4_router_gemv_topk_f16<<<dim3(c_.n_experts, B), 256, 0, stream_>>>(
++                    f32_ptr(p + ".mlp.gate.weight"), mlpin, rlog, f32_ptr(p + ".mlp.gate.bias"), mlpf16, tk_i, tk_w,
++                    reinterpret_cast<unsigned int*>(d_router_cnt_.dev_ptr), B, D, c_.top_k, c_.route_scale);
++            } else if (B >= 8 && !exact_rows_ && trunk_bf16_.count(p + ".mlp.gate.weight") > 0 &&
+                 mem_info_.gen != AmdGen::Rdna2 && mem_info_.gen != AmdGen::Unknown) {
+                 launch_bf16_opt(bf16_ptr(p + ".mlp.gate.weight"), mlpin, nullptr, rlog, B, c_.n_experts, D);
+             } else {
+                 launch_f32_linear(f32_ptr(p + ".mlp.gate.weight"), mlpin, nullptr, rlog, B, c_.n_experts, D, stream_, mem_info_.gen);
+             }
+             dbg_hash(visit * 4 + 3, rlog, B, c_.n_experts);
+-            const bool fused_router_f16 = (layer_all_gpu_[ip] && (B <= 4 || exact_rows_) && (D & 3) == 0);
+-            const HipTailArgs tail_a = hip_tail_args(visit, layer_all_gpu_[ip] && (B <= 4 || exact_rows_) && !ep2_active_);
+-            if (fused_router_f16) {
++            if (one_launch_router) {
++                // done above
++            } else if (fused_router_f16) {
+                 k4_moe_router_topk_f16<<<B, 128, 0, stream_>>>(
+                     rlog, f32_ptr(p + ".mlp.gate.bias"), mlpin, mlpf16, tk_i, tk_w, B, D, c_.top_k, c_.route_scale, tail_a);
+             } else {
+@@ -9961,6 +10040,7 @@ private:
+         for (auto& kv : trunk_q8h_) free_gpu_buffer(kv.second);
+         trunk_q8h_.clear();
+         free_gpu_buffer(sc_q8h_bf16_);
++        free_gpu_buffer(d_router_cnt_);
+         for (auto& kv : trunk_bf16_) free_gpu_buffer(kv.second);
+         for (auto& kv : trunk_f32_) free_gpu_buffer(kv.second);
+         for (auto& kv : packed_trunk_) free_gpu_buffer(kv.second.buf);
+@@ -10114,6 +10194,7 @@ private:
+     std::vector<GpuBuffer> trunk_qkvrg_q8h_;
+     std::unordered_map<std::string, GpuBuffer> trunk_q8h_;
+     GpuBuffer sc_q8h_bf16_;
++    GpuBuffer d_router_cnt_;   // kRouterCounters + kFlashCounters counters of k4_router_gemv_topk_f16 and k3_flash_splitkv_part (zero between calls)
+     std::unordered_map<std::string, GpuBuffer> trunk_bf16_;
+     std::unordered_map<std::string, GpuBuffer> trunk_f32_;
+     std::unordered_map<std::string, GpuPackedTensor> packed_trunk_;
+diff --git a/engine/src/inkling2/hip/ink_hip_codecs.hip.h b/engine/src/inkling2/hip/ink_hip_codecs.hip.h
+index 3521b1728..b8f57e6f3 100644
+--- a/engine/src/inkling2/hip/ink_hip_codecs.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_codecs.hip.h
+@@ -2345,6 +2345,34 @@ __global__ void __launch_bounds__(128) k_q8h_gemv_mr(
+     }
+ }
+ 
++// The ShortConv of K and V of a SWA visit (k2_shortconv4_kv_pair without dynamic taps) done where K and V are produced, in the QKVRG kernel's epilogue:
++// k_hist == nullptr: not fused.  The expressions of k2_shortconv4_kv_pair (no FMA contraction), one slot (the one-token step).
++struct SconvFuse {
++    const float* k_sw;         // [kv_dim, 4] static taps of K
++    const float* v_sw;         // [kv_dim, 4]
++    uint16_t* k_hist;          // [max_slots, 3, kv_dim] BF16 history of this visit
++    uint16_t* v_hist;
++    const int32_t* slot_ids;   // [1]
++    float* k_out;              // [kv_dim] the ShortConv of K (the old k_cv)
++    float* v_out;
++};
++
++__device__ __forceinline__ void sconv_swa_row(const float* __restrict__ static_w, uint16_t* __restrict__ hist, const int32_t* __restrict__ slot_ids,
++                                              float* __restrict__ out, int c, int C, float x0) {
++#pragma clang fp contract(off)
++    uint16_t* h_slot = hist + static_cast<size_t>(slot_ids[0]) * 3 * C;
++    const float h0 = bf16_to_f32(h_slot[0 * C + c]);
++    const float h1 = bf16_to_f32(h_slot[1 * C + c]);
++    const float h2 = bf16_to_f32(h_slot[2 * C + c]);
++    const float4 sw = *reinterpret_cast<const float4*>(static_w + static_cast<size_t>(c) * 4);
++    float y = x0 + sw.x * h0 + sw.y * h1 + sw.z * h2 + sw.w * x0;
++    y *= 0.44721359549995793f;
++    out[c] = y;
++    h_slot[0 * C + c] = h_slot[1 * C + c];
++    h_slot[1 * C + c] = h_slot[2 * C + c];
++    h_slot[2 * C + c] = f32_to_bf16(x0);
++}
++
+ // Fused M = 1 QKVRG + attention-sink GEMV with direct scatter into Q, R, Gate, (K, V), Sinks: k_bf16_gemv1_qkvrg for a Q8H matrix
+ // [wq(q_dim); wr(r_dim); gate(q_dim); wk(kv_dim); wv(kv_dim)], row for row k_q8h_gemv1.  K % 256 == 0.
+ // Blocks 0 .. n_blk_q - 1 take 8 RPW matrix rows each, the n_sink sink rows follow, 8 per block.
+@@ -2360,7 +2388,9 @@ __global__ void __launch_bounds__(256) k_q8h_gemv1_qkvrg(
+     float* __restrict__ V_out,
+     const float* __restrict__ W_sink,   // nullptr or [n_sink, K] FP32
+     float* __restrict__ Sinks_out,      // nullptr or [n_sink] FP32
+-    int q_dim, int r_dim, int kv_dim, int tot_n, int n_sink, int K, int n_blk_q) {
++    int q_dim, int r_dim, int kv_dim, int tot_n, int n_sink, int K, int n_blk_q, SconvFuse sf,
++    const float* __restrict__ Xk = nullptr,   // the input of the K rows (nullptr: X); a loop-controller visit gives K and V their own input vectors
++    const float* __restrict__ Xv = nullptr) { // the input of the V rows (nullptr: X)
+     const int tid = threadIdx.x;
+     const int wave = tid >> 5;
+     const int lane = tid & 31;
+@@ -2389,7 +2419,9 @@ __global__ void __launch_bounds__(256) k_q8h_gemv1_qkvrg(
+     float acc[RPW][1];
+ #pragma unroll
+     for (int r = 0; r < RPW; ++r) acc[r][0] = 0.0f;
+-    const float* xp[1] = {X};
++    // the K and V rows start at even rows and RPW divides both starts (the caller checks), so a wave's rows read one input vector
++    const int k_row0 = 2 * q_dim + r_dim;
++    const float* xp[1] = {(row0 >= k_row0 + kv_dim) ? (Xv ? Xv : X) : ((row0 >= k_row0) ? (Xk ? Xk : X) : X)};
+     q8h_tile_acc<RPW, 1>(W + static_cast<size_t>(row0) * stride, stride, tot_n - row0, K >> 8, lane, xp, 1, acc);
+ #pragma unroll
+     for (int r = 0; r < RPW; ++r) {
+@@ -2399,8 +2431,13 @@ __global__ void __launch_bounds__(256) k_q8h_gemv1_qkvrg(
+             if (row < q_dim) Q[row] = sum;
+             else if (row < q_dim + r_dim) R[row - q_dim] = sum;
+             else if (row < 2 * q_dim + r_dim) G[row - (q_dim + r_dim)] = sum;
+-            else if (K_out && row < 2 * q_dim + r_dim + kv_dim) K_out[row - (2 * q_dim + r_dim)] = sum;
+-            else if (V_out) V_out[row - (2 * q_dim + r_dim + kv_dim)] = sum;
++            else if (K_out && row < 2 * q_dim + r_dim + kv_dim) {
++                if (sf.k_hist != nullptr) sconv_swa_row(sf.k_sw, sf.k_hist, sf.slot_ids, sf.k_out, row - (2 * q_dim + r_dim), kv_dim, sum);
++                else K_out[row - (2 * q_dim + r_dim)] = sum;
++            } else if (V_out) {
++                if (sf.v_hist != nullptr) sconv_swa_row(sf.v_sw, sf.v_hist, sf.slot_ids, sf.v_out, row - (2 * q_dim + r_dim + kv_dim), kv_dim, sum);
++                else V_out[row - (2 * q_dim + r_dim + kv_dim)] = sum;
++            }
+         }
+     }
+ }
+diff --git a/engine/src/inkling2/hip/ink_hip_common.hip.h b/engine/src/inkling2/hip/ink_hip_common.hip.h
+index af604764a..c4ca581b5 100644
+--- a/engine/src/inkling2/hip/ink_hip_common.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_common.hip.h
+@@ -234,6 +234,16 @@ __device__ __forceinline__ float e4m3fn_to_f32(uint8_t b) {
+     return __builtin_bit_cast(float, f);
+ }
+ 
++// e4m3fn_to_f32 without a branch (the same value for each of the 256 codes: ink_hip_test checks them all): the FP8 K/V attention loops convert many codes at once
++__device__ __forceinline__ float e4m3fn_to_f32_bl(uint32_t b) {
++    const uint32_t mag = b & 0x7Fu;
++    const float normal = __builtin_bit_cast(float, (mag << 20) + (120u << 23));              // exp >= 1: (1 + mant / 8) 2^(exp - 7)
++    const float sub = static_cast<float>(mag & 0x07u) * (1.0f / 512.0f);                      // exp == 0: mant 2^-9
++    const float mval = (mag < 8u) ? sub : normal;
++    const uint32_t bits = __builtin_bit_cast(uint32_t, mval) | ((b & 0x80u) << 24);
++    return (mag == 0x7Fu) ? 0.0f : __builtin_bit_cast(float, bits);                           // the NaN code reads as +0
++}
++
+ __device__ __forceinline__ uint8_t f32_to_e4m3fn(float x) {
+     const uint32_t sign = (x < 0.0f) ? 0x80u : 0x00u;
+     float ax = fabsf(x);
+diff --git a/engine/src/inkling2/hip/ink_hip_ops.hip.h b/engine/src/inkling2/hip/ink_hip_ops.hip.h
+index 60b6d9a15..4a39d2f50 100644
+--- a/engine/src/inkling2/hip/ink_hip_ops.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_ops.hip.h
+@@ -1565,6 +1565,122 @@ __global__ void __launch_bounds__(128) k2_qrkv_kvstore_relpos_fused(
+     }
+ }
+ 
++// The FP8 K/V cache variant of k2_qrkv_kvstore_relpos_fused: the same Q / R clip and RelPos bias, but K and V are clipped / normalised IN PLACE (k3_kv_paged_store<true>
++// follows: its per-token scale needs all heads).  Replaces k2_qrkv_norm_clip_fused + k_relpos_bias_proj, bitwise (the same expressions); one launch fewer per visit.
++// Grid: (2 * n_head + 2 * n_kv, M), Block: 128
++__global__ void __launch_bounds__(128) k2_qrkv_relpos_fused_inplace(
++    float* __restrict__ Q,
++    const float* __restrict__ q_sc, int q_sc_stride,
++    const float* __restrict__ R,
++    const float* __restrict__ r_sc, int r_sc_stride,
++    const float* __restrict__ rel_proj,       // [d_rel, rel_extent]
++    float* __restrict__ rel_bias,             // [M, n_head, rel_extent]
++    float* __restrict__ K_io,                 // K head L2 clip in place (the FP8 store reads it next)
++    float* __restrict__ V_io,                 // V head RMSNorm in place
++    const int32_t* __restrict__ pos,          // [M]
++    bool apply_tau,
++    float qk_clip, float rel_clip, float rms_eps,
++    int M, int n_head, int n_kv, int head_dim, int d_rel, int rel_extent) {
++    const int bx = blockIdx.x;
++    const int m = blockIdx.y;
++    if (m >= M) return;
++    const int tid = threadIdx.x;
++    const int wave = tid >> 5;
++    const int lane = tid & 31;
++    __shared__ float s_wave[4];
++    __shared__ float s_fac;
++    __shared__ float s_r[32];
++
++    if (bx < n_head) {
++        // Q head L2 clip + scale + optional tau
++        float* xv = Q + (static_cast<size_t>(m) * n_head + bx) * head_dim;
++        const float* sc = q_sc + static_cast<size_t>(bx) * q_sc_stride;
++        float v = (tid < head_dim) ? (xv[tid] * sc[tid]) : 0.0f;
++        float ss = wave32_sum(v * v);
++        if (lane == 0) s_wave[wave] = ss;
++        __syncthreads();
++        if (tid == 0) {
++            float fac = fminf(1.0f, qk_clip / (sqrtf(s_wave[0] + s_wave[1] + s_wave[2] + s_wave[3]) + 1e-6f));
++            if (apply_tau) {
++                const float r = static_cast<float>(pos[m] + 1) / static_cast<float>(kLogScaleFloor);
++                fac *= (1.0f + kLogScaleAlpha * logf(fmaxf(1.0f, r)));
++            }
++            s_fac = fac;
++        }
++        __syncthreads();
++        if (tid < head_dim) xv[tid] = v * s_fac;
++    } else if (bx < 2 * n_head) {
++        // R head L2 clip + scale + optional tau -> register-fused RelPos bias projection across ALL 128 threads!
++        const int h = bx - n_head;
++        if (tid < 32) {
++            const float* xv = R + (static_cast<size_t>(m) * n_head + h) * d_rel;
++            const float* sc = r_sc + static_cast<size_t>(h) * r_sc_stride;
++            float v = (tid < d_rel) ? (xv[tid] * sc[tid]) : 0.0f;
++            float tot = wave32_sum(v * v);
++            float fac = fminf(1.0f, rel_clip / (sqrtf(tot) + 1e-6f));
++            if (apply_tau) {
++                const float r = static_cast<float>(pos[m] + 1) / static_cast<float>(kLogScaleFloor);
++                fac *= (1.0f + kLogScaleAlpha * logf(fmaxf(1.0f, r)));
++            }
++            if (tid < d_rel) s_r[tid] = v * fac;
++        }
++        __syncthreads();
++        const int lim = min(pos[m] + 1, rel_extent);
++        const int dr = min(d_rel, 16);
++        float rloc[16];
++#pragma unroll
++        for (int rc = 0; rc < 16; ++rc) rloc[rc] = (rc < dr) ? s_r[rc] : 0.0f;
++        float* dst = rel_bias + (static_cast<size_t>(m) * n_head + h) * rel_extent;
++        const int lim4 = lim >> 2;
++        for (int d4 = tid; d4 < lim4; d4 += 128) {
++            float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
++#pragma unroll
++            for (int rc = 0; rc < 16; ++rc) {
++                if (rc < dr) {
++                    const float rv = rloc[rc];
++                    const float4 pv = *reinterpret_cast<const float4*>(rel_proj + static_cast<size_t>(rc) * rel_extent + d4 * 4);
++                    a0 = fmaf(rv, pv.x, a0); a1 = fmaf(rv, pv.y, a1);
++                    a2 = fmaf(rv, pv.z, a2); a3 = fmaf(rv, pv.w, a3);
++                }
++            }
++            *reinterpret_cast<float4*>(dst + d4 * 4) = make_float4(a0, a1, a2, a3);
++        }
++        const int d_rem = (lim4 << 2) + tid;
++        if (d_rem < lim) {
++            float acc = 0.0f;
++            for (int rc = 0; rc < dr; ++rc) acc = fmaf(rloc[rc], rel_proj[static_cast<size_t>(rc) * rel_extent + d_rem], acc);
++            dst[d_rem] = acc;
++        }
++    } else if (bx < 2 * n_head + n_kv) {
++        // K head L2 clip, in place
++        const int h = bx - 2 * n_head;
++        float* xv = K_io + (static_cast<size_t>(m) * n_kv + h) * head_dim;
++        float v = (tid < head_dim) ? xv[tid] : 0.0f;
++        float ss = wave32_sum(v * v);
++        if (lane == 0) s_wave[wave] = ss;
++        __syncthreads();
++        if (tid == 0) {
++            s_fac = fminf(1.0f, qk_clip / (sqrtf(s_wave[0] + s_wave[1] + s_wave[2] + s_wave[3]) + 1e-6f));
++        }
++        __syncthreads();
++        if (tid < head_dim) xv[tid] = v * s_fac;
++    } else {
++        // V head RMSNorm, in place
++        const int h = bx - 2 * n_head - n_kv;
++        if (h >= n_kv) return;
++        float* xv = V_io + (static_cast<size_t>(m) * n_kv + h) * head_dim;
++        float v = (tid < head_dim) ? xv[tid] : 0.0f;
++        float ss = wave32_sum(v * v);
++        if (lane == 0) s_wave[wave] = ss;
++        __syncthreads();
++        if (tid == 0) {
++            s_fac = rsqrtf((s_wave[0] + s_wave[1] + s_wave[2] + s_wave[3]) / static_cast<float>(head_dim) + rms_eps);
++        }
++        __syncthreads();
++        if (tid < head_dim) xv[tid] = v * s_fac;
++    }
++}
++
+ // =================================================================================================
+ // k3: RelPos + Sink Flash-SWA (40 Visits, Window=1024) & Global Flash-GQA (8 Visits, 24:2)
+ // Supports Paged 64-Token KV Blocks in BOTH FP16 and FP8_E4M3 across B=1..64 Concurrent Slots!
+@@ -1930,6 +2046,38 @@ __global__ void __launch_bounds__(128) k3_flash_swa_gqa_splitkv(
+     }
+ }
+ 
++// Merges the KSPLITS partials of one (token, head) (base: [KSPLITS, 130]) and applies sigmoid(gate_attn) (gate_row: [128] or nullptr) into out_row [128];
++// one wave, lane l takes the dims 4 l .. 4 l + 3.  Used by the reduce kernel and by the last block of the part kernel.
++template <int KSPLITS>
++__device__ __forceinline__ void k3_splitkv_merge(const float* base, const float* gate_row, float* out_row, int d0) {
++    float gmax = -1e30f;
++#pragma unroll
++    for (int s = 0; s < KSPLITS; ++s) gmax = fmaxf(gmax, base[s * 130 + 128]);
++    float tot_s = 0.0f;
++    float r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
++#pragma unroll
++    for (int s = 0; s < KSPLITS; ++s) {
++        const float ls = base[s * 130 + 129];
++        if (ls > 0.0f) {
++            const float wt = __expf(base[s * 130 + 128] - gmax);
++            tot_s += wt * ls;
++            const float4 p = *reinterpret_cast<const float4*>(base + s * 130 + d0);
++            r0 = fmaf(wt, p.x, r0); r1 = fmaf(wt, p.y, r1);
++            r2 = fmaf(wt, p.z, r2); r3 = fmaf(wt, p.w, r3);
++        }
++    }
++    const float inv_s = 1.0f / fmaxf(tot_s, 1e-30f);
++    r0 *= inv_s; r1 *= inv_s; r2 *= inv_s; r3 *= inv_s;
++    if (gate_row != nullptr) {
++        const float4 gv = *reinterpret_cast<const float4*>(gate_row + d0);
++        r0 *= 1.0f / (1.0f + __expf(-gv.x));
++        r1 *= 1.0f / (1.0f + __expf(-gv.y));
++        r2 *= 1.0f / (1.0f + __expf(-gv.z));
++        r3 *= 1.0f / (1.0f + __expf(-gv.w));
++    }
++    *reinterpret_cast<float4*>(out_row + d0) = make_float4(r0, r1, r2, r3);
++}
++
+ // 2-Stage FlashDecoding Split-KV Attention for B <= 4 (Saturates ALL 64 CUs on R9700 & 40 CUs on Strix Halo!):
+ // Stage 1: Grid = (n_q_heads, M, kSplits=4), Block = 256 (8 waves -> 32 parallel KV walkers per head = 768 waves at B=1!)
+ // Writes tiny partials [M, n_q_heads, kSplits, 130] (o[128], max_l, sum_e) -> 100% L2-resident!
+@@ -1947,7 +2095,10 @@ __global__ void __launch_bounds__(256) k3_flash_splitkv_part(
+     const float* __restrict__ k_scales,
+     const float* __restrict__ v_scales,
+     float* __restrict__ partials,           // [M, n_q_heads, KSPLITS, 130]
+-    int M, int n_q_heads, int n_kv_heads, int swa_window, int swa_ring, int max_rel) {
++    int M, int n_q_heads, int n_kv_heads, int swa_window, int swa_ring, int max_rel,
++    const float* gate_attn = nullptr,       // with counters: the stage 2 runs in the last block to finish of a (token, head) (k3_splitkv_merge)
++    float* O_out = nullptr,
++    unsigned int* counters = nullptr) {     // [M * n_q_heads], zero before the first call; the last block resets its counter
+     const int wave = threadIdx.x >> 5;      // 0..7
+     const int lane = threadIdx.x & 31;
+     const int qh = blockIdx.x;
+@@ -1978,46 +2129,98 @@ __global__ void __launch_bounds__(256) k3_flash_splitkv_part(
+     const float* rb_row = rel_bias ? (rel_bias + (static_cast<size_t>(m) * n_q_heads + qh) * max_rel) : nullptr;
+     const int32_t* pt_row = page_table + slot * max_pages_per_slot;
+ 
+-    for (int kp = sp_beg + wave; kp < sp_end; kp += 8) {
+-        const int ring_p = (swa_window > 0) ? (kp % swa_ring) : kp;
+-        const int phys = pt_row[ring_p >> 6];
+-        const size_t tok_base = static_cast<size_t>(phys) * 64 + (ring_p & 63);
+-        const size_t base = tok_base * elems + kv_off;
+-
+-        float k0, k1, k2, k3, v0, v1, v2, v3;
+-        if constexpr (FP8_KV) {
+-            const float ks = k_scales ? k_scales[tok_base] : 1.0f;
+-            const float vs = v_scales ? v_scales[tok_base] : 1.0f;
+-            const uint32_t kw = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(k_pool) + base);
+-            const uint32_t vw = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(v_pool) + base);
+-            k0 = e4m3fn_to_f32(static_cast<uint8_t>(kw & 0xFFu)) * ks;
+-            k1 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 8) & 0xFFu)) * ks;
+-            k2 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 16) & 0xFFu)) * ks;
+-            k3 = e4m3fn_to_f32(static_cast<uint8_t>((kw >> 24) & 0xFFu)) * ks;
+-            v0 = e4m3fn_to_f32(static_cast<uint8_t>(vw & 0xFFu)) * vs;
+-            v1 = e4m3fn_to_f32(static_cast<uint8_t>((vw >> 8) & 0xFFu)) * vs;
+-            v2 = e4m3fn_to_f32(static_cast<uint8_t>((vw >> 16) & 0xFFu)) * vs;
+-            v3 = e4m3fn_to_f32(static_cast<uint8_t>((vw >> 24) & 0xFFu)) * vs;
+-        } else {
+-            const uint2 kw = *reinterpret_cast<const uint2*>(static_cast<const half_t*>(k_pool) + base);
+-            const uint2 vw = *reinterpret_cast<const uint2*>(static_cast<const half_t*>(v_pool) + base);
+-            h2_unpack(kw.x, k0, k1); h2_unpack(kw.y, k2, k3);
+-            h2_unpack(vw.x, v0, v1); h2_unpack(vw.y, v2, v3);
++    // A wave walks the tokens kp = sp_beg + wave, + 8, + 16, ... in groups of kU = 8.  The loads are software pipelined three groups deep, so that the memory latency
++    // overlaps the arithmetic instead of being paid once per group: while group g is folded into the running softmax, the K / V words (and the FP8 scales) of group
++    // g + 1 are in flight, and so are the page-table entries and RelPos biases of group g + 2.  The tokens are still folded in one after the other in the order of
++    // old, with the same expressions: the result is bitwise the one of the kernel with a load, a wait and a fold per token.
++    constexpr int kU = 8;
++    struct Meta { int phys; float rb; };
++    struct Data { uint2 k, v; uint32_t k1, v1; float ks, vs; };
++    const int wv = __builtin_amdgcn_readfirstlane(wave);   // the wave's tokens are uniform: the page table and the bias are read with scalar loads
++    Meta mA[kU], mB[kU], mC[kU];
++    Data dA[kU], dB[kU];
++    auto load_meta = [&](int kb, Meta (&mm)[kU]) {
++#pragma unroll
++        for (int u = 0; u < kU; ++u) {
++            const int kp = kb + 8 * u;
++            mm[u].phys = 0;
++            mm[u].rb = 0.0f;
++            if (kp < sp_end) {
++                const int ring_p = (swa_window > 0) ? (kp % swa_ring) : kp;
++                mm[u].phys = pt_row[ring_p >> 6];
++                const int dist = cur_pos - kp;
++                if (rb_row && dist < max_rel) mm[u].rb = rb_row[dist];
++            }
++        }
++    };
++    auto load_data = [&](int kb, const Meta (&mm)[kU], Data (&dd)[kU]) {
++#pragma unroll
++        for (int u = 0; u < kU; ++u) {
++            const int kp = kb + 8 * u;
++            if (kp < sp_end) {
++                const int ring_p = (swa_window > 0) ? (kp % swa_ring) : kp;
++                const size_t tok_base = static_cast<size_t>(mm[u].phys) * 64 + (ring_p & 63);
++                const size_t base = tok_base * elems + kv_off;
++                if constexpr (FP8_KV) {
++                    dd[u].ks = k_scales ? k_scales[tok_base] : 1.0f;
++                    dd[u].vs = v_scales ? v_scales[tok_base] : 1.0f;
++                    dd[u].k1 = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(k_pool) + base);
++                    dd[u].v1 = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(v_pool) + base);
++                } else {
++                    dd[u].k = *reinterpret_cast<const uint2*>(static_cast<const half_t*>(k_pool) + base);
++                    dd[u].v = *reinterpret_cast<const uint2*>(static_cast<const half_t*>(v_pool) + base);
++                }
++            }
++        }
++    };
++    auto fold = [&](int kb, const Meta (&mm)[kU], const Data (&dd)[kU]) {
++#pragma unroll
++        for (int u = 0; u < kU; ++u) {
++            const int kp = kb + 8 * u;
++            if (kp < sp_end) {
++                float k0, k1, k2, k3, v0, v1, v2, v3;
++                if constexpr (FP8_KV) {
++                    const uint32_t kw = dd[u].k1, vw = dd[u].v1;
++                    const float ks = dd[u].ks, vs = dd[u].vs;
++                    k0 = e4m3fn_to_f32_bl(kw & 0xFFu) * ks;
++                    k1 = e4m3fn_to_f32_bl((kw >> 8) & 0xFFu) * ks;
++                    k2 = e4m3fn_to_f32_bl((kw >> 16) & 0xFFu) * ks;
++                    k3 = e4m3fn_to_f32_bl((kw >> 24) & 0xFFu) * ks;
++                    v0 = e4m3fn_to_f32_bl(vw & 0xFFu) * vs;
++                    v1 = e4m3fn_to_f32_bl((vw >> 8) & 0xFFu) * vs;
++                    v2 = e4m3fn_to_f32_bl((vw >> 16) & 0xFFu) * vs;
++                    v3 = e4m3fn_to_f32_bl((vw >> 24) & 0xFFu) * vs;
++                } else {
++                    h2_unpack(dd[u].k.x, k0, k1); h2_unpack(dd[u].k.y, k2, k3);
++                    h2_unpack(dd[u].v.x, v0, v1); h2_unpack(dd[u].v.y, v2, v3);
++                }
++                float sc = wave32_sum(fmaf(q0, k0, fmaf(q1, k1, fmaf(q2, k2, q3 * k3))));
++                if (rb_row && (cur_pos - kp) < max_rel) sc += mm[u].rb;
++                const float new_max = fmaxf(max_l, sc);
++                const float alpha = __expf(max_l - new_max);
++                const float beta = __expf(sc - new_max);
++                o0 = fmaf(o0, alpha, beta * v0);
++                o1 = fmaf(o1, alpha, beta * v1);
++                o2 = fmaf(o2, alpha, beta * v2);
++                o3 = fmaf(o3, alpha, beta * v3);
++                sum_exp = fmaf(sum_exp, alpha, beta);
++                max_l = new_max;
++            }
++        }
++    };
++    constexpr int kGroupStride = 8 * kU;
++    const int kb0 = sp_beg + wv;
++    if (kb0 < sp_end) {
++        load_meta(kb0, mA);
++        load_meta(kb0 + kGroupStride, mB);
++        load_data(kb0, mA, dA);
++        for (int kb = kb0; kb < sp_end; kb += kGroupStride) {
++            load_meta(kb + 2 * kGroupStride, mC);
++            load_data(kb + kGroupStride, mB, dB);
++            fold(kb, mA, dA);
++#pragma unroll
++            for (int u = 0; u < kU; ++u) { mA[u] = mB[u]; mB[u] = mC[u]; dA[u] = dB[u]; }
+         }
+-
+-        float sc = wave32_sum(fmaf(q0, k0, fmaf(q1, k1, fmaf(q2, k2, q3 * k3))));
+-        const int dist = cur_pos - kp;
+-        if (rb_row && dist < max_rel) sc += rb_row[dist];
+-
+-        const float new_max = fmaxf(max_l, sc);
+-        const float alpha = __expf(max_l - new_max);
+-        const float beta = __expf(sc - new_max);
+-        o0 = fmaf(o0, alpha, beta * v0);
+-        o1 = fmaf(o1, alpha, beta * v1);
+-        o2 = fmaf(o2, alpha, beta * v2);
+-        o3 = fmaf(o3, alpha, beta * v3);
+-        sum_exp = fmaf(sum_exp, alpha, beta);
+-        max_l = new_max;
+     }
+ 
+     __shared__ float s_max[8];
+@@ -2047,6 +2250,19 @@ __global__ void __launch_bounds__(256) k3_flash_splitkv_part(
+         *reinterpret_cast<float4*>(dst + d0) = make_float4(r0, r1, r2, r3);
+         if (lane == 0) { dst[128] = gmax; dst[129] = tot_s; }
+     }
++    if (counters != nullptr) {
++        __shared__ unsigned int s_last;
++        __threadfence();
++        __syncthreads();
++        const size_t mh = static_cast<size_t>(m) * n_q_heads + qh;
++        if (threadIdx.x == 0) s_last = (atomicAdd(&counters[mh], 1u) == KSPLITS - 1) ? 1u : 0u;
++        __syncthreads();
++        if (s_last != 0u) {
++            __threadfence();
++            if (wave == 0) k3_splitkv_merge<KSPLITS>(partials + mh * KSPLITS * 130, gate_attn != nullptr ? gate_attn + mh * 128 : nullptr, O_out + mh * 128, d0);
++            if (threadIdx.x == 0) counters[mh] = 0u;
++        }
++    }
+ }
+ 
+ // Stage 2: Merges KSPLITS partials + applies sigmoid(gate_attn) (< 5 us!)
+@@ -2061,35 +2277,8 @@ __global__ void __launch_bounds__(32) k3_flash_splitkv_reduce(
+     const int qh = blockIdx.x;
+     const int m = blockIdx.y;
+     if (qh >= n_q_heads || m >= M) return;
+-    const int d0 = lane * 4;
+-    const float* base = partials + (static_cast<size_t>(m) * n_q_heads + qh) * KSPLITS * 130;
+-
+-    float gmax = -1e30f;
+-#pragma unroll
+-    for (int s = 0; s < KSPLITS; ++s) gmax = fmaxf(gmax, base[s * 130 + 128]);
+-    float tot_s = 0.0f;
+-    float r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
+-#pragma unroll
+-    for (int s = 0; s < KSPLITS; ++s) {
+-        const float ls = base[s * 130 + 129];
+-        if (ls > 0.0f) {
+-            const float wt = __expf(base[s * 130 + 128] - gmax);
+-            tot_s += wt * ls;
+-            const float4 p = *reinterpret_cast<const float4*>(base + s * 130 + d0);
+-            r0 = fmaf(wt, p.x, r0); r1 = fmaf(wt, p.y, r1);
+-            r2 = fmaf(wt, p.z, r2); r3 = fmaf(wt, p.w, r3);
+-        }
+-    }
+-    const float inv_s = 1.0f / fmaxf(tot_s, 1e-30f);
+-    r0 *= inv_s; r1 *= inv_s; r2 *= inv_s; r3 *= inv_s;
+-    if (gate_attn != nullptr) {
+-        const float4 gv = *reinterpret_cast<const float4*>(gate_attn + (static_cast<size_t>(m) * n_q_heads + qh) * 128 + d0);
+-        r0 *= 1.0f / (1.0f + __expf(-gv.x));
+-        r1 *= 1.0f / (1.0f + __expf(-gv.y));
+-        r2 *= 1.0f / (1.0f + __expf(-gv.z));
+-        r3 *= 1.0f / (1.0f + __expf(-gv.w));
+-    }
+-    *reinterpret_cast<float4*>(O_out + (static_cast<size_t>(m) * n_q_heads + qh) * 128 + d0) = make_float4(r0, r1, r2, r3);
++    const size_t mh = static_cast<size_t>(m) * n_q_heads + qh;
++    k3_splitkv_merge<KSPLITS>(partials + mh * KSPLITS * 130, gate_attn != nullptr ? gate_attn + mh * 128 : nullptr, O_out + mh * 128, lane * 4);
+ }
+ 
+ // =================================================================================================
+@@ -2576,6 +2765,118 @@ __global__ void __launch_bounds__(128) k4_moe_router_topk_f16(
+     }
+ }
+ 
++// One-token router: the logits GEMV of k_f32_gemv_hiocc (one block per expert, the same sums in the same order), then, in the last block to finish a row of
++// the batch, the top-K of k4_moe_router_topk_f16 (same scores, same tie-break: the highest score, the smallest expert id) done by ONE wave (4 experts per
++// lane, no __syncthreads inside the K rounds), and the FP32 -> FP16 conversion of the router input (spread over the blocks).  Output bitwise equal to the
++// two kernels it replaces; one launch fewer and a 130-thread top-K chain of 16 barriers turned into 8 wave reductions.
++// Grid: (128, M), Block: 256.  counters[M] must be zero before the first call; the last block resets its counter.
++__global__ void __launch_bounds__(256) k4_router_gemv_topk_f16(
++    const float* __restrict__ W,       // [128, D] FP32 gate weights
++    const float* __restrict__ X,       // [M, D] FP32 router input
++    float* __restrict__ logits,        // [M, 128]
++    const float* __restrict__ bias,    // [128]
++    half_t* __restrict__ mlpf16,       // [M, D]
++    int32_t* __restrict__ topk_ids,    // [M, K_top]
++    float* __restrict__ topk_weights,  // [M, K_top]
++    unsigned int* __restrict__ counters,
++    int M, int D, int K_top, float route_scale) {
++    const int row = blockIdx.x;
++    const int m = blockIdx.y;
++    if (m >= M) return;
++    const int tid = threadIdx.x;
++    const int wave = tid >> 5;
++    const int lane = tid & 31;
++    __shared__ float s_w[8];
++    __shared__ float s_prob[128];
++    __shared__ int32_t s_chosen[8];
++    __shared__ unsigned int s_last;
++
++    {   // the logit of expert `row`
++        const int k4 = D >> 2;
++        const float4* w4 = reinterpret_cast<const float4*>(W + static_cast<size_t>(row) * D);
++        const float4* x4 = reinterpret_cast<const float4*>(X + static_cast<size_t>(m) * D);
++        float acc = 0.0f;
++        for (int i = tid; i < k4; i += 256) {
++            const float4 wv = w4[i];
++            const float4 xv = x4[i];
++            acc = fmaf(wv.x, xv.x, fmaf(wv.y, xv.y, fmaf(wv.z, xv.z, fmaf(wv.w, xv.w, acc))));
++        }
++        acc = wave32_sum(acc);
++        if (lane == 0) s_w[wave] = acc;
++        __syncthreads();
++        if (tid == 0) {
++            const float tot = s_w[0] + s_w[1] + s_w[2] + s_w[3] + s_w[4] + s_w[5] + s_w[6] + s_w[7];
++            logits[static_cast<size_t>(m) * 128 + row] = tot;
++        }
++    }
++    {   // FP16 copy of the router input: block x converts float4 groups x * 256 + tid, ...
++        const int d4 = D >> 2;
++        const float4* src4 = reinterpret_cast<const float4*>(X + static_cast<size_t>(m) * D);
++        uint2* dst2 = reinterpret_cast<uint2*>(mlpf16 + static_cast<size_t>(m) * D);
++        for (int i = row * 256 + tid; i < d4; i += 128 * 256) {
++            const float4 v = src4[i];
++            dst2[i] = make_uint2(h2_pack(v.x, v.y), h2_pack(v.z, v.w));
++        }
++    }
++    __threadfence();
++    __syncthreads();
++    if (tid == 0) s_last = (atomicAdd(&counters[m], 1u) == gridDim.x - 1) ? 1u : 0u;
++    __syncthreads();
++    if (s_last == 0u) return;
++    __threadfence();
++
++    // the last block of this row of the batch: top-K by wave 0 (4 experts per lane: e = lane + 32 q)
++    if (wave == 0) {
++        float sc[4];
++#pragma unroll
++        for (int q = 0; q < 4; ++q) {
++            const int e = lane + 32 * q;
++            const float lg = __builtin_nontemporal_load(logits + static_cast<size_t>(m) * 128 + e);
++            float p = 1.0f / (1.0f + __expf(-lg));
++            if (!(p == p)) p = 0.0f;
++            s_prob[e] = p;
++            float my = p + (bias ? bias[e] : 0.0f);
++            if (!(my == my)) my = -1e29f;
++            sc[q] = my;
++        }
++        for (int k = 0; k < K_top; ++k) {
++            float bv = sc[0];
++            int32_t bi = lane;
++#pragma unroll
++            for (int q = 1; q < 4; ++q) {
++                if (sc[q] > bv) { bv = sc[q]; bi = lane + 32 * q; }
++            }
++#pragma unroll
++            for (int off = 16; off > 0; off >>= 1) {
++                const float ov = __shfl_xor(bv, off, 32);
++                const int32_t oi = __shfl_xor(bi, off, 32);
++                if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
++            }
++            if (lane == 0) s_chosen[k] = bi;
++            const int qsel = bi >> 5;
++            const bool mine = ((bi & 31) == lane);
++#pragma unroll
++            for (int q = 0; q < 4; ++q) {
++                if (mine && q == qsel) sc[q] = -1e30f;
++            }
++        }
++    }
++    __syncthreads();
++    if (tid == 0) {
++        float wsum = 0.0f;
++        for (int k = 0; k < K_top; ++k) {
++            const int best_e = s_chosen[k];
++            topk_ids[m * K_top + k] = best_e;
++            const float w = s_prob[best_e];
++            topk_weights[m * K_top + k] = w;
++            wsum += w;
++        }
++        const float inv_w = route_scale / (wsum + 1e-20f);
++        for (int k = 0; k < K_top; ++k) topk_weights[m * K_top + k] *= inv_w;
++        counters[m] = 0u;
++    }
++}
++
+ // =================================================================================================
+ // k5: Persistent On-GPU DSpark Block-8 Recurrent Markov Head (markov_rank=256, zero host sync!)
+ // =================================================================================================
+diff --git a/engine/src/inkling2/hip/ink_hip_test.hip.cpp b/engine/src/inkling2/hip/ink_hip_test.hip.cpp
+index 9820d5f53..66eda65f1 100644
+--- a/engine/src/inkling2/hip/ink_hip_test.hip.cpp
++++ b/engine/src/inkling2/hip/ink_hip_test.hip.cpp
+@@ -596,7 +596,7 @@ bool test_q8h() {
+         INK_HCK(hipMalloc(&d_k, 4 * kv_dim)); INK_HCK(hipMalloc(&d_v, 4 * kv_dim)); INK_HCK(hipMalloc(&d_sink, 4 * n_sink));
+         INK_HCK(hipMalloc(&d_ref, 4 * tot_n));
+         const int n_blk_q = (tot_n + 15) / 16;
+-        k_q8h_gemv1_qkvrg<2><<<n_blk_q + (n_sink + 7) / 8, 256>>>(d_w, d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q);
++        k_q8h_gemv1_qkvrg<2><<<n_blk_q + (n_sink + 7) / 8, 256>>>(d_w, d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q, SconvFuse{});
+         launch_q8h_rows(d_w, d_x, d_ref, 1, tot_n, K, nullptr);
+         INK_HCK(hipDeviceSynchronize());
+         std::vector<float> ref(tot_n), q(q_dim), r(r_dim), g(q_dim), k(kv_dim), v(kv_dim), sk(n_sink);
+@@ -620,8 +620,63 @@ bool test_q8h() {
+         }
+         const bool pass = same && sink_err < 1e-4;
+         ok &= pass;
++        bool pass_sc = false;
+         std::printf("[ink-hip-test] q8h fused QKVRG (%d rows + %d sinks): scatter == separate rows bitwise: %s, sink max|d| %.2e -> %s\n",
+                     tot_n, n_sink, same ? "yes" : "NO", sink_err, pass ? "PASS" : "FAIL");
++        // K and V rows reading their own input vectors (a loop-controller visit): the rows of the launches that read X, Xk and Xv separately
++        {
++            std::vector<float> hxk(K), hxv(K);
++            for (auto& v : hxk) v = xd(rng);
++            for (auto& v : hxv) v = xd(rng);
++            float *d_xk = q8h_dev(hxk), *d_xv = q8h_dev(hxv), *d_k2 = nullptr, *d_v2 = nullptr, *d_ref2 = nullptr;
++            INK_HCK(hipMalloc(&d_k2, 4 * kv_dim)); INK_HCK(hipMalloc(&d_v2, 4 * kv_dim)); INK_HCK(hipMalloc(&d_ref2, 4 * tot_n));
++            k_q8h_gemv1_qkvrg<2><<<n_blk_q + (n_sink + 7) / 8, 256>>>(d_w, d_x, d_q, d_r, d_g, d_k2, d_v2, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q, SconvFuse{}, d_xk, d_xv);
++            const size_t row_bytes = static_cast<size_t>(K >> 8) * kQ8hSuperBytes;
++            const int k0 = 2 * q_dim + r_dim;
++            launch_q8h_rows(d_w, d_x, d_ref2, 1, k0, K, nullptr);
++            launch_q8h_rows(d_w + static_cast<size_t>(k0) * row_bytes, d_xk, d_ref2 + k0, 1, kv_dim, K, nullptr);
++            launch_q8h_rows(d_w + static_cast<size_t>(k0 + kv_dim) * row_bytes, d_xv, d_ref2 + k0 + kv_dim, 1, kv_dim, K, nullptr);
++            INK_HCK(hipDeviceSynchronize());
++            std::vector<float> ref2(tot_n), q2(q_dim), k2(kv_dim), v2(kv_dim);
++            INK_HCK(hipMemcpy(ref2.data(), d_ref2, 4 * tot_n, hipMemcpyDeviceToHost));
++            INK_HCK(hipMemcpy(q2.data(), d_q, 4 * q_dim, hipMemcpyDeviceToHost));
++            INK_HCK(hipMemcpy(k2.data(), d_k2, 4 * kv_dim, hipMemcpyDeviceToHost));
++            INK_HCK(hipMemcpy(v2.data(), d_v2, 4 * kv_dim, hipMemcpyDeviceToHost));
++            const bool same2 = std::memcmp(q2.data(), ref2.data(), 4 * q_dim) == 0 && std::memcmp(k2.data(), ref2.data() + k0, 4 * kv_dim) == 0 &&
++                               std::memcmp(v2.data(), ref2.data() + k0 + kv_dim, 4 * kv_dim) == 0;
++            ok &= same2;
++            std::printf("[ink-hip-test] q8h fused QKVRG with K and V reading their own input vectors: rows bitwise equal to the separate launches: %s\n", same2 ? "yes" : "NO");
++            for (void* p : {static_cast<void*>(d_xk), static_cast<void*>(d_xv), static_cast<void*>(d_k2), static_cast<void*>(d_v2), static_cast<void*>(d_ref2)}) (void)hipFree(p);
++        }
++        // the K / V ShortConv done in the epilogue against k2_shortconv4_kv_pair on the raw K and V
++        {
++            std::vector<float> hsk(static_cast<size_t>(kv_dim) * 4), hsv(static_cast<size_t>(kv_dim) * 4);
++            for (auto& v : hsk) v = xd(rng) * 0.5f;
++            for (auto& v : hsv) v = xd(rng) * 0.5f;
++            std::vector<uint16_t> hh(static_cast<size_t>(2) * 3 * kv_dim);
++            for (auto& v : hh) v = static_cast<uint16_t>(rng() & 0x3FFFu) | static_cast<uint16_t>((rng() & 1u) << 15) | 0x3000u;
++            const std::vector<int32_t> slot = {1};
++            float *d_sk = q8h_dev(hsk), *d_sv = q8h_dev(hsv);
++            uint16_t *d_hka = q8h_dev(hh), *d_hva = q8h_dev(hh), *d_hkb = q8h_dev(hh), *d_hvb = q8h_dev(hh);
++            int32_t* d_slot = q8h_dev(slot);
++            float *d_ka = nullptr, *d_va = nullptr, *d_kb = nullptr, *d_vb = nullptr;
++            INK_HCK(hipMalloc(&d_ka, 4 * kv_dim)); INK_HCK(hipMalloc(&d_va, 4 * kv_dim)); INK_HCK(hipMalloc(&d_kb, 4 * kv_dim)); INK_HCK(hipMalloc(&d_vb, 4 * kv_dim));
++            k2_shortconv4_kv_pair<<<dim3((kv_dim + 255) / 256, 2), 256>>>(d_k, d_sk, nullptr, d_hka, d_ka, d_v, d_sv, nullptr, d_hva, d_va, d_slot, 1, kv_dim, 8);
++            SconvFuse sf{d_sk, d_sv, d_hkb, d_hvb, d_slot, d_kb, d_vb};
++            k_q8h_gemv1_qkvrg<2><<<n_blk_q + (n_sink + 7) / 8, 256>>>(d_w, d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q, sf);
++            INK_HCK(hipDeviceSynchronize());
++            auto cmpb = [&](const void* a, const void* b, size_t bytes) {
++                std::vector<uint8_t> ha(bytes), hb(bytes);
++                INK_HCK(hipMemcpy(ha.data(), a, bytes, hipMemcpyDeviceToHost)); INK_HCK(hipMemcpy(hb.data(), b, bytes, hipMemcpyDeviceToHost));
++                return std::memcmp(ha.data(), hb.data(), bytes) == 0;
++            };
++            const bool same_sc = cmpb(d_ka, d_kb, 4 * kv_dim) && cmpb(d_va, d_vb, 4 * kv_dim) && cmpb(d_hka, d_hkb, hh.size() * 2) && cmpb(d_hva, d_hvb, hh.size() * 2);
++            pass_sc = same_sc;
++            std::printf("[ink-hip-test] q8h fused QKVRG with the K / V ShortConv in the epilogue: outputs and histories bitwise equal to k2_shortconv4_kv_pair: %s\n", same_sc ? "yes" : "NO");
++            for (void* p : {static_cast<void*>(d_sk), static_cast<void*>(d_sv), static_cast<void*>(d_hka), static_cast<void*>(d_hva), static_cast<void*>(d_hkb), static_cast<void*>(d_hvb),
++                            static_cast<void*>(d_slot), static_cast<void*>(d_ka), static_cast<void*>(d_va), static_cast<void*>(d_kb), static_cast<void*>(d_vb)}) (void)hipFree(p);
++        }
++        ok &= pass_sc;
+         for (void* p : {static_cast<void*>(d_w), static_cast<void*>(d_x), static_cast<void*>(d_s), static_cast<void*>(d_q), static_cast<void*>(d_r),
+                         static_cast<void*>(d_g), static_cast<void*>(d_k), static_cast<void*>(d_v), static_cast<void*>(d_sink), static_cast<void*>(d_ref)})
+             (void)hipFree(p);
+@@ -785,8 +840,8 @@ void bench_q8h() {
+         char name[96];
+         std::snprintf(name, sizeof(name), "QKVRG q8h rpw=%d (8576x2304)", rpw);
+         timed(name, static_cast<double>(hrand.size()), visits, [&](int i) {
+-            if (rpw == 2) k_q8h_gemv1_qkvrg<2><<<n_blk_q + 3, 256>>>(wq[i % nm], d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q);
+-            else          k_q8h_gemv1_qkvrg<1><<<n_blk_q + 3, 256>>>(wq[i % nm], d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q);
++            if (rpw == 2) k_q8h_gemv1_qkvrg<2><<<n_blk_q + 3, 256>>>(wq[i % nm], d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q, SconvFuse{});
++            else          k_q8h_gemv1_qkvrg<1><<<n_blk_q + 3, 256>>>(wq[i % nm], d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q, SconvFuse{});
+         });
+         std::snprintf(name, sizeof(name), "o-proj q8h rpw=%d (2304x3072)", rpw);
+         timed(name, 2304.0 * (Kwo / 256) * 272, visits, [&](int i) {
+@@ -878,6 +933,126 @@ void bench_q8h() {
+     }
+ }
+ 
++// ---- the branch-free E4M3 decode against the branching one, for all 256 codes ----
++__global__ void k_test_e4m3(uint32_t* out) {
++    const uint32_t b = threadIdx.x;
++    out[b] = __builtin_bit_cast(uint32_t, e4m3fn_to_f32(static_cast<uint8_t>(b)));
++    out[256 + b] = __builtin_bit_cast(uint32_t, e4m3fn_to_f32_bl(b));
++}
++
++bool test_e4m3_branchless() {
++    uint32_t* d = nullptr;
++    INK_HCK(hipMalloc(&d, 512 * 4));
++    k_test_e4m3<<<1, 256>>>(d);
++    std::vector<uint32_t> h(512);
++    INK_HCK(hipMemcpy(h.data(), d, 512 * 4, hipMemcpyDeviceToHost));
++    (void)hipFree(d);
++    int bad = 0;
++    for (int b = 0; b < 256; ++b) bad += (h[b] != h[256 + b]);
++    std::printf("[ink-hip-test] e4m3fn_to_f32_bl: %d of 256 codes differ bitwise from e4m3fn_to_f32 -> %s\n", bad, bad == 0 ? "PASS" : "FAIL");
++    return bad == 0;
++}
++
++// ---- the one-token router in one launch, and the FP8-cache pre-attention kernel, against the kernels they replace (bitwise) ----
++bool test_router_and_qrkv() {
++    std::mt19937 rng(31);
++    std::normal_distribution<float> nd(0.0f, 1.0f);
++    bool ok = true;
++    const int D = 2304, E = 128, K_top = 8;
++    std::vector<float> hw(static_cast<size_t>(E) * D), hb(E);
++    for (auto& v : hw) v = nd(rng) * 0.05f;
++    for (auto& v : hb) v = nd(rng) * 0.05f;
++    // equal scores: experts 5 and 77, 3 and 126 have the same row and the same bias (ties: the smaller id must win)
++    std::memcpy(hw.data() + static_cast<size_t>(77) * D, hw.data() + static_cast<size_t>(5) * D, D * 4);
++    std::memcpy(hw.data() + static_cast<size_t>(126) * D, hw.data() + static_cast<size_t>(3) * D, D * 4);
++    hb[77] = hb[5]; hb[126] = hb[3];
++    float* d_w = q8h_dev(hw);
++    float* d_b = q8h_dev(hb);
++    unsigned int* d_cnt = nullptr;
++    INK_HCK(hipMalloc(&d_cnt, 256 * 4));
++    INK_HCK(hipMemset(d_cnt, 0, 256 * 4));
++    for (int M : {1, 4, 12}) {
++        std::vector<float> hx(static_cast<size_t>(M) * D);
++        for (auto& v : hx) v = nd(rng);
++        float* d_x = q8h_dev(hx);
++        float *d_lg0 = nullptr, *d_lg1 = nullptr, *d_w0 = nullptr, *d_w1 = nullptr;
++        int32_t *d_i0 = nullptr, *d_i1 = nullptr;
++        half_t *d_h0 = nullptr, *d_h1 = nullptr;
++        INK_HCK(hipMalloc(&d_lg0, M * E * 4)); INK_HCK(hipMalloc(&d_lg1, M * E * 4));
++        INK_HCK(hipMalloc(&d_w0, M * K_top * 4)); INK_HCK(hipMalloc(&d_w1, M * K_top * 4));
++        INK_HCK(hipMalloc(&d_i0, M * K_top * 4)); INK_HCK(hipMalloc(&d_i1, M * K_top * 4));
++        INK_HCK(hipMalloc(&d_h0, M * D * 2)); INK_HCK(hipMalloc(&d_h1, M * D * 2));
++        launch_f32_linear(d_w, d_x, nullptr, d_lg0, M, E, D, nullptr, strata::hip_uma::AmdGen::Rdna3);
++        k4_moe_router_topk_f16<<<M, 128>>>(d_lg0, d_b, d_x, d_h0, d_i0, d_w0, M, D, K_top, 8.0f);
++        bool same = true;
++        for (int call = 0; call < 2; ++call) {   // the second call proves the counters were reset
++            INK_HCK(hipMemset(d_lg1, 0, M * E * 4));
++            k4_router_gemv_topk_f16<<<dim3(E, M), 256>>>(d_w, d_x, d_lg1, d_b, d_h1, d_i1, d_w1, d_cnt, M, D, K_top, 8.0f);
++            INK_HCK(hipDeviceSynchronize());
++            std::vector<float> l0(M * E), l1(M * E), w0(M * K_top), w1(M * K_top);
++            std::vector<int32_t> i0(M * K_top), i1(M * K_top);
++            std::vector<uint16_t> h0(M * D), h1(M * D);
++            INK_HCK(hipMemcpy(l0.data(), d_lg0, M * E * 4, hipMemcpyDeviceToHost)); INK_HCK(hipMemcpy(l1.data(), d_lg1, M * E * 4, hipMemcpyDeviceToHost));
++            INK_HCK(hipMemcpy(w0.data(), d_w0, M * K_top * 4, hipMemcpyDeviceToHost)); INK_HCK(hipMemcpy(w1.data(), d_w1, M * K_top * 4, hipMemcpyDeviceToHost));
++            INK_HCK(hipMemcpy(i0.data(), d_i0, M * K_top * 4, hipMemcpyDeviceToHost)); INK_HCK(hipMemcpy(i1.data(), d_i1, M * K_top * 4, hipMemcpyDeviceToHost));
++            INK_HCK(hipMemcpy(h0.data(), d_h0, M * D * 2, hipMemcpyDeviceToHost)); INK_HCK(hipMemcpy(h1.data(), d_h1, M * D * 2, hipMemcpyDeviceToHost));
++            const bool s_l = std::memcmp(l0.data(), l1.data(), l0.size() * 4) == 0, s_w = std::memcmp(w0.data(), w1.data(), w0.size() * 4) == 0,
++                       s_i = std::memcmp(i0.data(), i1.data(), i0.size() * 4) == 0, s_h = std::memcmp(h0.data(), h1.data(), h0.size() * 2) == 0;
++            if (!(s_l && s_w && s_i && s_h))
++                std::printf("[ink-hip-test]   call %d differs: logits %s, weights %s, ids %s, FP16 copy %s\n", call, s_l ? "ok" : "DIFF", s_w ? "ok" : "DIFF", s_i ? "ok" : "DIFF", s_h ? "ok" : "DIFF");
++            same &= s_l && s_w && s_i && s_h;
++        }
++        ok &= same;
++        std::printf("[ink-hip-test] router in one launch, M=%d (logits, ids, weights, FP16 copy; 2 calls; with ties): bitwise equal to GEMV + top-K kernels: %s\n", M, same ? "yes" : "NO");
++        for (void* ptr : {static_cast<void*>(d_x), static_cast<void*>(d_lg0), static_cast<void*>(d_lg1), static_cast<void*>(d_w0), static_cast<void*>(d_w1),
++                          static_cast<void*>(d_i0), static_cast<void*>(d_i1), static_cast<void*>(d_h0), static_cast<void*>(d_h1)}) (void)hipFree(ptr);
++    }
++    // FP8-cache pre-attention: k2_qrkv_norm_clip_fused + k_relpos_bias_proj against k2_qrkv_relpos_fused_inplace
++    {
++        const int n_head = 24, n_kv = 8, hd = 128, dr = 16, ext = 1024;
++        for (int M : {1, 3}) {
++            for (int tau = 0; tau < 2; ++tau) {
++                std::vector<float> q(static_cast<size_t>(M) * n_head * hd), r(static_cast<size_t>(M) * n_head * dr), k(static_cast<size_t>(M) * n_kv * hd), v(k.size());
++                std::vector<float> qs(n_head * hd), rs(n_head * dr), proj(static_cast<size_t>(dr) * ext);
++                for (auto& x : q) x = nd(rng) * 3.0f;
++                for (auto& x : r) x = nd(rng) * 2.0f;
++                for (auto& x : k) x = nd(rng) * 4.0f;
++                for (auto& x : v) x = nd(rng) * 2.0f;
++                for (auto& x : qs) x = 0.5f + 0.5f * std::abs(nd(rng));
++                for (auto& x : rs) x = 0.5f + 0.5f * std::abs(nd(rng));
++                for (auto& x : proj) x = nd(rng) * 0.3f;
++                std::vector<int32_t> pos(M);
++                for (int i = 0; i < M; ++i) pos[i] = 700 + 301 * i;   // rel_extent 1024: M=3 reaches the clamp
++                float *d_q0 = q8h_dev(q), *d_q1 = q8h_dev(q), *d_r0 = q8h_dev(r), *d_r1 = q8h_dev(r), *d_k0 = q8h_dev(k), *d_k1 = q8h_dev(k), *d_v0 = q8h_dev(v), *d_v1 = q8h_dev(v);
++                float *d_qs = q8h_dev(qs), *d_rs = q8h_dev(rs), *d_proj = q8h_dev(proj);
++                int32_t* d_pos = q8h_dev(pos);
++                float *d_b0 = nullptr, *d_b1 = nullptr;
++                INK_HCK(hipMalloc(&d_b0, static_cast<size_t>(M) * n_head * ext * 4)); INK_HCK(hipMalloc(&d_b1, static_cast<size_t>(M) * n_head * ext * 4));
++                INK_HCK(hipMemset(d_b0, 0, static_cast<size_t>(M) * n_head * ext * 4)); INK_HCK(hipMemset(d_b1, 0, static_cast<size_t>(M) * n_head * ext * 4));
++                k2_qrkv_norm_clip_fused<<<dim3(2 * n_head + 2 * n_kv, M), 128>>>(d_q0, d_qs, hd, d_r0, d_rs, dr, d_k0, d_v0, tau ? d_pos : nullptr, 22.627416f, 8.0f, 1e-6f, M, n_head, n_kv, hd, dr);
++                k_relpos_bias_proj<<<dim3(n_head, M), 256>>>(d_r0, d_proj, d_pos, d_b0, M, n_head, dr, ext);
++                k2_qrkv_relpos_fused_inplace<<<dim3(2 * n_head + 2 * n_kv, M), 128>>>(d_q1, d_qs, hd, d_r1, d_rs, dr, d_proj, d_b1, d_k1, d_v1, d_pos, tau != 0, 22.627416f, 8.0f, 1e-6f,
++                                                                                    M, n_head, n_kv, hd, dr, ext);
++                INK_HCK(hipDeviceSynchronize());
++                auto same_buf = [&](float* a, float* b, size_t n) {
++                    std::vector<float> ha(n), hb2(n);
++                    INK_HCK(hipMemcpy(ha.data(), a, n * 4, hipMemcpyDeviceToHost)); INK_HCK(hipMemcpy(hb2.data(), b, n * 4, hipMemcpyDeviceToHost));
++                    return std::memcmp(ha.data(), hb2.data(), n * 4) == 0;
++                };
++                const bool same = same_buf(d_q0, d_q1, q.size()) && same_buf(d_k0, d_k1, k.size()) && same_buf(d_v0, d_v1, v.size()) &&
++                                  same_buf(d_b0, d_b1, static_cast<size_t>(M) * n_head * ext);
++                ok &= same;
++                std::printf("[ink-hip-test] FP8-cache pre-attention in one launch, M=%d tau=%d (Q, K, V, RelPos bias): bitwise equal to norm_clip + relpos kernels: %s\n", M, tau, same ? "yes" : "NO");
++                for (void* ptr : {static_cast<void*>(d_q0), static_cast<void*>(d_q1), static_cast<void*>(d_r0), static_cast<void*>(d_r1), static_cast<void*>(d_k0), static_cast<void*>(d_k1),
++                                  static_cast<void*>(d_v0), static_cast<void*>(d_v1), static_cast<void*>(d_qs), static_cast<void*>(d_rs), static_cast<void*>(d_proj),
++                                  static_cast<void*>(d_pos), static_cast<void*>(d_b0), static_cast<void*>(d_b1)}) (void)hipFree(ptr);
++            }
++        }
++    }
++    (void)hipFree(d_w); (void)hipFree(d_b); (void)hipFree(d_cnt);
++    return ok;
++}
++
+ }  // namespace
+ 
+ int main() {
+@@ -907,6 +1082,8 @@ int main() {
+     ok &= test_flash_swa_and_dspark(is_uma);
+     ok &= test_loop_ctrl_up3_swa_race();
+     ok &= test_q8h();
++    ok &= test_e4m3_branchless();
++    ok &= test_router_and_qrkv();
+     if (std::getenv("INK_Q8H_BENCH")) bench_q8h();
+     bench_sf4_bw(gen, is_uma);
+ 
+-- 
+2.56.0
+

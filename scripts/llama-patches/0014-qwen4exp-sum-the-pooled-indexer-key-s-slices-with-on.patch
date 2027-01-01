@@ -1,0 +1,54 @@
+From 952f35687577ef65b9ab63f1031bd940414451e5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 20:04:38 +0100
+Subject: [PATCH 14/19] qwen4exp: sum the pooled indexer key's slices with one
+ multi-add and no copy
+
+The QSA layers pool the indexer keys of kpool = 4 cache rows by summing four slice views
+of the gathered rows: a CONT of the first slice, then three ADDs with the views of the
+other slices created between them, so that graph_optimize interleaved views and
+ggml_vk_fuse_multi_add could only join two of the adds (MULTI_ADD of 2, one ADD apart).
+The four slices are now views put into the graph first (as build_moe_ffn does for the
+expert outputs), and the sum is ((s0 + s1) + s2) + s3 over them, with no copy of the
+first slice: one MULTI_ADD of three adds per QSA layer instead of CONT + MULTI_ADD + ADD.
+
+Exactness: the CONT was an exact copy and the order of the additions is the same.
+ - llama-server on Qwen4-35B-A3B UD-IQ3_S, MTP 1 draft, temperature 0, 512 tokens, quick
+   and italiano prompts: answers byte-identical to the previous commit (4/4)
+ - GGML_VK_PERF_LOGGER dispatches per token: 1887 -> 1867 (no drafts), 2158 -> 2138 (MTP
+   verification graph); CONT 22 -> 12, ADD 41 -> 31
+---
+ src/models/qwen4exp.cpp | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 91e96af..3a8c085 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -866,11 +866,19 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     ggml_tensor * rows = kpool_cache.gather_key_gate(inp_kpool->new_pool_flat);
+     rows = ggml_reshape_3d(ctx0, rows, idx_dim, kpool, n_new);
+ 
+-    // mean over the members; kpool is small, so summing slices beats a transpose plus sum_rows
+-    ggml_tensor * pooled_new = nullptr;
++    // mean over the members; kpool is small, so summing slices beats a transpose plus sum_rows. The slices are views
++    // in the graph before the adds (as in build_moe_ffn), so that the adds follow each other and ggml_vk_fuse_multi_add
++    // makes one dispatch of them, with no copy of the first slice: ((s0 + s1) + s2) + s3 as before
++    std::vector<ggml_tensor *> slices(kpool);
+     for (int64_t i = 0; i < kpool; ++i) {
+-        ggml_tensor * slice = ggml_view_2d(ctx0, rows, idx_dim, n_new, rows->nb[2], i*rows->nb[1]);
+-        pooled_new = pooled_new ? ggml_add(ctx0, pooled_new, slice) : ggml_cont(ctx0, slice);
++        slices[i] = ggml_view_2d(ctx0, rows, idx_dim, n_new, rows->nb[2], i*rows->nb[1]);
++        ggml_build_forward_expand(gf, slices[i]);
++    }
++    ggml_tensor * pooled_new = kpool == 1 ? ggml_cont(ctx0, slices[0]) : ggml_add(ctx0, slices[0], slices[1]);
++    ggml_build_forward_expand(gf, pooled_new);
++    for (int64_t i = 2; i < kpool; ++i) {
++        pooled_new = ggml_add(ctx0, pooled_new, slices[i]);
++        ggml_build_forward_expand(gf, pooled_new);
+     }
+     pooled_new = ggml_scale(ctx0, pooled_new, 1.0f/(float) kpool);
+     pooled_new = build_norm(pooled_new, model.layers[il].index_k_norm, nullptr, LLM_NORM_RMS, il);
+-- 
+2.56.0
+

@@ -1,0 +1,17 @@
+The matcher wants two new columns or more, so a step with no draft keeps its three dispatches: one step in three of the
+decode with drafts that the check runs.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index f4b3349..bc7a07d 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -16278,6 +16278,9 @@ static bool ggml_vk_can_fuse_conv_replay(const ggml_backend_vk_context * ctx, co
+     }
+     const int64_t nr = concat->ne[0];
+     const int64_t nt = x->ne[1];
++    if (nt < 2) {
++        return false;
++    }
+     if (win->type != GGML_TYPE_F32 || x->type != GGML_TYPE_F32 || kern->type != GGML_TYPE_F32 || concat->type != GGML_TYPE_F32 ||
+         silu->type != GGML_TYPE_F32 || conv->type != GGML_TYPE_F32 ||
+         win->ne[0] != nr || win->ne[1] != 3 || win->ne[2] != 1 || win->ne[3] != 1 ||

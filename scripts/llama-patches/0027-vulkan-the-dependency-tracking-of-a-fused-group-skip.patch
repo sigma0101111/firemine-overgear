@@ -1,0 +1,64 @@
+From 4c33d30d0690ab9392f33ad2a746358f0d27f726 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 02:24:24 +0100
+Subject: [PATCH 27/36] vulkan: the dependency tracking of a fused group skips
+ its empty nodes
+
+ggml_vk_build_graph puts the sources of every node of a fused group into the
+list of nodes read since the last barrier, and the next node's overlap search
+takes the Vulkan buffer out of the context of each of them. The empty nodes a
+group spans (the VIEW and RESHAPE that ggml_vk_can_fuse_scale_silu_rows and the
+groups of the next commits step over) read nothing themselves, and the source
+of one of them can be a graph input leaf in a host buffer: the backend only
+sees the scheduler's copy of it, which a real node reads. The search then read
+a vk_buffer out of a host tensor's context and dereferenced garbage (SIGSEGV in
+ggml_vk_build_graph, found in the core: a loop over the unsynchronized nodes
+copying a shared_ptr from float data). Latent since the SILU-rows group of
+round 2; the node order of the gate's builder change put a RESHAPE of such a
+leaf inside that group.
+
+The empty nodes that are an output of their group are kept: the view of the
+top-k's indices is what the expert mat-vecs wait for (a first version that
+skipped it too dropped 38 barriers that are needed, seen in the counts of the
+next commit).
+
+No dispatch and no barrier changes: 1843 / 1085 before and after on the T = 2
+verification graph (fuse3/dbg.sh).
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 5c6b6b8..f97273d 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -14663,8 +14663,16 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+ 
+         // For all fused ops, check if the destination node or any of the source
+         // nodes require synchronization.
++        // The empty nodes of a group (views, reshapes: ggml_vk_can_fuse_scale_silu_rows and the later groups span some) read no memory
++        // themselves, their sources are read through the nodes that use them; the ones that are an output of the group (the view of the
++        // top-k's indices) stay, they are what a later node waits for. Their sources are not always in a Vulkan buffer: a view
++        // of a graph input leaf (a host tensor, of which the backend only sees the copy that a real node reads) must not get into the
++        // lists, which are searched through the buffer context of the tensors in them.
+         for (int32_t i = 0; i < ctx->num_additional_fused_ops + 1 && !need_sync; ++i) {
+             const ggml_tensor *cur_node = cgraph->nodes[node_idx + i];
++            if (i > 0 && ggml_op_is_empty(cur_node->op) && !(ctx->fused_ops_write_mask & (1 << i))) {
++                continue;
++            }
+             // If the node actually writes to memory, then check if it needs to sync
+             if (ctx->fused_ops_write_mask & (1 << i)) {
+                 if (overlaps_unsynced(cur_node, ctx->unsynced_nodes_read) || overlaps_unsynced(cur_node, ctx->unsynced_nodes_written)) {
+@@ -14707,6 +14715,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+         // Add all fused nodes to the unsynchronized lists.
+         for (int32_t i = 0; i < ctx->num_additional_fused_ops + 1; ++i) {
+             const ggml_tensor *cur_node = cgraph->nodes[node_idx + i];
++            if (i > 0 && ggml_op_is_empty(cur_node->op) && !(ctx->fused_ops_write_mask & (1 << i))) {
++                continue;
++            }
+             // Multiple outputs could be written, e.g. in topk_moe. Add them all to the list.
+             if (ctx->fused_ops_write_mask & (1 << i)) {
+                 ctx->unsynced_nodes_written.push_back(cur_node);
+-- 
+2.56.0
+

@@ -1,0 +1,40 @@
+{
+ "model": {
+  "id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+  "name": "Hf_Nano_Src",
+  "path": "/home/user/firemine/models/NemoChonk-Nano-95B-A7B-Heretic-GGUF/MXFP4_MOE/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf",
+  "arch": "nemochonk"
+ },
+ "base": "Hf_Nano_Src",
+ "queries": [
+  "Hf_Nano_Src dflash",
+  "Hf_Nano_Src eagle",
+  "Hf_Nano_Src draft",
+  "Hf_Nano_Src mtp"
+ ],
+ "mtp": {
+  "head": true,
+  "vocab_name": "gpt2-tekken-num3-262144.txt",
+  "vocab": null,
+  "builds": {
+   "patched": [],
+   "unpatched": [
+    "llama-next-vulkan",
+    "llama-next-hip"
+   ]
+  },
+  "unpatched_only": true,
+  "command": null
+ },
+ "dflash2": {
+  "drafter": null,
+  "problem": "no DFlash2 drafter fits this model: none beside it or in /home/user/firemine/models is a GGUF of architecture dflash with a selector, hidden size 3072 and the model's tokenizer"
+ },
+ "published": [],
+ "errors": [],
+ "arms": [
+  {
+   "drafter": "mtp"
+  }
+ ]
+}

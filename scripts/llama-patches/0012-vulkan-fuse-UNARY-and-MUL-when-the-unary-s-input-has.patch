@@ -1,0 +1,74 @@
+From e5f58e386284a1150ac23cbbb757fb10952cd173 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 20:32:47 +0100
+Subject: [PATCH 12/19] vulkan: fuse UNARY and MUL when the unary's input has a
+ strided token dimension
+
+The z gate of the gated delta net, sigmoid(z) * normed output, is a view of the merged
+qkv|z matmul output: its rows are contiguous but its tokens are 12288 floats apart.
+ggml_vk_can_fuse_unary_mul asked for ggml_is_contiguous_1, which is false from two tokens
+on, so the 30 SIGMOID + MUL pairs of the MTP verification graph (2 tokens) ran as two
+dispatches each, while the one-token graph fused them. The fused shader indexes both
+operands with the strides in its push constants, exactly as the unary and mul shaders do
+by themselves, so only the rows must be contiguous (ggml_is_contiguous_rows).
+
+Exactness: same shader, same formulas (op(x)*y), only the set of graphs it is chosen for
+grows.
+ - test-backend-ops -b Vulkan0 -o SIGMOID_MUL / SILU_MUL / SOFTPLUS_MUL / RELU_MUL: all
+   OK, including the strided_dim1 layout (no longer "must not fuse") and a new
+   128x32x2 case of the z gate's shape; GELU_MUL: 42/42 on four reruns (one earlier
+   run read 5.4e-7 against the 5e-7 tolerance of its exp form on the f32 "gate" case,
+   a contiguous case this commit does not touch: random data, gone on rerun)
+ - llama-server on Qwen4-35B-A3B UD-IQ3_S, MTP 1 draft, temperature 0, 512 tokens, quick
+   and italiano prompts: answers byte-identical to the previous commit (4/4)
+ - GGML_VK_PERF_LOGGER dispatches per token: 2218 -> 2188 for the MTP verification graph
+   (2 tokens), 1917 unchanged without drafts (one token already fused)
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 5 ++++-
+ tests/test-backend-ops.cpp           | 6 ++++--
+ 2 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 8e1ef44..2fc6dae 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -15852,7 +15852,10 @@ static bool ggml_vk_can_fuse_unary_mul(const struct ggml_cgraph * cgraph, int un
+     if (other == nullptr || other->type != unary->type) {
+         return false;
+     }
+-    if (!ggml_is_contiguous_1(other) || !ggml_is_contiguous_1(unary->src[0])) {
++    // the shader indexes src0 and src1 by their strides (as the unary and mul shaders do on their own), so only the rows
++    // must be contiguous: the z gate of the gated delta net is a view of the merged qkv|z matmul output with a stride of
++    // 12288 floats per token, which was not contiguous_1 from two tokens on
++    if (!ggml_is_contiguous_rows(other) || !ggml_is_contiguous_rows(unary->src[0])) {
+         return false;
+     }
+     // fastmod needs src to tile into dst
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 42233ab..fe511f6 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -4615,7 +4615,8 @@ struct test_unary_mul : public test_case {
+             a = ggml_view_4d(ctx, base, ne[0], ne[1], ne[2], ne[3], base->nb[1], base->nb[2], base->nb[3],
+                              ne[0] * base->nb[0]);
+         } else if (layout == "strided_dim1") {
+-            // contiguous rows but a strided dim 1: not ggml_is_contiguous_1, must not fuse
++            // contiguous rows but a strided dim 2 (the token stride of a view of a wider tensor): fuses, the shader indexes
++            // by strides
+             std::array<int64_t, 4> ne_w = ne;
+             ne_w[1] *= 3;
+             ggml_tensor * base = ggml_new_tensor(ctx, type, 4, ne_w.data());
+@@ -12315,8 +12316,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "rep_ne0"));
+             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "view_mid"));
+             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "gate"));
+-            // must not fuse
+             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "strided_dim1"));
++            test_cases.emplace_back(new test_unary_mul(op, type, { 128, 32, 2, 1 }, false, "strided_dim1"));
++            // must not fuse
+             test_cases.emplace_back(new test_unary_mul(op, type, { 128, 2, 2, 2 }, false, "packed", "reuse"));
+         }
+     }
+-- 
+2.56.0
+

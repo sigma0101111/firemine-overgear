@@ -1,0 +1,67 @@
+diff --git a/loader.py b/loader.py
+--- a/loader.py
++++ b/loader.py
+@@ -218,6 +218,35 @@
+     "ln1.": "norm1.",
+     "ln2.": "norm2.",
+ }
++
++# firemine: llama.cpp's Qwen3-VL mmproj (projector qwen3vl_merger) -> ComfyUI's Qwen3-VL vision names; the DeepStack
++# mergers are numbered by their vision layer in the GGUF (v.deepstack.8/16/24) and by order in ComfyUI
++QWEN3VL_VISION_SD_MAP = {
++    "v.patch_embd.": "model.visual.patch_embed.proj.",
++    "v.position_embd.": "model.visual.pos_embed.",
++    "v.blk.": "model.visual.blocks.",
++    "ln1.": "norm1.",
++    "ln2.": "norm2.",
++    "attn_qkv.": "attn.qkv.",
++    "attn_out.": "attn.proj.",
++    "ffn_up.": "mlp.linear_fc1.",
++    "ffn_down.": "mlp.linear_fc2.",
++    "v.post_ln.": "model.visual.merger.norm.",
++    "mm.0.": "model.visual.merger.linear_fc1.",
++    "mm.2.": "model.visual.merger.linear_fc2.",
++}
++
++def qwen3vl_vision_names(vsd):
++    layers = sorted({int(k.split(".")[2]) for k in vsd if k.startswith("v.deepstack.")})
++    out = {}
++    for k, v in vsd.items():
++        if k.startswith("v.deepstack."):
++            _, _, layer, rest = k.split(".", 3)
++            rest = rest.replace("fc1.", "linear_fc1.").replace("fc2.", "linear_fc2.")
++            out["model.visual.deepstack_merger_list.%d.%s" % (layers.index(int(layer)), rest)] = v
++        else:
++            out[k] = v
++    return sd_map_replace(out, QWEN3VL_VISION_SD_MAP)
+ 
+ def sd_map_replace(raw_sd, key_map):
+     sd = {}
+@@ -268,7 +297,7 @@
+         name = name[:match.start()]
+     return name
+ 
+-def gguf_mmproj_loader(path):
++def gguf_mmproj_loader(path, names=None):
+     # Reverse version of Qwen2VLVisionModel.modify_tensors
+     logging.info("Attenpting to find mmproj file for text encoder...")
+ 
+@@ -306,6 +335,8 @@
+         vsd["v.patch_embd.weight"] = torch.stack([w1, w2], dim=2)
+ 
+     # run main replacement
++    if names is not None:
++        return names(vsd)
+     vsd = sd_map_replace(vsd, CLIP_VISION_SD_MAP)
+ 
+     # handle split Q/K/V
+@@ -520,6 +551,9 @@
+         if arch == "qwen2vl":
+             vsd = gguf_mmproj_loader(path)
+             sd.update(vsd)
++        if arch == "qwen3vl":
++            # firemine: the vision tower lives in the mmproj beside the GGUF (Qwen-Image-2.1's reference images)
++            sd.update(gguf_mmproj_loader(path, names=qwen3vl_vision_names))
+     elif arch == "gemma4":
+         sd = gemma4_comfy_tensors(sd)
+     else:

@@ -1,0 +1,68 @@
+name: Something does not work
+description: A fault of firemine or overgear, with the facts about your computer that are needed to find it
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything here is public. **Please remove personal data** from what you paste: your name, home folders (`/home/...`), names of computers, addresses, keys, and what you wrote to a model.
+        A security problem? Do not write it here: see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: repeat
+    attributes:
+      label: How to make it happen again
+      description: The commands or the clicks, one for each line. Does it happen every time?
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit of firemine
+      description: "`git rev-parse --short HEAD`, and say if you changed something in it"
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card and its memory
+      placeholder: Radeon RX 7900 XTX, 24 GB (gfx1100)
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: Processor and RAM
+      placeholder: Ryzen 9 9950X, 64 GB
+  - type: input
+    id: system
+    attributes:
+      label: System, kernel, driver
+      description: Distribution, `uname -r`, the versions of ROCm and Mesa
+      placeholder: CachyOS, Linux 7.2.9, ROCm 7.2.4, Mesa 26.3
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Engine and model file
+      description: The engine that the launcher shows, and the name and quantization of the file. No link to your disk.
+      placeholder: llama-vulkan, Qwen3-4B Q8_0
+  - type: textarea
+    id: log
+    attributes:
+      label: The lines of the log around the fault
+      description: Only the part that matters. Read it for personal data first.
+      render: text
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed personal data from everything above
+          required: true

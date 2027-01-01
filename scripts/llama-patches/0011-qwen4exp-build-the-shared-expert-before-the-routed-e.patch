@@ -1,0 +1,86 @@
+From d7409d62a61ebb092e7b9bd3e92f4b13a16cc68d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 20:00:47 +0100
+Subject: [PATCH 11/19] qwen4exp: build the shared expert before the routed
+ experts, so the last add joins their multi-add
+
+build_moe_ffn puts the 7 adds of the routed experts into the graph itself (one
+ggml_build_forward_expand each) and the shared expert came after them, so the final
+ADD(moe_out, shexp) was a separate dispatch behind the shared expert's nodes: 80 ADD and
+52 MULTI_ADD per decode token. The shared expert (and its sigmoid gate) is now built and
+expanded first; the add of the shared expert then directly follows the 7 adds of the
+routed experts, and ggml_vk_fuse_multi_add makes one 8-add dispatch of the 39 MoE layers
+(layer 0 is dense).
+
+Exactness: the arithmetic and its order do not change, the sum is still
+((e0 + e1) + ... + e7) + shexp; only the position of independent nodes does.
+ - llama-server on Qwen4-35B-A3B UD-IQ3_S, MTP 1 draft, temperature 0, 512 tokens, quick
+   and italiano prompts: answers byte-identical to the previous commit (4/4)
+ - GGML_VK_PERF_LOGGER dispatches per token: 1956 -> 1917 (no drafts), 2257 -> 2218 (MTP
+   verification graph); ADD 80 -> 41
+---
+ src/models/qwen4exp.cpp | 40 ++++++++++++++++++++++++----------------
+ 1 file changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 36cf50f..aecee73 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1253,23 +1253,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+         return cur;
+     }
+ 
+-    ggml_tensor * moe_out =
+-        build_moe_ffn(cur,
+-            model.layers[il].ffn_gate_inp,
+-            model.layers[il].ffn_up_exps,
+-            model.layers[il].ffn_gate_exps,
+-            model.layers[il].ffn_down_exps,
+-            nullptr,
+-            n_expert, n_expert_used,
+-            LLM_FFN_SILU, true,
+-            hparams.expert_weights_scale,
+-            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-            nullptr, model.layers[il].ffn_gate_up_exps);
+-    cb(moe_out, "ffn_moe_out", il);
+-
+-    // shared experts, as in the Qwen3Next reference
++    // shared experts, as in the Qwen3Next reference. They go into the graph before the routed experts: the routed experts'
++    // adds, which build_moe_ffn puts into the graph one by one, are then followed by the add of the shared expert, and
++    // ggml_vk_fuse_multi_add makes one dispatch of the whole sum
++    ggml_tensor * ffn_shexp = nullptr;
+     if (model.layers[il].ffn_up_shexp != nullptr) {
+-        ggml_tensor * ffn_shexp =
++        ffn_shexp =
+             build_ffn(cur,
+                 model.layers[il].ffn_up_shexp, NULL,
+                 model.layers[il].ffn_gate_shexp, NULL,
+@@ -1288,6 +1277,25 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+         ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
+         cb(ffn_shexp, "ffn_shexp_gated", il);
+ 
++        ggml_build_forward_expand(gf, ffn_shexp);
++    }
++
++    ggml_tensor * moe_out =
++        build_moe_ffn(cur,
++            model.layers[il].ffn_gate_inp,
++            model.layers[il].ffn_up_exps,
++            model.layers[il].ffn_gate_exps,
++            model.layers[il].ffn_down_exps,
++            nullptr,
++            n_expert, n_expert_used,
++            LLM_FFN_SILU, true,
++            hparams.expert_weights_scale,
++            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
++            nullptr, model.layers[il].ffn_gate_up_exps);
++    cb(moe_out, "ffn_moe_out", il);
++
++    if (ffn_shexp != nullptr) {
++        // ((e0 + e1) + ... + e7) + shexp, as before
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
+         cb(cur, "ffn_out", il);
+     } else {
+-- 
+2.56.0
+

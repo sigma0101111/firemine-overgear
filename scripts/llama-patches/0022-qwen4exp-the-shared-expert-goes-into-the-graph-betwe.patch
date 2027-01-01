@@ -1,0 +1,147 @@
+From 363b3be7707c02326876f6b5d5d0d59e35449441 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 22:42:27 +0100
+Subject: [PATCH 22/26] qwen4exp: the shared expert goes into the graph between
+ the router and the routed experts
+
+The Vulkan backend packs the nodes of a graph into stages in graph order (graph_optimize: it grabs
+the independent nodes in the next 20, and never pulls a fused TOPK_MOE pattern, which waits for its
+turn), and a barrier is only between stages. With the shared expert built before build_moe_ffn the
+router's top-k came after the shared expert's chain (gate and up, SWIGLU, down, the sigmoid gate) and
+the routed experts' gate and up after it: 8 stages from the normalized hc mix to the sum of the experts.
+build_moe_ffn gets an optional after_router callback, called right after the router's nodes are in the
+graph (ggml_build_forward_expand(gf, weights), "call early so that topk-moe can be used"), and
+qwen4exp builds the shared expert in it: the order is router, shared expert, routed experts, so the
+top-k runs beside the shared expert's SWIGLU and the routed gate and up beside its down projection:
+6 stages. The adds of the routed experts still follow each other, and the shared expert's add
+joins them (multi-add) as it did.
+
+Exactness: no node changes, only the order of the graph; 6 answers (quick, italiano, a 10819-token
+prompt; first request and the cached one; 512 tokens, MTP 1 draft, -ub 256, draft vocabulary) are
+byte-identical with the q4-fuse build, with the same draft counts.
+
+MTP verification graph (T=2): dispatches unchanged (2061), barriers 1383 -> 1302 (-2 in each of
+the 40 MoE layers, one more in the first).
+---
+ src/llama-graph.cpp     | 14 +++++++++++---
+ src/llama-graph.h       |  6 ++++--
+ src/models/qwen4exp.cpp | 18 ++++++++++++------
+ 3 files changed, 27 insertions(+), 11 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 524daf4..62f2687 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2383,7 +2383,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+          ggml_tensor * gate_up_exps,
+          ggml_tensor * selected_experts_in,
+          ggml_tensor * post_exp_norm,
+-               float   post_exp_norm_eps) const {
++               float   post_exp_norm_eps,
++        const std::function<void()> & after_router) const {
+     return build_moe_ffn(
+         cur,
+         gate_inp,  /* gate_inp_b  */ nullptr,
+@@ -2403,7 +2404,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         /* gate_up_exps_b */ nullptr,
+         selected_experts_in,
+         post_exp_norm,
+-        post_exp_norm_eps
++        post_exp_norm_eps,
++        after_router
+     );
+ }
+ 
+@@ -2430,7 +2432,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+          ggml_tensor * gate_up_exps_b,
+          ggml_tensor * selected_experts_in,
+          ggml_tensor * post_exp_norm,
+-               float   post_exp_norm_eps) const {
++               float   post_exp_norm_eps,
++        const std::function<void()> & after_router) const {
+     const llm_arch arch = model.arch;
+     const int64_t n_embd   = cur->ne[0];
+     const int64_t n_tokens = cur->ne[1];
+@@ -2575,6 +2578,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+     //call early so that topk-moe can be used
+     ggml_build_forward_expand(gf, weights);
+ 
++    // whatever the caller wants in the graph between the router and the experts (the shared expert of qwen4exp)
++    if (after_router) {
++        after_router();
++    }
++
+     // benchmark only: the expert GEMMs use random ids, the router above is not changed
+     if (cparams.moe_random_routing && n_expert == hparams.n_expert && n_expert_used <= hparams.n_expert_used_max() && n_tokens <= ubatch.n_tokens) {
+         // fused top-k kernels write the router ids together with the weights, so keep the ids alive until here
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index bff9a6d..4874537 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1301,7 +1301,8 @@ struct llm_graph_context {
+              ggml_tensor * gate_up_exps = nullptr,
+              ggml_tensor * selected_experts_in = nullptr,
+              ggml_tensor * post_exp_norm = nullptr,
+-                   float   post_exp_norm_eps = 1e-5f) const;
++                   float   post_exp_norm_eps = 1e-5f,
++        const std::function<void()> & after_router = nullptr) const;
+ 
+     ggml_tensor * build_moe_ffn(
+              ggml_tensor * cur,
+@@ -1326,7 +1327,8 @@ struct llm_graph_context {
+              ggml_tensor * gate_up_exps_b = nullptr,
+              ggml_tensor * selected_experts_in = nullptr,
+              ggml_tensor * post_exp_norm = nullptr,
+-                   float   post_exp_norm_eps = 1e-5f) const;
++                   float   post_exp_norm_eps = 1e-5f,
++        const std::function<void()> & after_router = nullptr) const;
+ 
+     //
+     // inputs
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 30da36b..f437d4e 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1275,11 +1275,16 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+         return cur;
+     }
+ 
+-    // shared experts, as in the Qwen3Next reference. They go into the graph before the routed experts: the routed experts'
+-    // adds, which build_moe_ffn puts into the graph one by one, are then followed by the add of the shared expert, and
+-    // ggml_vk_fuse_multi_add makes one dispatch of the whole sum
++    // shared experts, as in the Qwen3Next reference. They go into the graph between the router and the routed experts: the
++    // routed experts' adds, which build_moe_ffn puts into the graph one by one, are then followed by the add of the shared
++    // expert, and ggml_vk_fuse_multi_add makes one dispatch of the whole sum; and the router (its top-k is a fused node
++    // that the scheduler of the Vulkan backend only starts at its turn in the graph) comes before the shared expert's
++    // nodes, so that it runs beside them and not after them
+     ggml_tensor * ffn_shexp = nullptr;
+-    if (model.layers[il].ffn_up_shexp != nullptr) {
++    const auto build_shexp = [&]() {
++        if (model.layers[il].ffn_up_shexp == nullptr) {
++            return;
++        }
+         ffn_shexp =
+             build_ffn(cur,
+                 model.layers[il].ffn_up_shexp, NULL,
+@@ -1300,7 +1305,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+         cb(ffn_shexp, "ffn_shexp_gated", il);
+ 
+         ggml_build_forward_expand(gf, ffn_shexp);
+-    }
++    };
+ 
+     ggml_tensor * moe_out =
+         build_moe_ffn(cur,
+@@ -1313,7 +1318,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+             LLM_FFN_SILU, true,
+             hparams.expert_weights_scale,
+             LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-            nullptr, model.layers[il].ffn_gate_up_exps);
++            nullptr, model.layers[il].ffn_gate_up_exps,
++            nullptr, nullptr, 1e-5f, build_shexp);
+     cb(moe_out, "ffn_moe_out", il);
+ 
+     if (ffn_shexp != nullptr) {
+-- 
+2.56.0
+

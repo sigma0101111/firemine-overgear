@@ -1,0 +1,15 @@
+Each expert is hinted once by counting its rows out of the batch, so the threads skip it and its rows of the product are
+never written. Both sides of a comparison of this CPU backend with itself do so.
+
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index d3fc57d..45ee401 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1840,6 +1840,7 @@ static void ggml_compute_forward_mul_mat_id(
+                 for (uintptr_t p = beg; p < end; p += step) {
+                     madvise((void *) p, (size_t) MIN(step, end - p), MADV_WILLNEED);
+                 }
++                matrix_row_counts[cur_a] = 0; // asked for
+             }
+         }
+ #endif

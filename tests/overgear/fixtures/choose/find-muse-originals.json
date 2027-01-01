@@ -1,0 +1,420 @@
+{
+ "query": "Muse Glimmer 1.5 30B",
+ "written": "2026-12-19T18:13:07+01:00",
+ "originals": true,
+ "listed": [
+  "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+  "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+  "bartowski/Muse-Glimmer-1.5-30B-GGUF",
+  "mrfakename/Muse-Glimmer-1.5-30B-abliterated-GGUF",
+  "KarlKinda/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
+  "joaoalvarenga/Muse-Glimmer-1.5-30B-GGUF-uncensored",
+  "synthetic0x/Muse-Glimmer-1.5-30B-Heretic-GGUF",
+  "DevQuasar/meta-models.Muse-Glimmer-1.5-30B-GGUF",
+  "satellitedown/Muse-Glimmer-1.5-30B-Abliterated-GGUF",
+  "IsValorum/Muse-Glimmer-1.5-30B-VAL-APEX-NanoPlus-V3-Abliterated-GGUF",
+  "IsValorum/Muse-Glimmer-1.5-30B-VAL-APEX-PicoPlus-V3-Abliterated-GGUF",
+  "IsValorum/Muse-Glimmer-1.5-30B-VAL-APEX-MicroPlus-V3-Abliterated-GGUF"
+ ],
+ "repos": [
+  {
+   "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+   "sha": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+   "abliterated": false,
+   "downloads": 160103,
+   "reference": null,
+   "quants": {
+    "Q4_K": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+     ],
+     "size": 15686273440,
+     "fit": "card"
+    },
+    "Q4_K (dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf)": {
+     "parts": [
+      "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+     ],
+     "size": 1883980192,
+     "fit": "card"
+    }
+   },
+   "mmproj": [
+    "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"
+   ],
+   "incomplete": [],
+   "other": []
+  },
+  {
+   "id": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+   "sha": "2f2d818a542e31d00203291df69713c8fbbf11bf",
+   "abliterated": false,
+   "downloads": 134024,
+   "reference": "Q8_0",
+   "quants": {
+    "BF16": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-BF16.gguf"
+     ],
+     "size": 55725521120,
+     "fit": "card+ram"
+    },
+    "Q8_0": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q8_0.gguf"
+     ],
+     "size": 29612982336,
+     "fit": "card+ram"
+    },
+    "UD-Q6_K_XL": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-Q6_K_XL.gguf"
+     ],
+     "size": 26245435936,
+     "fit": "card+ram"
+    },
+    "UD-Q5_K_XL": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf"
+     ],
+     "size": 21777060128,
+     "fit": "card"
+    },
+    "UD-Q5_K_L": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-Q5_K_L.gguf"
+     ],
+     "size": 19768552224,
+     "fit": "card"
+    },
+    "UD-Q5_K_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-Q5_K_M.gguf"
+     ],
+     "size": 19194299168,
+     "fit": "card"
+    },
+    "UD-Q4_K_XL": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+     ],
+     "size": 15686273120,
+     "fit": "card"
+    },
+    "UD-IQ4_XS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf"
+     ],
+     "size": 15678766368,
+     "fit": "card"
+    },
+    "UD-Q3_K_XL": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-Q3_K_XL.gguf"
+     ],
+     "size": 14115152160,
+     "fit": "card"
+    },
+    "UD-IQ3_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-IQ3_M.gguf"
+     ],
+     "size": 13354025248,
+     "fit": "card"
+    },
+    "UD-IQ3_XXS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-IQ3_XXS.gguf"
+     ],
+     "size": 13124419872,
+     "fit": "card"
+    },
+    "UD-Q2_K_XL": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-Q2_K_XL.gguf"
+     ],
+     "size": 12439331104,
+     "fit": "card"
+    },
+    "UD-IQ2_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-IQ2_M.gguf"
+     ],
+     "size": 12251578656,
+     "fit": "card"
+    },
+    "UD-IQ2_XS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-IQ2_XS.gguf"
+     ],
+     "size": 11508309792,
+     "fit": "card"
+    },
+    "UD-IQ2_XXS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf"
+     ],
+     "size": 10740580128,
+     "fit": "card"
+    },
+    "BF16 (dflash/dflash-Muse-Glimmer-1.5-30B-BF16.gguf)": {
+     "parts": [
+      "dflash/dflash-Muse-Glimmer-1.5-30B-BF16.gguf"
+     ],
+     "size": 5558099616,
+     "fit": "card"
+    },
+    "Q8_0 (dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf)": {
+     "parts": [
+      "dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"
+     ],
+     "size": 2959526912,
+     "fit": "card"
+    },
+    "Q4_K_M": {
+     "parts": [
+      "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+     ],
+     "size": 1883987232,
+     "fit": "card"
+    }
+   },
+   "mmproj": [
+    "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf",
+    "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+    "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf"
+   ],
+   "incomplete": [],
+   "other": [
+    "Muse-Glimmer-1.5-30B-NVFP4.gguf",
+    "dflash/dflash-Muse-Glimmer-1.5-30B-NVFP4.gguf"
+   ]
+  },
+  {
+   "id": "bartowski/Muse-Glimmer-1.5-30B-GGUF",
+   "sha": "3c3ccdaf7ac7a143554f67852ad2979e7ceb3733",
+   "abliterated": false,
+   "downloads": 9776,
+   "reference": "Q8_0",
+   "quants": {
+    "BF16 (Muse-Glimmer-1.5-30B-bf16/Muse-Glimmer-1.5-30B-bf16-00001-of-00002.gguf)": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-bf16/Muse-Glimmer-1.5-30B-bf16-00001-of-00002.gguf",
+      "Muse-Glimmer-1.5-30B-bf16/Muse-Glimmer-1.5-30B-bf16-00002-of-00002.gguf"
+     ],
+     "size": 55725535584,
+     "fit": "card+ram"
+    },
+    "Q8_0": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q8_0.gguf"
+     ],
+     "size": 29612982656,
+     "fit": "card+ram"
+    },
+    "Q6_K_L": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q6_K_L.gguf"
+     ],
+     "size": 24065845632,
+     "fit": "card+ram"
+    },
+    "Q6_K": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q6_K.gguf"
+     ],
+     "size": 23414442880,
+     "fit": "card"
+    },
+    "Q5_K_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q5_K_M.gguf"
+     ],
+     "size": 20105595520,
+     "fit": "card"
+    },
+    "Q5_K_S": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q5_K_S.gguf"
+     ],
+     "size": 19440714368,
+     "fit": "card"
+    },
+    "Q4_K_L": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q4_K_L.gguf"
+     ],
+     "size": 18304465280,
+     "fit": "card"
+    },
+    "Q4_1": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q4_1.gguf"
+     ],
+     "size": 17828231808,
+     "fit": "card"
+    },
+    "Q4_K_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+     ],
+     "size": 17306348160,
+     "fit": "card"
+    },
+    "Q4_K_S": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q4_K_S.gguf"
+     ],
+     "size": 16320967296,
+     "fit": "card"
+    },
+    "Q4_0": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q4_0.gguf"
+     ],
+     "size": 16265589376,
+     "fit": "card"
+    },
+    "IQ4_NL": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ4_NL.gguf"
+     ],
+     "size": 16238592640,
+     "fit": "card"
+    },
+    "IQ4_XS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ4_XS.gguf"
+     ],
+     "size": 15435120256,
+     "fit": "card"
+    },
+    "Q3_K_L": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q3_K_L.gguf"
+     ],
+     "size": 14782136704,
+     "fit": "card"
+    },
+    "Q3_K_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q3_K_M.gguf"
+     ],
+     "size": 13962543488,
+     "fit": "card"
+    },
+    "IQ3_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ3_M.gguf"
+     ],
+     "size": 13106262400,
+     "fit": "card"
+    },
+    "Q3_K_S": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q3_K_S.gguf"
+     ],
+     "size": 12789223808,
+     "fit": "card"
+    },
+    "IQ3_XS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ3_XS.gguf"
+     ],
+     "size": 12315050368,
+     "fit": "card"
+    },
+    "IQ3_XXS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ3_XXS.gguf"
+     ],
+     "size": 11546665088,
+     "fit": "card"
+    },
+    "Q2_K": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-Q2_K.gguf"
+     ],
+     "size": 11035604096,
+     "fit": "card"
+    },
+    "IQ2_M": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ2_M.gguf"
+     ],
+     "size": 10657503360,
+     "fit": "card"
+    },
+    "IQ2_S": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ2_S.gguf"
+     ],
+     "size": 10040039552,
+     "fit": "card"
+    },
+    "IQ2_XS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ2_XS.gguf"
+     ],
+     "size": 9582609280,
+     "fit": "card"
+    },
+    "IQ2_XXS": {
+     "parts": [
+      "Muse-Glimmer-1.5-30B-IQ2_XXS.gguf"
+     ],
+     "size": 8920843136,
+     "fit": "card"
+    },
+    "BF16": {
+     "parts": [
+      "dflash-Muse-Glimmer-1.5-30B-bf16.gguf"
+     ],
+     "size": 5558099712,
+     "fit": "card"
+    },
+    "Q8_0 (dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf)": {
+     "parts": [
+      "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"
+     ],
+     "size": 2959527008,
+     "fit": "card"
+    },
+    "Q4_0 (dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf)": {
+     "parts": [
+      "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf"
+     ],
+     "size": 1587678304,
+     "fit": "card"
+    }
+   },
+   "mmproj": [
+    "mmproj-Muse-Glimmer-1.5-30B-bf16.gguf",
+    "mmproj-Muse-Glimmer-1.5-30B-f16.gguf"
+   ],
+   "incomplete": [],
+   "other": [
+    "Muse-Glimmer-1.5-30B-imatrix.gguf"
+   ]
+  },
+  {
+   "id": "DevQuasar/meta-models.Muse-Glimmer-1.5-30B-GGUF",
+   "sha": "68200fd0681d78c2a749dd8a6ceec3bf423a65ed",
+   "abliterated": false,
+   "downloads": 877,
+   "reference": null,
+   "quants": {},
+   "mmproj": [
+    "mmproj-meta-models.Muse-Glimmer-1.5-30B.f16.gguf"
+   ],
+   "incomplete": [],
+   "other": [
+    "Q2_K/meta-models.Muse-Glimmer-1.5-30B.f16.gguf.Q2_K.gguf",
+    "Q3_K_M/meta-models.Muse-Glimmer-1.5-30B.f16.gguf.Q3_K_M.gguf",
+    "Q4_K_M/meta-models.Muse-Glimmer-1.5-30B.f16.gguf.Q4_K_M.gguf",
+    "Q6_K/meta-models.Muse-Glimmer-1.5-30B.f16.gguf.Q6_K.gguf",
+    "Q8_0/meta-models.Muse-Glimmer-1.5-30B.f16.gguf.Q8_0.gguf"
+   ]
+  }
+ ]
+}

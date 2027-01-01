@@ -1,0 +1,389 @@
+From dd46731056c8ac93b482c5daf4af80596c3a6b19 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 07:24:20 +0100
+Subject: [PATCH 34/36] tests: adversarial test-backend-ops cases for round 3's
+ fusion matchers
+
+The cases try to break the matchers of the conv replay (CONV_REPLAY and
+CONV_REPLAY_L2), the delta-net gate (GDN_GATE), the MoE expert sum with the
+hc_post and norm (MULTI_ADD_HC_POST_RMS_NORM_MUL) and the norm with the
+multi-section rotation (RMS_NORM_MUL_ROPE): offset and misaligned views,
+a window that is the new columns, a transposed copy or an add that is read
+again, a norm over the second half, over every other head or over all
+channels, T from 1 to 4096, frequency factors, three sequences, a view as
+the weights. The perf logger of the Vulkan backend says which cases take
+the fused path; those that must not fuse are in the lists and are right.
+
+Test code only: llama-server and the series 0027..0033 are unchanged.
+A strided kernel is not tested: the CPU reference of SSM_CONV reads
+c[i0 + i1*nc] and ignores the row stride, so the unfused Vulkan path
+differs from it in the same way (GGML_VK_DISABLE_FUSION=1 gives the same
+errors).
+---
+ tests/rv3_tests.inc        | 280 +++++++++++++++++++++++++++++++++++++
+ tests/test-backend-ops.cpp |  55 ++++++++
+ 2 files changed, 335 insertions(+)
+ create mode 100644 tests/rv3_tests.inc
+
+diff --git a/tests/rv3_tests.inc b/tests/rv3_tests.inc
+new file mode 100644
+index 0000000..8170c39
+--- /dev/null
++++ b/tests/rv3_tests.inc
+@@ -0,0 +1,280 @@
++// ===================== adversarial cases for round 3's matchers (conv replay, gdn gate, moe sum, norm + imrope) =====================
++// They try to break the matchers of round 3: strided and offset views, aliased operands, operands that are used again, shapes at
++// T = 1 and T > 1, a norm that does not start at channel 0, the multi-section rotation with frequency factors.
++
++static ggml_tensor * rv3_flat(ggml_context * ctx, ggml_tensor * t) {
++    return ggml_reshape_1d(ctx, ggml_is_contiguous(t) ? t : ggml_cont(ctx, t), ggml_nelements(t));
++}
++
++// CONCAT(window, x), TRANSPOSE, CONT, SSM_CONV, SILU (+ the L2 norm of some heads), with views for every operand
++struct test_rv3_conv_replay : public test_case {
++    const int64_t nr, n_t;
++    const int  win_pad;    // > 0: the window is a view of a wider tensor, offset by win_off channels
++    const int  win_off;
++    const int  x_off;      // channels in front of x in its projection (0: x starts the projection)
++    const int  kern_pad;   // > 0: the kernel is a view of a [4 + kern_pad, nr] tensor
++    const int  l2_mode;    // -1 none, 0 first half (the model), 1 second half, 2 every other head, 3 all channels, 4 first half scale_bias
++    const bool win_is_x;   // concat(x, x), n_t = 3
++    const int  extra;      // 0 none, 1 the transposed copy is also an output (must not fuse), 2 the silu also feeds a view that is output
++
++    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "RV3_CONV_REPLAY"; }
++    bool run_whole_graph() override { return true; }
++    double max_nmse_err() override { return 1e-7; }
++    std::string vars() override { return VARS_TO_STR9(nr, n_t, win_pad, win_off, x_off, kern_pad, l2_mode, win_is_x, extra); }
++
++    test_rv3_conv_replay(int64_t nr, int64_t n_t, int win_pad = 0, int win_off = 0, int x_off = 0, int kern_pad = 0, int l2_mode = -1,
++                         bool win_is_x = false, int extra = 0)
++        : nr(nr), n_t(n_t), win_pad(win_pad), win_off(win_off), x_off(x_off), kern_pad(kern_pad), l2_mode(l2_mode), win_is_x(win_is_x), extra(extra) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * win;
++        ggml_tensor * x;
++        if (win_is_x) {
++            x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, nr, 3, 1);
++            win = x;
++        } else {
++            if (win_pad > 0) {
++                ggml_tensor * wb = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nr + win_pad + win_off, 3);
++                win = ggml_view_3d(ctx, wb, nr, 3, 1, wb->nb[1], wb->nb[2], (size_t) win_off * sizeof(float));
++            } else {
++                win = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, nr, 3, 1);
++            }
++            ggml_tensor * proj = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, nr + x_off + 24, n_t);
++            x = ggml_view_3d(ctx, proj, nr, n_t, 1, proj->nb[1], proj->nb[2], (size_t) x_off * sizeof(float));
++        }
++        ggml_tensor * kern;
++        if (kern_pad > 0) {
++            ggml_tensor * kb = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4 + kern_pad, nr);
++            kern = ggml_view_2d(ctx, kb, 4, nr, kb->nb[1], 0);
++            if (mode == MODE_TEST) {
++                ggml_build_forward_expand(gf, kern); // the view is a node of the graph: in front of the chain, not between its nodes
++            }
++        } else {
++            kern = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4, nr);
++        }
++
++        ggml_tensor * cols = ggml_concat(ctx, win, x, 1);
++        ggml_tensor * tr   = ggml_transpose(ctx, cols);
++        ggml_tensor * conv_input = ggml_cont(ctx, tr);
++        ggml_tensor * out = ggml_silu(ctx, ggml_ssm_conv(ctx, conv_input, kern));
++        ggml_tensor * tail = ggml_view_3d(ctx, cols, nr, 3, 1, cols->nb[1], cols->nb[2], n_t * cols->nb[1]);
++        ggml_tensor * res = ggml_concat(ctx, ggml_reshape_1d(ctx, out, ggml_nelements(out)), ggml_reshape_1d(ctx, ggml_cont(ctx, tail), ggml_nelements(tail)), 0);
++        if (extra == 1) {
++            res = ggml_concat(ctx, res, ggml_reshape_1d(ctx, conv_input, ggml_nelements(conv_input)), 0);
++        }
++        if (extra == 2) {
++            ggml_tensor * v = ggml_view_2d(ctx, out, nr / 2, n_t, out->nb[1], (size_t) (nr / 2) * sizeof(float));
++            res = ggml_concat(ctx, res, ggml_reshape_1d(ctx, ggml_cont(ctx, v), (nr / 2) * n_t), 0);
++        }
++        if (l2_mode >= 0) {
++            ggml_tensor * qk;
++            if (l2_mode == 0 || l2_mode == 4) {
++                qk = ggml_view_4d(ctx, out, 128, nr / 2 / 128, n_t, 1, 128 * sizeof(float), out->nb[1], out->nb[2], 0);
++            } else if (l2_mode == 1) {
++                qk = ggml_view_4d(ctx, out, 128, nr / 2 / 128, n_t, 1, 128 * sizeof(float), out->nb[1], out->nb[2], (size_t) (nr / 2) * sizeof(float));
++            } else if (l2_mode == 2) {
++                qk = ggml_view_4d(ctx, out, 128, nr / 256, n_t, 1, 256 * sizeof(float), out->nb[1], out->nb[2], 0);
++            } else {
++                qk = ggml_view_4d(ctx, out, 128, nr / 128, n_t, 1, 128 * sizeof(float), out->nb[1], out->nb[2], 0);
++            }
++            ggml_tensor * nq = ggml_rms_norm(ctx, qk, 1e-6f);
++            nq = l2_mode == 4 ? ggml_scale_bias(ctx, nq, 0.0883883f, 0.25f) : ggml_scale(ctx, nq, 0.088388347648f);
++            res = ggml_concat(ctx, ggml_reshape_1d(ctx, ggml_is_contiguous(nq) ? nq : ggml_cont(ctx, nq), ggml_nelements(nq)), res, 0);
++        }
++        return res;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            init_tensor_uniform(t, -1.0f, 1.0f);
++        }
++    }
++};
++
++// ADD(alpha, dt), SOFTPLUS, MUL(a): alpha a strided view at an offset as in the model (beta | alpha of one projection), values that cross the softplus' threshold
++struct test_rv3_gdn_gate : public test_case {
++    const int64_t nh, nt;
++    const int  pad;        // channels behind alpha in its projection
++    const int  lead;       // channels in front of alpha (the model: nh channels of beta)
++    const int  extra;      // 0 none, 1 the ADD is also an output, 2 the softplus is also an output (neither may fuse)
++    const bool dt_is_alpha_row; // dt is a view of the first row of alpha's own projection
++
++    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "RV3_GDN_GATE"; }
++    bool run_whole_graph() override { return true; }
++    double max_nmse_err() override { return 1e-7; }
++    std::string vars() override { return VARS_TO_STR6(nh, nt, pad, lead, extra, dt_is_alpha_row); }
++
++    test_rv3_gdn_gate(int64_t nh, int64_t nt, int pad = 0, int lead = 0, int extra = 0, bool dt_is_alpha_row = false)
++        : nh(nh), nt(nt), pad(pad), lead(lead), extra(extra), dt_is_alpha_row(dt_is_alpha_row) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * proj = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, lead + nh + pad, nt);
++        ggml_tensor * alpha = ggml_view_2d(ctx, proj, nh, nt, proj->nb[1], (size_t) lead * sizeof(float));
++        ggml_tensor * dt;
++        if (dt_is_alpha_row) {
++            dt = ggml_view_1d(ctx, proj, nh, (size_t) lead * sizeof(float)); // the first token's row of alpha itself
++        } else {
++            dt = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, nh);
++        }
++        ggml_tensor * a  = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, nh);
++        ggml_tensor * s  = ggml_add(ctx, alpha, dt);
++        ggml_tensor * sp = ggml_softplus(ctx, s);
++        ggml_tensor * g  = ggml_mul(ctx, sp, a);
++        ggml_tensor * res = rv3_flat(ctx, g);
++        if (extra == 1) {
++            res = ggml_concat(ctx, res, rv3_flat(ctx, s), 0);
++        } else if (extra == 2) {
++            res = ggml_concat(ctx, res, rv3_flat(ctx, sp), 0);
++        }
++        return res;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            init_tensor_uniform(t, -26.0f, 26.0f); // x > 20 for a tenth of the values
++        }
++    }
++};
++
++// the sum of a MoE layer's experts and the shared expert into HC_POST + norm, with the operands that must stop the fusion
++struct test_rv3_moe_sum : public test_case {
++    const int64_t n_embd, n_tokens;
++    const int n_used;
++    const int variant; // 0 plain, 1 shared expert is the last slice of the experts' tensor, 2 x also read elsewhere, 3 a partial sum read elsewhere,
++                       // 4 descending views, 5 operands of the adds swapped, 6 the residual is a view of the experts' tensor, 7 weights of the norm are a slice of the experts' tensor
++    const bool consumer;
++
++    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "RV3_MOE_SUM"; }
++    bool run_whole_graph() override { return true; }
++    double max_nmse_err() override { return 5e-4; }
++    std::string vars() override { return VARS_TO_STR5(n_embd, n_tokens, n_used, variant, consumer); }
++
++    test_rv3_moe_sum(int64_t n_embd, int64_t n_tokens, int n_used, int variant, bool consumer = false)
++        : n_embd(n_embd), n_tokens(n_tokens), n_used(n_used), variant(variant), consumer(consumer) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        const int64_t hc = 4;
++        ggml_tensor * moe = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, n_used + 1, n_tokens);
++        std::vector<ggml_tensor *> views(n_used);
++        for (int k = 0; k < n_used; ++k) {
++            const int slot = variant == 4 ? n_used - 1 - k : k;
++            views[k] = ggml_view_2d(ctx, moe, n_embd, n_tokens, moe->nb[2], (size_t) slot * moe->nb[1]);
++            if (mode == MODE_TEST) {
++                ggml_build_forward_expand(gf, views[k]);
++            }
++        }
++        ggml_tensor * shexp = variant == 1 ? ggml_view_2d(ctx, moe, n_embd, n_tokens, moe->nb[2], (size_t) n_used * moe->nb[1])
++                                           : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_tokens);
++        ggml_tensor * acc = views[0];
++        ggml_tensor * partial = nullptr;
++        for (int k = 1; k < n_used; ++k) {
++            acc = variant == 5 ? ggml_add(ctx, views[k], acc) : ggml_add(ctx, acc, views[k]);
++            if (k == 3) {
++                partial = acc;
++            }
++            if (mode == MODE_TEST) {
++                ggml_build_forward_expand(gf, acc);
++            }
++        }
++        ggml_tensor * x = ggml_add(ctx, acc, shexp);
++        if (mode == MODE_TEST) {
++            ggml_build_forward_expand(gf, x);
++        }
++
++        ggml_tensor * residual;
++        if (variant == 6) {
++            // the residual of the hc_post is part of the experts' tensor: a view of a tensor the fused sum reads
++            residual = ggml_view_3d(ctx, moe, n_embd, hc, n_tokens, moe->nb[1], moe->nb[2], 0);
++        } else {
++            residual = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, hc, n_tokens);
++        }
++        ggml_tensor * post_in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hc, n_tokens);
++        ggml_tensor * post = ggml_scale(ctx, ggml_sigmoid(ctx, post_in), 2.0f);
++
++        ggml_tensor * h = ggml_dsv4_hc_post(ctx, x, residual, post, nullptr);
++        ggml_tensor * w = variant == 7 ? ggml_view_2d(ctx, moe, n_embd, hc, moe->nb[1], 0) : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, hc);
++        ggml_tensor * n = ggml_mul(ctx, ggml_rms_norm(ctx, h, 1e-6f), w);
++        ggml_tensor * out = ggml_add(ctx, n, h);
++        ggml_tensor * res = rv3_flat(ctx, out);
++        if (variant == 2) {
++            res = ggml_concat(ctx, res, rv3_flat(ctx, ggml_scale(ctx, x, 0.5f)), 0);
++        }
++        if (variant == 3) {
++            res = ggml_concat(ctx, res, rv3_flat(ctx, ggml_scale(ctx, partial, 0.5f)), 0);
++        }
++        if (consumer) {
++            ggml_tensor * W = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, n_embd * hc, 260);
++            ggml_tensor * y = ggml_mul_mat(ctx, W, ggml_reshape_2d(ctx, n, n_embd * hc, n_tokens));
++            res = ggml_concat(ctx, res, rv3_flat(ctx, y), 0);
++        }
++        return res;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            init_tensor_uniform(t, -0.5f, 0.5f);
++        }
++    }
++};
++
++// RMS_NORM, MUL, ROPE (IMROPE / MROPE, a part of the channels rotated, frequency factors, YaRN) on [head_dim, heads, tokens] with several sequences
++struct test_rv3_norm_imrope : public test_case {
++    const int64_t head_dim, heads, T, n_seq;
++    const int  mode_rope;
++    const int  n_dims;
++    const bool ff;       // frequency factors
++    const bool yarn;
++    const bool view_in;  // the norm reads a view of a wider tensor (must not fuse: not contiguous)
++    const int  sec_kind; // 0 the model's split, 1 {pairs,0,0,0}, 2 {0,p/2,p/2,0}
++
++    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "RV3_NORM_IMROPE"; }
++    bool run_whole_graph() override { return true; }
++    double max_nmse_err() override { return head_dim >= 256 ? 5e-6 : 1e-6; }
++    std::string vars() override { return VARS_TO_STR9(head_dim, heads, T, n_seq, mode_rope, n_dims, ff, yarn, view_in) + "," + VAR_TO_STR(sec_kind); }
++
++    test_rv3_norm_imrope(int64_t head_dim, int64_t heads, int64_t T, int n_seq, int mode_rope, int n_dims, bool ff, bool yarn, bool view_in = false, int sec_kind = 0)
++        : head_dim(head_dim), heads(heads), T(T), n_seq(n_seq), mode_rope(mode_rope), n_dims(n_dims), ff(ff), yarn(yarn), view_in(view_in), sec_kind(sec_kind) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * a;
++        if (view_in) {
++            ggml_tensor * wide = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, head_dim * 2, heads, T);
++            a = ggml_view_3d(ctx, wide, head_dim, heads, T, wide->nb[1], wide->nb[2], 0);
++        } else {
++            a = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, head_dim, heads, T, n_seq);
++        }
++        ggml_tensor * w = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, head_dim);
++        a = ggml_mul(ctx, ggml_rms_norm(ctx, a, 1e-6f), w);
++        ggml_tensor * pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, T * 4);
++        ggml_tensor * fft = ff ? ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n_dims / 2) : nullptr;
++        const int pairs = n_dims / 2;
++        int sections[4];
++        if (sec_kind == 1) {
++            sections[0] = pairs; sections[1] = 0; sections[2] = 0; sections[3] = 0;
++        } else if (sec_kind == 2) {
++            sections[0] = 0; sections[1] = pairs / 2; sections[2] = pairs - pairs / 2; sections[3] = 0;
++        } else {
++            sections[0] = pairs - 2 * (pairs / 3); sections[1] = pairs / 3; sections[2] = pairs / 3; sections[3] = 0;
++        }
++        const int n_ctx_orig = yarn ? 4096 : 0;
++        a = ggml_rope_multi(ctx, a, pos, fft, n_dims, sections, mode_rope, n_ctx_orig, yarn ? 1000000.0f : 10000.0f,
++                            yarn ? 1.0f / 256 : 1.0f, yarn ? 1.0f : 0.0f, 1.0f, 32.0f, 1.0f);
++        return a;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            if (t->type == GGML_TYPE_I32) {
++                std::vector<int32_t> data(ggml_nelements(t));
++                for (size_t i = 0; i < data.size(); i++) {
++                    data[i] = rand() % 512;
++                }
++                ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
++            } else if (ff && t->ne[0] == n_dims / 2 && ggml_n_dims(t) == 1) {
++                init_tensor_uniform(t, 0.5f, 2.0f);
++            } else {
++                init_tensor_uniform(t);
++            }
++        }
++    }
++};
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 62c83c4..08e2f9c 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -4866,6 +4866,8 @@ struct test_moe_sum_hc_post_norm : public test_case {
+     }
+ };
+ 
++#include "rv3_tests.inc"
++
+ // GGML_OP_ADD + GGML_OP_UNARY(SILU|SIGMOID|SOFTPLUS) + GGML_OP_MUL with the ADD's bias and
+ // the MUL's scale broadcast over dim 0: the delta-net alpha gate, softplus(alpha + dt) * a_coeff.
+ struct test_add_unary_mul : public test_case {
+@@ -12533,6 +12535,59 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_moe_sum_hc_post_norm(2048, 2, 8, false, true));   // the weights are h: not fused
+     test_cases.emplace_back(new test_moe_sum_hc_post_norm(2048, 2, 6));                // 6 adds: not fused
+     test_cases.emplace_back(new test_moe_sum_hc_post_norm(1024, 2));                   // rows of 1024: not fused
++    // ===================== adversarial cases for round 3's matchers (tests/rv3_tests.inc) =====================
++    for (int64_t T : {1, 2, 3, 17}) {
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 64, 32, 32, 0, -1));
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 64, 32, 32, 0, 0));
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 32, 0, 0));
++    }
++    for (int64_t T : {2, 17}) {
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 5, 0, -1));      // x at 20 bytes: misaligned, must fall back
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 7, 5, 0, 0, -1));      // window at 20 bytes
++        // (a strided kernel, kern_pad > 0, is not in the list: the CPU reference of SSM_CONV reads c[i0 + i1*nc], it ignores the row stride)
++        for (int m : {1, 2, 3, 4}) {
++            test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 0, 0, m));
++        }
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 0, 0, -1, false, 1)); // the transposed copy is read again
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 0, 0, 0, false, 1));
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 0, 0, 0, false, 2));
++    }
++    test_cases.emplace_back(new test_rv3_conv_replay(8192, 3, 0, 0, 0, 0, -1, true));    // window and new columns are one tensor
++    test_cases.emplace_back(new test_rv3_conv_replay(8192, 3, 0, 0, 0, 0, 0, true));
++    test_cases.emplace_back(new test_rv3_conv_replay(384, 2, 0, 0, 0, 0, 3));
++    for (int64_t T : {256, 300}) {
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 0, 0, -1));
++        test_cases.emplace_back(new test_rv3_conv_replay(8192, T, 0, 0, 0, 0, 0));
++    }
++    for (int64_t T : {1, 2, 3, 17, 256, 4096}) {
++        test_cases.emplace_back(new test_rv3_gdn_gate(32, T, 0, 32));
++        test_cases.emplace_back(new test_rv3_gdn_gate(32, T, 7, 0));
++    }
++    test_cases.emplace_back(new test_rv3_gdn_gate(48, 5, 0, 48));
++    for (int e : {1, 2}) {
++        test_cases.emplace_back(new test_rv3_gdn_gate(32, 2, 0, 32, e));
++        test_cases.emplace_back(new test_rv3_gdn_gate(32, 1, 0, 32, e));
++    }
++    test_cases.emplace_back(new test_rv3_gdn_gate(32, 1, 0, 32, 0, true));
++    test_cases.emplace_back(new test_rv3_gdn_gate(32, 2, 0, 32, 0, true));
++    for (int v = 0; v <= 7; ++v) {
++        for (int64_t T : {1, 2}) {
++            test_cases.emplace_back(new test_rv3_moe_sum(2048, T, 8, v));
++        }
++        test_cases.emplace_back(new test_rv3_moe_sum(2048, 2, 8, v, true));
++    }
++    for (int mode : {GGML_ROPE_TYPE_MROPE, GGML_ROPE_TYPE_IMROPE}) {
++        for (int64_t T : {1, 2, 17}) {
++            for (int ff = 0; ff < 2; ++ff) {
++                test_cases.emplace_back(new test_rv3_norm_imrope(256, 16, T, 1, mode, 64, ff, false));
++                test_cases.emplace_back(new test_rv3_norm_imrope(128, 4, T, 1, mode, 128, ff, false));
++                test_cases.emplace_back(new test_rv3_norm_imrope(256, 2, T, 3, mode, 256, ff, true));
++                test_cases.emplace_back(new test_rv3_norm_imrope(256, 4, T, 1, mode, 64, ff, true, false, 1));
++                test_cases.emplace_back(new test_rv3_norm_imrope(256, 4, T, 1, mode, 64, ff, false, false, 2));
++            }
++            test_cases.emplace_back(new test_rv3_norm_imrope(256, 4, T, 1, mode, 64, false, false, true));  // a view: must not fuse
++        }
++    }
+     test_cases.emplace_back(new test_mul_mat_scale(GGML_TYPE_Q8_0, 260, 1, 8192));
+     test_cases.emplace_back(new test_mul_mat_scale(GGML_TYPE_Q8_0, 260, 2, 8192, 0.5f));
+ 
+-- 
+2.56.0
+

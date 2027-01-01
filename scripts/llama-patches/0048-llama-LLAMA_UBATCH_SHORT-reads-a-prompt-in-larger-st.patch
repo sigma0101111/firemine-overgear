@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 23:23:14 +0100
+Subject: [PATCH] llama: LLAMA_UBATCH_SHORT reads a prompt in larger steps
+ while the context in use is short
+
+The compute buffers are reserved for a step of n_ubatch tokens at the whole context, and what a step needs grows with its tokens
+times the cells in use. While few cells are in use a larger step fits the buffers that are already there.
+LLAMA_UBATCH_SHORT=<step>:<cells>[,...] names each larger step and the most cells for it; the largest that fits the cells in use is
+taken, n_ubatch past the last one. Up to how many cells a step fits is the caller's to know. Without the variable nothing changes.
+
+It pays where a step has a fixed cost: with a MoE model whose experts are in host memory, every expert that a step uses is
+copied to the card once a step, whatever its tokens.
+
+- Only the context of the model itself takes it: the buffers of a drafter grow with the step whatever the context in use.
+- The memory (sliding windows, recurrent states) is sized for the largest step.
+- The server ends the reading of a prompt 4 + n_ubatch tokens and 4 tokens before its end, for its checkpoints: it now asks
+  llama_n_ubatch_at() for the step at the prompt's length. With n_ubatch a prompt of 1,888 tokens was read as 1372 | 512 | 4,
+  three times the fixed cost, in place of 1884 | 4.
+
+A step of another size sums in another order, so an answer may differ from that of n_ubatch as it does between two values of -ub.
+At the same step the answers are the same to the byte: -ub 2048 -c 131072 against LLAMA_UBATCH_SHORT=2048:131072 -c 131072, four
+prompts of 105 to 1,888 tokens on DeepSeek-V4.1-Flash UD-IQ1_S.
+---
+ include/llama.h                 |  2 ++
+ src/llama-context.cpp           | 54 ++++++++++++++++++++++++++++++++-
+ src/llama-context.h             |  8 +++++
+ src/llama-cparams.h             |  1 +
+ src/llama-model.cpp             | 14 ++++-----
+ tools/server/server-context.cpp |  9 ++++--
+ 6 files changed, 77 insertions(+), 11 deletions(-)
+
+diff --git a/include/llama.h b/include/llama.h
+index 9cc17a8..301092d 100644
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -586,6 +586,8 @@ extern "C" {
+     LLAMA_API uint32_t llama_n_ctx_seq  (const struct llama_context * ctx);
+     LLAMA_API uint32_t llama_n_batch    (const struct llama_context * ctx);
+     LLAMA_API uint32_t llama_n_ubatch   (const struct llama_context * ctx);
++    // firemine: the step a prompt is read in while n_cells of the context are in use: n_ubatch, or a larger one of LLAMA_UBATCH_SHORT
++    LLAMA_API uint32_t llama_n_ubatch_at(const struct llama_context * ctx, uint32_t n_cells);
+     LLAMA_API uint32_t llama_n_seq_max  (const struct llama_context * ctx);
+     LLAMA_API uint32_t llama_n_rs_seq   (const struct llama_context * ctx);
+ 
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 8de28ed..cf06320 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -320,6 +320,27 @@ llama_context::llama_context(
+ 
+     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
+ 
++    // firemine: LLAMA_UBATCH_SHORT=<step>:<cells>[,...], only for the context of the model itself: a drafter's buffers grow with the step whatever
++    // the context in use
++    cparams.n_ubatch_short = cparams.n_ubatch;
++    if (const char * value = getenv("LLAMA_UBATCH_SHORT")) {
++        if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && params.ctx_other == nullptr) {
++            unsigned step = 0;
++            unsigned cells = 0;
++            int n_read = 0;
++            for (const char * p = value; *p; p += n_read + (p[n_read] == ',')) {
++                if (sscanf(p, "%u:%u%n", &step, &cells, &n_read) != 2 || (p[n_read] != '\0' && p[n_read] != ',')) {
++                    throw std::runtime_error(format("LLAMA_UBATCH_SHORT=%s is not <step>:<cells>[,...]", value));
++                }
++                if (step <= cparams.n_ubatch || step > cparams.n_batch) {
++                    throw std::runtime_error(format("LLAMA_UBATCH_SHORT: a step of %u tokens is not between n_ubatch = %u and n_batch = %u", step, cparams.n_ubatch, cparams.n_batch));
++                }
++                ubatch_short.push_back({ step, cells });
++                cparams.n_ubatch_short = std::max(cparams.n_ubatch_short, step);
++            }
++        }
++    }
++
+     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
+     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
+             cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
+@@ -415,6 +436,9 @@ llama_context::llama_context(
+     LLAMA_LOG_INFO("%s: n_ctx_seq             = %u\n",   __func__, cparams.n_ctx_seq);
+     LLAMA_LOG_INFO("%s: n_batch               = %u\n",   __func__, cparams.n_batch);
+     LLAMA_LOG_INFO("%s: n_ubatch              = %u\n",   __func__, cparams.n_ubatch);
++    for (const auto & [step, cells] : ubatch_short) {
++        LLAMA_LOG_INFO("%s: n_ubatch              = %u while at most %u cells are in use\n", __func__, step, cells);
++    }
+     LLAMA_LOG_INFO("%s: causal_attn           = %d\n",   __func__, cparams.causal_attn);
+     LLAMA_LOG_INFO("%s: flash_attn            = %s\n",   __func__, llama_flash_attn_type_name(params.flash_attn_type));
+     LLAMA_LOG_INFO("%s: kv_unified            = %s\n",   __func__, cparams.kv_unified ? "true" : "false");
+@@ -995,6 +1019,30 @@ uint32_t llama_context::n_ubatch() const {
+     return cparams.n_ubatch;
+ }
+ 
++uint32_t llama_context::n_ubatch_now(uint32_t n_tokens) const {
++    if (ubatch_short.empty() || !memory) {
++        return cparams.n_ubatch;
++    }
++
++    uint64_t n_used = n_tokens;
++    for (uint32_t s = 0; s < cparams.n_seq_max; ++s) {
++        n_used += std::max<int64_t>(0, (int64_t) memory->seq_pos_max(s) + 1);
++    }
++
++    return n_ubatch_at(n_used);
++}
++
++uint32_t llama_context::n_ubatch_at(uint64_t n_cells) const {
++    uint32_t res = cparams.n_ubatch;
++    for (const auto & [step, cells] : ubatch_short) {
++        if (n_cells <= cells) {
++            res = std::max(res, step);
++        }
++    }
++
++    return res;
++}
++
+ uint32_t llama_context::n_seq_max() const {
+     return cparams.n_seq_max;
+ }
+@@ -2278,7 +2326,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+     llama_memory_context_ptr mctx;
+ 
+     while (true) {
+-        mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all);
++        mctx = memory->init_batch(*balloc, n_ubatch_now(n_tokens_all), embd_all);
+         if (!mctx) {
+             return -2;
+         }
+@@ -4656,6 +4704,10 @@ uint32_t llama_n_ubatch(const llama_context * ctx) {
+     return ctx->n_ubatch();
+ }
+ 
++uint32_t llama_n_ubatch_at(const llama_context * ctx, uint32_t n_cells) {
++    return ctx->n_ubatch_at(n_cells);
++}
++
+ uint32_t llama_n_seq_max(const llama_context * ctx) {
+     return ctx->n_seq_max();
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index e7ababe..5a8cbed 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -69,6 +69,12 @@ struct llama_context {
+     uint32_t n_ctx_seq() const;
+     uint32_t n_batch()   const;
+     uint32_t n_ubatch()  const;
++
++    // firemine: the reading step for a batch of n_tokens with the context as it is now, n_ubatch or a larger one of ubatch_short. The compute
++    // buffers are reserved for n_ubatch tokens at the whole context: (tokens of the step) x (a + b x (cells in use)) bytes, so a larger step
++    // fits them while the context in use is short. Up to how many cells is the caller's to know
++    uint32_t n_ubatch_now(uint32_t n_tokens) const;
++    uint32_t n_ubatch_at(uint64_t n_cells) const;
+     uint32_t n_seq_max() const;
+ 
+     uint32_t n_threads()       const;
+@@ -350,6 +356,8 @@ private:
+     llama_memory_ptr memory;
+     llama_moe_cache_ptr moe_cache;
+ 
++    std::vector<std::pair<uint32_t, uint32_t>> ubatch_short; // firemine: LLAMA_UBATCH_SHORT, see n_ubatch_now()
++
+     // decode output (2-dimensional array: [n_outputs][n_vocab])
+     buffer_view<float> logits = {nullptr, 0};
+ 
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index d1e7e12..1408045 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -12,6 +12,7 @@ struct llama_cparams {
+     uint32_t n_ctx_seq;       // context for a single sequence
+     uint32_t n_batch;
+     uint32_t n_ubatch;
++    uint32_t n_ubatch_short;  // firemine: the largest reading step while the context in use is short, see llama_context::n_ubatch_now()
+     uint32_t n_seq_max;
+     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
+     bool     rs_replay;       // roll back by replaying kept tokens instead of keeping n_rs_seq snapshots
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 4e63f5f..51f735a 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3400,7 +3400,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+-                            cparams.n_ubatch,
++                            cparams.n_ubatch_short,
+                             filter_mla,
+                             filter_lid,
+                             nullptr);
+@@ -3427,7 +3427,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+-                            cparams.n_ubatch,
++                            cparams.n_ubatch_short,
+                             nullptr,
+                             filter_mtp,
+                             nullptr,
+@@ -3444,7 +3444,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+-                            cparams.n_ubatch,
++                            cparams.n_ubatch_short,
+                             cparams.n_rs_seq,
+                             nullptr,
+                             nullptr);
+@@ -3467,7 +3467,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             cparams.kv_unified,
+                             cparams.n_ctx_seq,
+                             cparams.n_seq_max,
+-                            cparams.n_ubatch,
++                            cparams.n_ubatch_short,
+                             nullptr,
+                             nullptr,
+                             nullptr,
+@@ -3568,7 +3568,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             /* attn_v_trans      */ !cparams.flash_attn,
+                             /* attn_swa_full     */ params.swa_full,
+                             /* attn_kv_size      */ cparams.n_ctx_seq,
+-                            /* attn_n_ubatch     */ cparams.n_ubatch,
++                            /* attn_n_ubatch     */ cparams.n_ubatch_short,
+                             /* recurrent_type_r  */ GGML_TYPE_F32,
+                             /* recurrent_type_s  */ GGML_TYPE_F32,
+                             /* recurrent_rs_size */ std::max((uint32_t) 1, cparams.n_seq_max),
+@@ -3673,7 +3673,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                                     cparams.kv_unified,
+                                     cparams.n_ctx_seq,
+                                     cparams.n_seq_max,
+-                                    cparams.n_ubatch,
++                                    cparams.n_ubatch_short,
+                                     mem_other,
+                                     filter,
+                                     reuse,
+@@ -3690,7 +3690,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                                     cparams.kv_unified,
+                                     cparams.n_ctx_seq,
+                                     cparams.n_seq_max,
+-                                    cparams.n_ubatch,
++                                    cparams.n_ubatch_short,
+                                     nullptr,
+                                     filter,
+                                     reuse,
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index d6be656..83d2104 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -4438,6 +4438,9 @@ private:
+ 
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+ 
++                    // firemine: the step that the end of the prompt is read in
++                    const int32_t n_ubatch_end = llama_n_ubatch_at(ctx_tgt, slot.task->n_tokens());
++
+                     // add prompt tokens for processing in the current batch
+                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
+                         // get next token to process
+@@ -4487,11 +4490,11 @@ private:
+ 
+                         // process the last few tokens of the prompt separately in order to allow for a checkpoint to be created.
+                         // create checkpoints that many tokens before the end of the prompt:
+-                        //  - 4 + n_ubatch
++                        //  - 4 + n_ubatch_end
+                         //  - 4
+                         // ref: https://github.com/ggml-org/llama.cpp/pull/20288
+                         if (do_checkpoint) {
+-                            static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
++                            const int checkpoint_offsets[] = {4 + n_ubatch_end, 4};
+ 
+                             bool should_break = false;
+                             for (int offset : checkpoint_offsets) {
+@@ -4512,7 +4515,7 @@ private:
+ 
+                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
+ 
+-                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
++                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch_end;
+ 
+                     const bool is_user_start = spans.is_user_start(n_tokens_start);
+                     const bool is_last_user_message = n_tokens_start == last_user_pos;

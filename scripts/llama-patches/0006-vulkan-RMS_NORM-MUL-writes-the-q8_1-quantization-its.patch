@@ -1,0 +1,283 @@
+From d29341598c8a333cf084dcfceef6c31aa0714d0b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 17:55:09 +0100
+Subject: [PATCH 6/8] vulkan: RMS_NORM+MUL writes the q8_1 quantization its
+ MMVQ mat-vecs read
+
+An MMVQ mat-vec quantizes its src1 into prealloc_y first, a dispatch and a barrier.
+When an MMVQ mat-vec among the next nodes reads the result of a fused RMS_NORM+MUL
+(the attention and post-attention norms), rms_norm_mul_q8_f32 also writes that
+quantization into prealloc_y and marks it as done, with quantize_q8_1.comp's x4
+layout and arithmetic: the row goes through shared memory and blocks of 8
+invocations quantize 4 consecutive values each. The mat-vecs reuse it for a view
+or reshape of the same tensor (ggml_vk_same_data compares the base tensor, not
+only the address, which the allocator reuses).
+
+Ported to 1579b025: there are three rms_norm_mul_q8 pipelines (pipeline_rms_norm_mul_q8,
+128, 256 and 512 threads by row length as the rms_norm_mul they replace), built in the
+subgroup-reduction variant when rms_norm is, so the sum of squares is the one of the
+unfused norm. The conditions on the mat-vec that reads the result follow upstream's
+quantize_y now (integer_dot_signed, the src1 precision policy, and
+ggml_vk_mul_mat_vec_max_cols), and the dispatch sets prealloc_y_need_sync so that no
+later write of prealloc_y overtakes it.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |  2 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 98 ++++++++++++++++++-
+ .../ggml-vulkan/vulkan-shaders/rms_norm.comp  | 42 ++++++++
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |  1 +
+ 4 files changed, 138 insertions(+), 5 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 31725c1..c541275 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -952,6 +952,8 @@ struct vk_device_struct {
+     std::array<vk_pipeline, 3> pipeline_rms_norm[2][2];
+     // RMS_NORM fused with a SCALE (fp32 only), by row length
+     std::array<vk_pipeline, 3> pipeline_rms_norm_scale;
++    // RMS_NORM+MUL (fp32 only) that also writes the q8_1 quantization of its result, by row length
++    std::array<vk_pipeline, 3> pipeline_rms_norm_mul_q8;
+     // [src/dst 0=fp32,1=bf16][residual 0=fp32,1=bf16][post mul]
+     std::array<vk_pipeline, 3> pipeline_rms_norm_mul_add[2][2][2];
+     vk_pipeline pipeline_rms_norm_mul_add_partials_f32;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index effd31c..c05d2f8 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3903,6 +3903,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         ggml_vk_create_pipeline2(device, device->pipeline_rms_norm[1][0][i], "rms_norm_bf16" + suffix, RMS_SHADER(rms_norm_bf16), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 0, 0, block_size, rms_unroll}, 1, true, rms_subgroups);
+         ggml_vk_create_pipeline2(device, device->pipeline_rms_norm[1][1][i], "rms_norm_mul_bf16" + suffix, RMS_SHADER(rms_norm_bf16), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 1, 0, block_size, rms_unroll}, 1, true, rms_subgroups);
+         ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_scale[i], "rms_norm_scale_f32" + suffix, RMS_SHADER(rms_norm_f32), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 0, 0, block_size, rms_unroll, 1}, 1, true, rms_subgroups);
++        if (device->subgroup_clustered && device->subgroup_shuffle && device->subgroup_require_full_support) {
++            ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_mul_q8[i], "rms_norm_mul_q8_f32" + suffix, RMS_SHADER(rms_norm_q8_f32), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 1, 0, block_size, rms_unroll}, 1, true, true);
++        }
+         for (uint32_t pm : {0, 1}) {
+             const std::string name = pm ? "rms_norm_mul_add_mul" : "rms_norm_mul_add";
+             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_mul_add[0][0][pm][i], name + "_f32" + suffix, RMS_SHADER(rms_norm_mul_add_f32), "main", 5, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 1, pm, block_size, rms_unroll}, 1, true, rms_subgroups);
+@@ -7462,6 +7465,21 @@ vk_pipeline ggml_vk_get_quantize_pipeline(ggml_backend_vk_context * ctx, ggml_ty
+     }
+ }
+ 
++// Whether a and b hold the same contiguous data of one tensor: the tensor itself, or a view or reshape of it. The
++// address alone is not enough: the allocator gives a dead tensor's memory to a later one of the same size.
++static bool ggml_vk_same_data(const ggml_tensor * a, const ggml_tensor * b) {
++    if (a == b) {
++        return true;
++    }
++    if (!a || !b) {
++        return false;
++    }
++    const ggml_tensor * base_a = a->view_src ? a->view_src : a;
++    const ggml_tensor * base_b = b->view_src ? b->view_src : b;
++    return base_a == base_b && a->data == b->data && a->type == b->type &&
++           ggml_nelements(a) == ggml_nelements(b) && ggml_is_contiguous(a) && ggml_is_contiguous(b);
++}
++
+ void ggml_vk_quantize_q8_1(ggml_backend_vk_context * ctx, vk_context& subctx, const vk_subbuffer & in, const vk_subbuffer & out, uint32_t ne) {
+     VK_LOG_DEBUG("ggml_vk_quantize_q8_1(" << "buffer in size=" << in.buffer->size << ", buffer out size=" << out.buffer->size << ", " << ne << ")");
+ 
+@@ -7755,7 +7773,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
+     }
+     if (quantize_y) {
+         if (ctx->prealloc_y_last_pipeline_used != to_q8_1.get() ||
+-            ctx->prealloc_y_last_tensor_used != src1 ||
++            !ggml_vk_same_data(ctx->prealloc_y_last_tensor_used, src1) ||
+             ctx->prealloc_y_last_k_padded) {
+             if (ctx->prealloc_y_need_sync) {
+                 ggml_vk_sync_buffers(ctx, subctx);
+@@ -8055,7 +8073,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     }
+     if (quantize_y) {
+         if (ctx->prealloc_y_last_pipeline_used != to_q8_1.get() ||
+-            ctx->prealloc_y_last_tensor_used != src1 ||
++            !ggml_vk_same_data(ctx->prealloc_y_last_tensor_used, src1) ||
+             ctx->prealloc_y_last_k_padded) {
+             if (ctx->prealloc_y_need_sync) {
+                 ggml_vk_sync_buffers(ctx, subctx);
+@@ -8980,7 +8998,7 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     }
+     if (quantize_y) {
+         if (ctx->prealloc_y_last_pipeline_used != to_q8_1.get() ||
+-            ctx->prealloc_y_last_tensor_used != src1 ||
++            !ggml_vk_same_data(ctx->prealloc_y_last_tensor_used, src1) ||
+             ctx->prealloc_y_last_k_padded) {
+             if (ctx->prealloc_y_need_sync) {
+                 ggml_vk_sync_buffers(ctx, subctx);
+@@ -9184,7 +9202,7 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
+     }
+     if (quantize_y) {
+         if (ctx->prealloc_y_last_pipeline_used != to_q8_1.get() ||
+-            ctx->prealloc_y_last_tensor_used != src1 ||
++            !ggml_vk_same_data(ctx->prealloc_y_last_tensor_used, src1) ||
+             ctx->prealloc_y_last_k_padded) {
+             if (ctx->prealloc_y_need_sync) {
+                 ggml_vk_sync_buffers(ctx, subctx);
+@@ -12875,6 +12893,50 @@ static vk_op_rope_push_constants ggml_vk_make_rope_constants(const ggml_tensor *
+     return rope;
+ }
+ 
++// Whether one of the next nodes is a mat-vec that reads the RMS_NORM's result through MMVQ, which would quantize it
++// into prealloc_y first: rms_norm_mul_q8 then writes that quantization itself, and the mat-vec finds it there
++// (prealloc_y_last_tensor_used), so its quantize dispatch and barrier go away. The quantization is
++// quantize_q8_1.comp's, so the mat-vec reads the same bytes either way.
++static bool ggml_vk_rms_norm_feeds_mmvq(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph, int node_idx, const ggml_tensor * dst) {
++    if (!ctx->device->pipeline_rms_norm_mul_q8[2] || !ctx->device->integer_dot_signed || ctx->prealloc_y == nullptr ||
++        dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(dst) || dst->ne[0] % 128 != 0 || dst->ne[0] > 4096) {
++        return false;
++    }
++    const uint64_t q8_size = ggml_nelements(dst) * ggml_type_size(GGML_TYPE_Q8_1) / ggml_blck_size(GGML_TYPE_Q8_1);
++    if (ctx->prealloc_y->size < q8_size) {
++        return false;
++    }
++    for (int j = node_idx + 1; j < std::min(cgraph->n_nodes, node_idx + 48); ++j) {
++        const ggml_tensor * node = cgraph->nodes[j];
++        if ((node->op != GGML_OP_MUL_MAT && node->op != GGML_OP_MUL_MAT_ID) || !ggml_vk_same_data(node->src[1], dst)) {
++            continue;
++        }
++        const ggml_tensor * src0 = node->src[0];
++        const ggml_tensor * src1 = node->src[1];
++        if (!ggml_is_quantized(src0->type) || src1->type != GGML_TYPE_F32 || !ggml_is_contiguous(src1) || (ggml_nelements(src1) % 4) != 0) {
++            continue;
++        }
++        // the conditions under which ggml_vk_mul_mat_vec_q_f16 and ggml_vk_mul_mat_vec_id_q_f16 set quantize_y
++        if (!ggml_vk_src1_prec_allows_q8(node)) {
++            continue;
++        }
++        if (node->op == GGML_OP_MUL_MAT) {
++            const bool mat_vec = node->ne[1] == 1 || (node->ne[1] <= ggml_vk_mul_mat_vec_max_cols(ctx->device) && src1->ne[2] * src1->ne[3] == 1);
++            // and only when a q8_1 mat-vec exists for the weight type: without one the consumer falls back to f16 and the
++            // quantization written here would never be read
++            if (mat_vec && ggml_vk_should_use_mmvq(ctx->device, src0->ne[1], src1->ne[1], src0->ne[0], src0->type) &&
++                ggml_vk_get_dequantize_mul_mat_vec(ctx, src0->type, GGML_TYPE_Q8_1, src1->ne[1], node->ne[0], src0->ne[0]) != nullptr) {
++                return true;
++            }
++        } else if (ggml_vk_use_mul_mat_vec_id(cgraph, j) &&
++                   ggml_vk_should_use_mmvq(ctx->device, src0->ne[1], src1->ne[2], src0->ne[0], src0->type) &&
++                   ggml_vk_get_dequantize_mul_mat_vec_id(ctx, src0->type, GGML_TYPE_Q8_1, node->ne[0], src0->ne[0]) != nullptr) {
++            return true;
++        }
++    }
++    return false;
++}
++
+ static void ggml_vk_rms_norm_finish(ggml_backend_vk_context * ctx, const ggml_tensor * src0) {
+     if (ctx->do_add_rms_partials_offset_calculation) {
+         ctx->prealloc_size_add_rms_partials_offset += ggml_vk_rms_partials_size(ctx, src0);
+@@ -13073,7 +13135,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+     } else {
+         GGML_ASSERT(ctx->fused_rms_norm_mode == RMS_NORM_MUL || ctx->fused_rms_norm_mode == RMS_NORM_SCALE ||
+                     ctx->fused_rms_norm_mode == RMS_NORM_COUNT);
+-        ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_RMS_NORM, std::move(bin));
++        if (ctx->fused_rms_norm_mode == RMS_NORM_MUL && !ctx->do_add_rms_partials && src1->ne[0] == src0->ne[0] &&
++            ggml_vk_rms_norm_feeds_mmvq(ctx, cgraph, node_idx, dst)) {
++            vk_pipeline pipeline = ggml_vk_rms_norm_pipeline(ctx->device->pipeline_rms_norm_mul_q8, src0->ne[0]);
++            init_pushconst_tensor_offsets(ctx, bin, src0, src1, nullptr, nullptr, dst);
++            if (ctx->prealloc_y_need_sync) {
++                ggml_vk_sync_buffers(ctx, subctx);
++            }
++            ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
++            ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
++                {
++                    ggml_vk_tensor_subbuffer(ctx, src0, true),
++                    ggml_vk_tensor_subbuffer(ctx, src1, true),
++                    ggml_vk_tensor_subbuffer(ctx, dst, true),
++                    vk_subbuffer{ ctx->prealloc_y, 0, ctx->prealloc_y->size },
++                }, bin, {
++                    (uint32_t)src0->ne[1],
++                    std::min((uint32_t)src0->ne[2], ctx->device->properties.limits.maxComputeWorkGroupCount[1]),
++                    std::min((uint32_t)src0->ne[3], ctx->device->properties.limits.maxComputeWorkGroupCount[2]),
++                });
++            ctx->prealloc_y_last_pipeline_used = ggml_vk_get_quantize_pipeline(ctx, GGML_TYPE_Q8_1).get();
++            ctx->prealloc_y_last_tensor_used = dst;
++            ctx->prealloc_y_last_k_padded = false;
++            // whatever writes prealloc_y next, a quantization of another tensor included, waits for this dispatch
++            ctx->prealloc_y_need_sync = true;
++        } else {
++            ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_RMS_NORM, std::move(bin));
++        }
+     }
+ 
+     ggml_vk_rms_norm_finish(ctx, src0);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+index 9e65875..550629b 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+@@ -48,6 +48,19 @@ layout (binding = 4) readonly buffer E {float data_e[];};
+ 
+ layout (binding = 3) readonly buffer I {uvec2 data_i[];};
+ 
++#elif RMS_NORM_Q8_1
++
++// The result also quantized for the MMVQ mat-vecs that read it, in quantize_q8_1.comp's x4 layout and with its
++// arithmetic (4 consecutive values per invocation, blocks of 8 invocations), so they skip their own quantize dispatch
++// and its barrier. The row goes through shared memory because the norm spreads a row's values over the invocations
++// with a stride. Needs rows of a multiple of 128 up to Q8_MAX_COLS and full subgroups.
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_KHR_shader_subgroup_clustered : require
++layout (binding = 3) writeonly buffer Q {block_q8_1_x4 data_q[];};
++
++#define Q8_MAX_COLS 4096
++shared float qsh[Q8_MAX_COLS];
++
+ #endif
+ 
+ layout (constant_id = 1) const bool do_multiply = false;
+@@ -59,6 +72,29 @@ layout (constant_id = 2) const bool do_post_multiply = false;
+ 
+ shared FLOAT_TYPE sumsh[BLOCK_SIZE];
+ 
++#if RMS_NORM_Q8_1
++// row_e: the row's first element in the flattened tensor
++void quantize_row_q8_1(const uint row_e, const uint ncols, const uint tid) {
++    barrier();
++    for (uint v = tid; v < ncols / 4; v += BLOCK_SIZE) {
++        vec4 vals = vec4(qsh[4*v], qsh[4*v + 1], qsh[4*v + 2], qsh[4*v + 3]);
++        const vec4 abs_vals = abs(vals);
++        const float amax = subgroupClusteredMax(max(max(abs_vals.x, abs_vals.y), max(abs_vals.z, abs_vals.w)), 8);
++        const float d = amax / 127.0;
++        const float d_inv = d != 0.0 ? 1.0 / d : 0.0;
++        vals = round(vals * d_inv);
++        const uint e4 = row_e / 4 + v; // vec4 index in the tensor
++        const uint ib = e4 / 8;        // 32-value block
++        data_q[ib / 4].qs[(ib % 4) * 8 + e4 % 8] = pack32(i8vec4(round(vals)));
++        const float sum = subgroupClusteredAdd(vals.x + vals.y + vals.z + vals.w, 8);
++        if (e4 % 8 == 0) {
++            data_q[ib / 4].ds[ib % 4] = f16vec2(vec2(d, sum * d));
++        }
++    }
++    barrier();
++}
++#endif
++
+ void rms_norm(uint num_iters) {
+     const uint ncols     = p.ne00;
+     const uint nrows     = gl_NumWorkGroups.x;
+@@ -177,7 +213,13 @@ void rms_norm(uint num_iters) {
+                         }
+ #endif
+                         data_d[d_offset + col] = FLOAT_TO_D(value);
++#if RMS_NORM_Q8_1
++                        qsh[col] = float(value);
++#endif
+                     }
++#if RMS_NORM_Q8_1
++                    quantize_row_q8_1(d_offset - get_doffset(), ncols, tid);
++#endif
+                 }
+             } else {
+                 [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index a905b7c..afcf3fa 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -889,6 +889,7 @@ void process_shaders() {
+         const auto rms_dict = merge_maps(base_dict, {{"A_TYPE", "float"}, {"B_TYPE", "float"}, {"C_TYPE", "float"}, {"D_TYPE", "float"}, {"USE_SUBGROUP_ADD", use_subgroups ? "1" : "0"}});
+         const auto rms_bf16_dict = merge_maps(base_dict, {{"A_TYPE", "uint16_t"}, {"B_TYPE", "float"}, {"C_TYPE", "float"}, {"D_TYPE", "uint16_t"}, {"DATA_A_BF16", "1"}, {"DATA_D_BF16", "1"}, {"USE_SUBGROUP_ADD", use_subgroups ? "1" : "0"}});
+         string_to_spv("rms_norm_f32" + suffix, "rms_norm.comp", rms_dict);
++        string_to_spv("rms_norm_q8_f32" + suffix, "rms_norm.comp", merge_maps(rms_dict, {{"RMS_NORM_Q8_1", "1"}}));
+         string_to_spv("rms_norm_bf16" + suffix, "rms_norm.comp", rms_bf16_dict);
+         string_to_spv("rms_norm_mul_add_f32" + suffix, "rms_norm.comp", merge_maps(rms_dict, {{"RMS_NORM_ADD_FUSION", "1"}}));
+         string_to_spv("rms_norm_mul_add_bf16_f32" + suffix, "rms_norm.comp", merge_maps(rms_bf16_dict, {{"RMS_NORM_ADD_FUSION", "1"}}));
+-- 
+2.56.0
+

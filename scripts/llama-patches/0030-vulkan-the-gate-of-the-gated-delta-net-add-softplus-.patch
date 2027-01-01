@@ -1,0 +1,301 @@
+From 12bd54d0448f32379d8028d4fcc89d9e5eb6e48a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 00:53:30 +0100
+Subject: [PATCH 30/36] vulkan: the gate of the gated delta net (add, softplus,
+ mul) in one dispatch
+
+softplus(alpha + dt) * a, one value per head and token, was ADD, then
+UNARY(SOFTPLUS) + MUL (two stages). gdn_gate.comp does the three with
+unary.comp's softplus (x > 20 ? x : log1p(exp(x))). The builder puts the gate's
+nodes, and the beta_alpha mat-vec they read, into the graph before the
+convolution, so that they follow each other and run beside the qkv|z
+projection instead of after the convolution.
+
+T = 2 verification graph: 1745 -> 1715 dispatches, 1018 -> 988 barriers.
+Answers, logprobs and draft counts identical with the old arm;
+test-backend-ops -o ADD_SOFTPLUS_MUL (upstream's cases, which the SYCL fusion
+has) 10/10: 4 take this path (f32, the bias and the factor one value per head),
+the others must not fuse.
+---
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |  6 ++
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      | 11 +++
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 79 ++++++++++++++++++-
+ .../ggml-vulkan/vulkan-shaders/gdn_gate.comp  | 33 ++++++++
+ .../vulkan-shaders/vulkan-shaders-gen.cpp     |  1 +
+ src/models/qwen4exp.cpp                       |  2 +
+ 6 files changed, 130 insertions(+), 2 deletions(-)
+ create mode 100644 ggml/src/ggml-vulkan/vulkan-shaders/gdn_gate.comp
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index 2c50b9a..2091b27 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -865,6 +865,12 @@ struct vk_op_ssm_conv_replay_push_constants {
+     uint32_t nbw1; uint32_t nbx1; uint32_t nbk1; uint32_t nbc1; uint32_t nbd1;
+ };
+ 
++// gdn_gate.comp: the strides are in elements
++struct vk_op_gdn_gate_push_constants {
++    uint32_t n_head; uint32_t n_t;
++    uint32_t nba1; uint32_t nbd1;
++};
++
+ struct vk_op_ssm_conv_push_constants {
+     uint32_t nb01, nb02;
+     uint32_t nb11;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 1ed6646..3fc0be9 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -647,6 +647,14 @@ static constexpr std::initializer_list<std::array<int, 3>> conv_replay_edges {
+     { 4, 0, 3 }, // silu->src[0]      == ssm_conv
+ };
+ 
++// the gate of a gated delta net (qwen4exp): softplus(alpha + dt) * a
++static constexpr std::initializer_list<ggml_op> gdn_gate_pattern { GGML_OP_ADD, GGML_OP_UNARY, GGML_OP_MUL };
++
++static constexpr std::initializer_list<std::array<int, 3>> gdn_gate_edges {
++    { 1, 0, 0 }, // softplus->src[0] == add
++    { 2, 0, 1 }, // mul->src[0]      == softplus
++};
++
+ // the adds of the sum of a MoE layer's experts and shared expert (qwen4exp) in front of that pattern (ggml_vk_moe_sum_hc_post_at)
+ static constexpr int GGML_VK_MOE_SUM_ADDS = 8;
+ 
+@@ -1036,6 +1044,8 @@ struct vk_device_struct {
+     vk_pipeline pipeline_rms_norm_hc_post;
+     // CONCAT of the conv history window and the new columns, its transposed copy, SSM_CONV and SILU (rs_replay), d_conv = 4
+     vk_pipeline pipeline_ssm_conv_replay;
++    // ADD of a bias, SOFTPLUS and MUL by a factor, both per head (the gate of a gated delta net), f32
++    vk_pipeline pipeline_gdn_gate;
+     // the same, with the sum of a MoE layer's experts and its shared expert (a MULTI_ADD of 9 terms) in place of the block's output
+     vk_pipeline pipeline_rms_norm_hc_post_sum;
+     // RMS_NORM + MUL + the output gate of the gated delta net (SIGMOID of z, MUL) for rows of 128, with the optional q8_1 quantization
+@@ -1479,6 +1489,7 @@ struct ggml_backend_vk_context {
+     // with fused_hc_post_rms_norm: the 8 ADDs of the MoE sum come first (rms_norm_hc_post_sum)
+     bool fused_moe_sum {};
+     bool fused_conv_replay {};
++    bool fused_gdn_gate {};
+     // RMS_NORM, MUL, SIGMOID, MUL (ggml_vk_can_fuse_rms_norm_gate)
+     bool fused_rms_norm_gate {};
+     // GATED_DELTA_NET fused with the CPY of its state into the recurrent cache: that CPY, and every such CPY of
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index f4b3349..ea60dc8 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4573,6 +4573,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+ 
+     ggml_vk_create_pipeline(device, device->pipeline_ssm_conv_f32,           "ssm_conv_f32",           ssm_conv_f32_len, ssm_conv_f32_data, "main", 4, sizeof(vk_op_ssm_conv_push_constants), {32, 16, 1}, {32, 16, 0, 0}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_ssm_conv_replay, "ssm_conv_replay_f32", ssm_conv_replay_f32_len, ssm_conv_replay_f32_data, "main", 5, sizeof(vk_op_ssm_conv_replay_push_constants), {32, 16, 1}, {32, 16}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_gdn_gate, "gdn_gate_f32", gdn_gate_f32_len, gdn_gate_f32_data, "main", 4, sizeof(vk_op_gdn_gate_push_constants), {64, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_ssm_conv_silu_f32,      "ssm_conv_silu_f32",      ssm_conv_f32_len, ssm_conv_f32_data, "main", 4, sizeof(vk_op_ssm_conv_push_constants), {32, 16, 1}, {32, 16, 0, 1}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_ssm_conv_bias_silu_f32, "ssm_conv_bias_silu_f32", ssm_conv_f32_len, ssm_conv_f32_data, "main", 4, sizeof(vk_op_ssm_conv_push_constants), {32, 16, 1}, {32, 16, 1, 1}, 1);
+ 
+@@ -12691,6 +12692,24 @@ static void ggml_vk_conv_replay(ggml_backend_vk_context * ctx, vk_context& subct
+         pc, { pc.nr, pc.n_t, 1 });
+ }
+ 
++// ADD, SOFTPLUS, MUL in one dispatch (gdn_gate.comp)
++static void ggml_vk_gdn_gate(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    const ggml_tensor * add = cgraph->nodes[node_idx];
++    ggml_tensor *       mul = cgraph->nodes[node_idx + 2];
++    const ggml_tensor * alpha = add->src[0];
++    const ggml_tensor * dt    = add->src[1];
++    const ggml_tensor * a     = mul->src[1];
++
++    vk_pipeline pipeline = ctx->device->pipeline_gdn_gate;
++    vk_op_gdn_gate_push_constants pc = { (uint32_t)alpha->ne[0], (uint32_t)alpha->ne[1], ggml_vk_nb_elem(alpha, 1), ggml_vk_nb_elem(mul, 1) };
++
++    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
++    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
++        { ggml_vk_tensor_subbuffer(ctx, alpha, true), ggml_vk_tensor_subbuffer(ctx, dt, true), ggml_vk_tensor_subbuffer(ctx, a, true),
++          ggml_vk_tensor_subbuffer(ctx, mul, true) },
++        pc, { pc.n_head * pc.n_t, 1, 1 });
++}
++
+ static void ggml_vk_op_f32_opt_step_adamw(ggml_backend_vk_context * ctx, vk_context& subctx, ggml_tensor * dst, const vk_op_push_constants&& pc) {
+     const ggml_tensor * x = dst->src[0];
+     const ggml_tensor * g = dst->src[1];
+@@ -14648,7 +14667,7 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+     ggml_tensor * src2 = node->src[2];
+     ggml_tensor * src3 = node->src[3];
+ 
+-    if (node->op == GGML_OP_ADD && !ctx->fused_moe_sum) {
++    if (node->op == GGML_OP_ADD && !ctx->fused_moe_sum && !ctx->fused_gdn_gate) {
+         int next_node_idx = node_idx + 1 + ctx->num_additional_fused_ops;
+         if (next_node_idx < cgraph->n_nodes &&
+             cgraph->nodes[next_node_idx]->op == GGML_OP_RMS_NORM &&
+@@ -14822,7 +14841,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+ 
+         break;
+     case GGML_OP_ADD:
+-        if (ctx->fused_moe_sum) {
++        if (ctx->fused_gdn_gate) {
++            ggml_vk_gdn_gate(ctx, compute_ctx, cgraph, node_idx);
++        } else if (ctx->fused_moe_sum) {
+             ggml_vk_hc_post_rms_norm(ctx, compute_ctx, cgraph, node_idx + GGML_VK_MOE_SUM_ADDS, node_idx);
+         } else if (ctx->num_additional_fused_ops) {
+             ggml_vk_multi_add(ctx, compute_ctx, cgraph, node_idx);
+@@ -16298,6 +16319,46 @@ static bool ggml_vk_can_fuse_conv_replay(const ggml_backend_vk_context * ctx, co
+     return true;
+ }
+ 
++// gdn_gate_pattern in f32: alpha [n_head, n_t] (strided rows), the bias and the factor one value per head, none of them a node of the group
++static bool ggml_vk_can_fuse_gdn_gate(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    if (!ctx->device->pipeline_gdn_gate || !ggml_can_fuse_subgraph(cgraph, node_idx, gdn_gate_pattern, { node_idx + 2 }) ||
++        !ggml_check_edges(cgraph, node_idx, gdn_gate_edges)) {
++        return false;
++    }
++    const ggml_tensor * add   = cgraph->nodes[node_idx];
++    const ggml_tensor * unary = cgraph->nodes[node_idx + 1];
++    const ggml_tensor * mul   = cgraph->nodes[node_idx + 2];
++    if (ggml_get_unary_op(unary) != GGML_UNARY_OP_SOFTPLUS) {
++        return false;
++    }
++    const ggml_tensor * alpha = add->src[0];
++    const ggml_tensor * dt    = add->src[1];
++    const ggml_tensor * a     = mul->src[1];
++    for (int k = 0; k < 3; ++k) {
++        const ggml_tensor * n = cgraph->nodes[node_idx + k];
++        if (alpha == n || dt == n || a == n) {
++            return false;
++        }
++    }
++    const int64_t nh = alpha->ne[0];
++    const int64_t nt = alpha->ne[1];
++    if (alpha->type != GGML_TYPE_F32 || dt->type != GGML_TYPE_F32 || a->type != GGML_TYPE_F32 || add->type != GGML_TYPE_F32 ||
++        unary->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 ||
++        alpha->ne[2] != 1 || alpha->ne[3] != 1 || alpha->nb[0] != sizeof(float) || alpha->nb[1] % sizeof(float) != 0 ||
++        dt->ne[0] != nh || dt->ne[1] != 1 || dt->ne[2] != 1 || dt->ne[3] != 1 || !ggml_is_contiguous(dt) ||
++        a->ne[0] != nh || a->ne[1] != 1 || a->ne[2] != 1 || a->ne[3] != 1 || !ggml_is_contiguous(a) ||
++        mul->src[0] != unary || mul->ne[0] != nh || mul->ne[1] != nt || mul->ne[2] != 1 || mul->ne[3] != 1 ||
++        mul->nb[0] != sizeof(float) || mul->nb[1] % sizeof(float) != 0 || nh * nt > (int64_t) 64 * ctx->device->properties.limits.maxComputeWorkGroupCount[0]) {
++        return false;
++    }
++    for (const ggml_tensor * t : { alpha, dt, a, mul }) {
++        if (t->buffer == nullptr || get_misalign_bytes(ctx, t) != 0) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ static bool ggml_vk_is_empty_node(const ggml_tensor * node) {
+     return node->op == GGML_OP_NONE || node->op == GGML_OP_RESHAPE || node->op == GGML_OP_TRANSPOSE || node->op == GGML_OP_VIEW || node->op == GGML_OP_PERMUTE;
+ }
+@@ -17352,6 +17413,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_hc_post_rms_norm = false;
+         ctx->fused_moe_sum = false;
+         ctx->fused_conv_replay = false;
++        ctx->fused_gdn_gate = false;
+         ctx->fused_silu_rows = false;
+         ctx->fused_rms_norm_gate = false;
+         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+@@ -17373,6 +17435,11 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->num_additional_fused_ops = num_adds - 1;
+                 fusion_string = "MULTI_ADD";
+                 std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, true);
++            } else if (ggml_vk_can_fuse_gdn_gate(ctx, cgraph, i)) {
++                ctx->num_additional_fused_ops = gdn_gate_pattern.size() - 1;
++                ctx->fused_gdn_gate = true;
++                fusion_string = "GDN_GATE";
++                std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
+             } else if (ggml_vk_can_fuse_conv_replay(ctx, cgraph, i)) {
+                 ctx->num_additional_fused_ops = conv_replay_pattern.size() - 1;
+                 ctx->fused_conv_replay = true;
+@@ -17668,6 +17735,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_hc_post_rms_norm = false;
+                 ctx->fused_moe_sum = false;
+                 ctx->fused_conv_replay = false;
++                ctx->fused_gdn_gate = false;
+                 ctx->fused_silu_rows = false;
+                 ctx->fused_rms_norm_gate = false;
+                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+@@ -17942,6 +18010,12 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+             keep_pattern(rms_norm_mul_sigmoid_mul_pattern);
+             continue;
+         }
++        if (match_pattern(gdn_gate_pattern, first_unused) && ggml_check_edges(graph, first_unused, gdn_gate_edges) &&
++            ggml_get_unary_op(graph->nodes[first_unused + 1]) == GGML_UNARY_OP_SOFTPLUS) {
++            add_pattern_alloc_deps(gdn_gate_pattern, first_unused + (int) gdn_gate_pattern.size() - 1);
++            keep_pattern(gdn_gate_pattern);
++            continue;
++        }
+         if (match_pattern(conv_replay_pattern, first_unused) && ggml_check_edges(graph, first_unused, conv_replay_edges)) {
+             add_pattern_alloc_deps(conv_replay_pattern, first_unused + (int) conv_replay_pattern.size() - 1);
+             keep_pattern(conv_replay_pattern);
+@@ -18055,6 +18129,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 match_pattern(hc_post_sigmoid_gate_rms_norm_pattern, j) ||
+                 ggml_vk_moe_sum_hc_post_at(graph, j, &used) >= 0 ||
+                 (match_pattern(conv_replay_pattern, j) && ggml_check_edges(graph, j, conv_replay_edges)) ||
++                (match_pattern(gdn_gate_pattern, j) && ggml_check_edges(graph, j, gdn_gate_edges) && ggml_get_unary_op(graph->nodes[j + 1]) == GGML_UNARY_OP_SOFTPLUS) ||
+                 match_pattern(rms_norm_mul_sigmoid_mul_pattern, j)) {
+                 continue;
+             }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/gdn_gate.comp b/ggml/src/ggml-vulkan/vulkan-shaders/gdn_gate.comp
+new file mode 100644
+index 0000000..bfe9ec5
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/gdn_gate.comp
+@@ -0,0 +1,33 @@
++#version 450
++
++#include "types.glsl"
++#include "utils.glsl"
++
++// The gate of a gated delta net layer, softplus(alpha + dt) * a, as the three nodes ADD, SOFTPLUS and MUL compute it:
++// the bias dt and the factor a hold one value per head and are broadcast over the tokens; alpha is [n_head, n_t], its rows
++// nba1 apart. One dispatch instead of two stages (add.comp, then unary.comp's UNARY_MUL_FUSION with softplus: x > 20 ? x : log1p(exp(x))).
++
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++layout(binding = 0) readonly buffer Alpha { float alpha[]; };
++layout(binding = 1) readonly buffer Dt    { float dt[]; };
++layout(binding = 2) readonly buffer A     { float ssm_a[]; };
++layout(binding = 3) writeonly buffer Dst  { float dst[]; };
++
++layout(push_constant) uniform PushConstants {
++    uint n_head; uint n_t;
++    uint nba1; uint nbd1;
++};
++
++void main() {
++    const uint idx = gl_GlobalInvocationID.x;
++    if (idx >= n_head * n_t) {
++        return;
++    }
++    const uint h = idx % n_head;
++    const uint t = idx / n_head;
++
++    const float x = alpha[t * nba1 + h] + dt[h];
++    const float y = (x > 20.0f) ? x : log1p(exp(x));
++    dst[t * nbd1 + h] = y * ssm_a[h];
++}
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 355b2ff..c94fc6e 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -1119,6 +1119,7 @@ void process_shaders() {
+     string_to_spv("dsv4_hc_pre_f32",  "dsv4_hc_pre.comp",  {});
+     string_to_spv("rms_norm_hc_post_f32", "rms_norm_hc_post.comp", {});
+     string_to_spv("ssm_conv_replay_f32", "ssm_conv_replay.comp", {});
++    string_to_spv("gdn_gate_f32", "gdn_gate.comp", {});
+     string_to_spv("rms_norm_hc_post_sum_f32", "rms_norm_hc_post.comp", {{"MOE_SUM", "1"}});
+     string_to_spv("rms_norm_gate_f32", "rms_norm_gate.comp", {});
+     string_to_spv("dsv4_hc_pre_q8_f32", "dsv4_hc_pre.comp", {{"Q8_1", "1"}});
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 4bad0b0..b5adde5 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1188,6 +1188,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+ 
+     ggml_tensor * gate = ggml_mul(ctx0, alpha_softplus, model.layers[il].ssm_a);  // -A_log.exp() * softplus
+     cb(gate, "gate", il);
++    // the three nodes of the gate follow each other in the graph (a backend can make one node of them)
++    ggml_build_forward_expand(gf, gate);
+ 
+     gate = ggml_reshape_4d(ctx0, gate, 1, num_v_heads, n_seq_tokens, n_seqs);
+ 
+-- 
+2.56.0
+

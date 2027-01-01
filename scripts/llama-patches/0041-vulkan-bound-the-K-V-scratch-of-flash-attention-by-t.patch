@@ -1,0 +1,448 @@
+From 6448c9349817702644cccbefb864adc207d83dda Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 02:08:49 +0100
+Subject: [PATCH] vulkan: bound the K/V scratch of flash attention by the
+ memory left
+
+The f16 scratch that flash attention dequantizes (or copies) K/V into is as large as the K/V in use: 1 KiB a cell for two
+K/V heads of 128, a GiB at 1,048,576 cells. It is allocated while a context fills, so no memory plan counts it, and it was
+allocated again at the exact size for every micro-batch of a long prompt. On a card that a model and its context nearly
+fill (1,389 MiB of 24,560 left at 1,048,576 tokens) it could push other buffers into system memory, which costs far more
+than it gives.
+
+- The scratch grows only while the device keeps 384 MiB free, by the driver's memory budget, which counts what every
+  process holds. Past that the node reads K/V in place, as it did before the scratch existed, and the log says so once.
+  GGML_VK_FA_SCRATCH_RESERVE_MIB, read when the device is created, sets another reserve; one that nothing satisfies turns the
+  scratch off, and a value that is no whole number is refused with a warning (384 stay).
+- It grows in steps of 64 MiB, never past what the whole cache takes, and the last step takes the room that is left: 16
+  growths over 1,048,576 cells in place of 2,048. Each one waits for the GPU.
+- The smaller scratch is freed before the larger one is allocated, because both together may not fit. The driver may give its
+  memory back a moment later, so the node asks for 100 ms at most whether the larger one leaves the reserve free. When it does not
+  (the kernel is late, another program took the memory) the size is worked out again from what is free then. When that is less than
+  the node needs, nothing is allocated: the node reads K/V in place, the log says the size wanted and the size free, and the next
+  node asks again, without a wait. Other operators that grow the same buffer do not wait.
+- A driver that refuses the allocation all the same is one more reason to read K/V in place, with a line in the log. The size of the
+  buffer is written only once the buffer is there. Every graph begins by allocating the buffers that are smaller than their size: a
+  size that a refusal leaves behind would fail not one request but every one after it, short ones and steps too, until the driver
+  gives that memory.
+
+With 1,389 MiB left the scratch reaches 1,005 MiB, 1,029,120 cells; the last 2 % of that context are read as before.
+
+The new tests: q4_0 K/V with the strides of a cache, a graph whose nodes read a growing cache, and the masks that llama.cpp makes
+for a prompt, 0 and -inf, where nearly every tile is wholly visible or wholly masked and the flipped shader reads no mask: a window
+of 2,048 in its ring of 2,560 cells, full layers of 8,704, 39,168 and 294,912 cells, one with peaked logits. The others draw the
+mask at random, and have about one tile of these kinds in a node. The limit of these cases is 5e-5: with the 5e-4 of the others, 9
+wrong cells of 39,168 pass. It asks for a shader that adds up in f32, as those with cooperative matrices do; the scalar one adds up in
+f16 and is 8e-4 off on the full layer of 39,168 cells with a flat softmax.
+
+Evidence on a Radeon RX 7900 XTX (RADV):
+- right against the CPU backend: 94 attention cases with the strides of a cache, 294,912 cells (a scratch of 288 MiB, staged by the
+  backend's own choice), 98 of these cases with K/V read in place (these three before the refused allocation was handled), and the
+  masks of a prompt with K/V loaded directly and staged;
+- a graph whose nodes read 8,192, 81,920 and 131,072 cells of one cache: the scratch is 64 and then 128 MiB; with a reserve that
+  nothing satisfies there is none, and one line in the log; with 104 MiB of room it is 64, then 89 MiB (all that was left), and the
+  last node reads K/V in place. In a first run the driver's reading at the third node was still 64 MiB short, the size of the
+  scratch destroyed at the second: the memory does come back late;
+- a layer between the backend and the driver that refuses every allocation of 1 MiB or more: 9 attention nodes and 5 steps of one
+  row have the bits of the pin, which reads K/V in place, and with memory again those of the scratch. With the 128 MiB of the
+  graph above refused twice, its scratch keeps its 64 and the result is right.
+
+Without a GPU:
+- the functions of the scratch against a mocked device, 100 checks: a prompt of 1,048,576 tokens with 1,389 MiB free ends with 384
+  MiB left; memory that comes back late, in part or never; a driver that refuses; values of the variable that are no number;
+- on lavapipe, which runs the scalar shader, the 32 q4_0 cases with the strides of a cache, with the scratch and in place;
+- there too, a driver that refuses the scratch of 128 MiB: the nodes read K/V in place and the result is right. Not handled, the
+  refusal throws out of the graph, and out of every graph after it while the memory is missing;
+- llama-server on lavapipe with a tiny model, prompts of 1,533 and 3,067 tokens: the same log-probabilities, digit for digit, with
+  the scratch and in place.
+
+Limits: which chunks are read in place depends on the memory left, so past that depth two runs may differ by rounding. The
+reserve also holds for f16, bf16 and q8_0 K/V, whose scratch had none. Only this scratch can be done without: the other buffers of
+a node, the partial results of attention among them, are allocated as before, and one that the driver refuses throws as in the pin.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h |   1 +
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp     | 133 +++++++++++++++++++--
+ tests/test-backend-ops.cpp               | 142 +++++++++++++++++++++++
+ 3 files changed, 264 insertions(+), 12 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index daea447..419608a 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -836,6 +836,7 @@ struct vk_device_struct {
+     bool add_rms_fusion;
+     uint32_t partials_binding_alignment;
+     uint32_t max_nodes_per_submit;
++    uint64_t fa_scratch_reserve_mib;
+ 
+     bool shader_64b_indexing;
+ 
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 09eaf44..e0b1378 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -1,5 +1,7 @@
+ #include "ggml-vulkan-common.h"
+ 
++#include <charconv>
++
+ #define GGML_COMMON_DECL_CPP
+ #define GGML_COMMON_IMPL_CPP
+ #include "ggml-common.h"
+@@ -4884,6 +4886,23 @@ static bool ggml_vk_has_rebar(const vk::PhysicalDevice & physical_device) {
+ 
+ static void ggml_vk_device_start_keepalive(vk_device& device);
+ 
++// The device memory in MiB that the K/V scratch of flash attention leaves free
++static uint64_t ggml_vk_fa_scratch_reserve_mib() {
++    uint64_t reserve_mib = 384;
++    const char * env = getenv("GGML_VK_FA_SCRATCH_RESERVE_MIB");
++    if (env != nullptr) {
++        const char * end = env + strlen(env);
++        uint64_t value = 0;
++        const std::from_chars_result res = std::from_chars(env, end, value);
++        if (res.ec == std::errc() && res.ptr == end) {
++            reserve_mib = value;
++        } else {
++            GGML_LOG_WARN("ggml_vulkan: GGML_VK_FA_SCRATCH_RESERVE_MIB=\"%s\" is not a whole number of MiB, %llu are kept free\n", env, (unsigned long long) reserve_mib);
++        }
++    }
++    return reserve_mib;
++}
++
+ vk_device ggml_vk_get_device(size_t idx) {
+     VK_LOG_DEBUG("ggml_vk_get_device(" << idx << ")");
+ 
+@@ -5184,6 +5203,8 @@ vk_device ggml_vk_get_device(size_t idx) {
+             device->max_nodes_per_submit = std::max(max_nodes_per_submit, 1u);
+         }
+ 
++        device->fa_scratch_reserve_mib = ggml_vk_fa_scratch_reserve_mib();
++
+         const bool force_disable_f16 = getenv("GGML_VK_DISABLE_F16") != nullptr;
+ 
+         device->fp16 = !force_disable_f16 && fp16_storage && fp16_compute;
+@@ -9632,6 +9653,100 @@ static bool ggml_vk_flash_attn_cm2_bias_stage_shmem_support(const vk_device& dev
+     return uint64_t(bias_sh) + iq_shmem + device->coopmat2_reserved_shmem <= device->properties.limits.maxComputeSharedMemorySize;
+ }
+ 
++// Submits the work recorded so far and waits for it: a buffer that it uses is about to be replaced
++static void ggml_vk_finish_recorded_work(ggml_backend_vk_context * ctx, vk_context & subctx) {
++    ggml_vk_ctx_end(subctx);
++    ggml_vk_submit(subctx, {});
++    ctx->submit_pending = true;
++    ggml_vk_synchronize(ctx);
++    GGML_ASSERT(ctx->compute_ctx.expired());
++    ggml_vk_ctx_begin(ctx->device, subctx);
++    ctx->compute_ctx = subctx;
++}
++
++// The size to give prealloc_x for a flash attention K/V scratch of `needed` bytes, more than it holds; 0 when the device has no room for it.
++// The scratch is the K/V in use as f16: it grows as a context fills (1 KiB a cell for two K/V heads of 128) and no memory plan counts it.
++// So it grows only while fa_scratch_reserve_mib stay free on the device, and in steps, because each growth waits for the GPU.
++// `full` is what the whole cache would take: no step goes past it.
++static uint64_t ggml_vk_fa_kv_scratch_size(const ggml_backend_vk_context * ctx, uint64_t needed, uint64_t full) {
++    static constexpr uint64_t MiB = 1024 * 1024;
++    const uint64_t reserve_mib = ctx->device->fa_scratch_reserve_mib;
++    const uint64_t held = ctx->prealloc_size_x;
++
++    size_t free, total;
++    ggml_backend_vk_get_device_memory((int) ctx->device->idx, &free, &total);
++
++    // the buffer that is held is freed before the larger one is allocated
++    const uint64_t have_mib = (free + held) / MiB;
++    const uint64_t room = have_mib > reserve_mib ? (have_mib - reserve_mib) * MiB : 0;
++    const uint64_t size = std::min({ ROUNDUP_POW2(needed, 64 * MiB), std::max(full, needed), room,
++                                     ctx->device->max_buffer_size, ctx->device->max_memory_allocation_size });
++    if (size >= needed) {
++        return size;
++    }
++
++    static std::once_flag logged;
++    std::call_once(logged, [&] {
++        GGML_LOG_WARN("ggml_vulkan: flash attention reads quantized or strided K/V in place, which is slower: a scratch of %.0f MiB (%.0f held) would leave less than %llu MiB of the %.0f MiB free on %s\n",
++                      needed / 1048576.0, held / 1048576.0, (unsigned long long) reserve_mib, free / 1048576.0, ctx->device->name.c_str());
++    });
++    return 0;
++}
++
++// Makes prealloc_x hold a flash attention K/V scratch of `needed` bytes. False when the device has no room for it or refuses it: K/V are then read in place.
++static bool ggml_vk_fa_reserve_kv_scratch(ggml_backend_vk_context * ctx, vk_context & subctx, uint64_t needed, uint64_t full) {
++    if (needed <= ctx->prealloc_size_x) {
++        return true;
++    }
++    uint64_t size = ggml_vk_fa_kv_scratch_size(ctx, needed, full);
++    if (size == 0) {
++        return false;
++    }
++
++    if (ctx->prealloc_size_x > 0) {
++        // Both buffers together may not fit, so the smaller one goes first. The kernel may give its memory back a moment later, and a larger
++        // buffer allocated before that could push others, weights among them, out of the device memory: wait for the memory, not for long.
++        ggml_vk_finish_recorded_work(ctx, subctx);
++        ggml_vk_destroy_buffer(ctx->prealloc_x);
++        ctx->prealloc_size_x = 0;
++
++        const uint64_t reserve = ctx->device->fa_scratch_reserve_mib * 1024 * 1024;
++        size_t free = 0, total = 0;
++        for (int ms = 0; ms < 100 && free < size + reserve; ++ms) {
++            if (ms > 0) {
++                std::this_thread::sleep_for(std::chrono::milliseconds(1));
++            }
++            ggml_backend_vk_get_device_memory((int) ctx->device->idx, &free, &total);
++        }
++        if (free < size + reserve) {
++            // the memory is late, or another program took some of it: a smaller step may still hold what is needed
++            size = ggml_vk_fa_kv_scratch_size(ctx, needed, full);
++        }
++        if (size == 0) {
++            // nothing is held now: the next node asks again, with what is free then
++            GGML_LOG_WARN("ggml_vulkan: flash attention reads K/V in place for a node: with a scratch of %.0f MiB less than %.0f MiB would stay free on %s, where only %.0f MiB came free in 100 ms\n",
++                          needed / 1048576.0, reserve / 1048576.0, ctx->device->name.c_str(), free / 1048576.0);
++            return false;
++        }
++    }
++
++    // prealloc_size_x is written only once the buffer is there: every graph begins by allocating what is smaller than its size, so a size that
++    // a refusal leaves behind would make the graphs after it fail too, a step's included
++    VK_LOG_MEMORY("ggml_vk_fa_reserve_kv_scratch(x_size: " << size << ")");
++    try {
++        ctx->prealloc_x = ggml_vk_create_buffer_device(ctx->device, size);
++    } catch (const vk::SystemError & e) {
++        // the functions that make buffers throw it again as a plain vk::SystemError: its type is lost, its code says what it was
++        if (e.code() != vk::make_error_code(vk::Result::eErrorOutOfDeviceMemory) && e.code() != vk::make_error_code(vk::Result::eErrorOutOfHostMemory)) {
++            throw;
++        }
++        GGML_LOG_WARN("ggml_vulkan: flash attention reads K/V in place for a node: %s refused a scratch of %.0f MiB (%s)\n", ctx->device->name.c_str(), size / 1048576.0, e.what());
++        return false;
++    }
++    ctx->prealloc_size_x = size;
++    return true;
++}
++
+ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst) {
+     VK_LOG_DEBUG("ggml_vk_flash_attn((" << q << ", name=" << q->name << ", type=" << q->type << ", ne0=" << q->ne[0] << ", ne1=" << q->ne[1] << ", ne2=" << q->ne[2] << ", ne3=" << q->ne[3] << ", nb0=" << q->nb[0] << ", nb1=" << q->nb[1] << ", nb2=" << q->nb[2] << ", nb3=" << q->nb[3];
+     std::cerr << "), (" << k << ", name=" << k->name << ", type=" << k->type << ", ne0=" << k->ne[0] << ", ne1=" << k->ne[1] << ", ne2=" << k->ne[2] << ", ne3=" << k->ne[3] << ", nb0=" << k->nb[0] << ", nb1=" << k->nb[1] << ", nb2=" << k->nb[2] << ", nb3=" << k->nb[3];
+@@ -9752,7 +9867,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     const uint32_t cm2_min_reuse = KV >= 8192 ? 4096 : 8192;
+     // Query reuse must cover the conversion and synchronization cost.
+     const bool cm2_dequant_kv = KV >= 4096 && neq1 >= cm2_min_queries && (uint64_t) neq1 * qk_ratio >= cm2_min_reuse;
+-    const bool use_dequant_kv = ((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64 &&
++    const bool can_dequant_kv = ((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64 &&
+                                 is_dense_kv_cache(k) && is_dense_kv_cache(v) &&
+                                 k_nel <= UINT32_MAX && v_nel <= UINT32_MAX &&
+                                 k_sz <= ctx->device->properties.limits.maxStorageBufferRange &&
+@@ -9764,6 +9879,10 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+                                 (ctx->device->vendor_id != VK_VENDOR_ID_INTEL || xe_fa_rows_prefill ||
+                                  (ctx->device->coopmat_support && ctx->device->architecture != vk_device_architecture::INTEL_XE1)) &&
+                                 (!ctx->device->coopmat2 || cm2_dequant_kv || rows_compact);
++    // K and V are views of the cache: its size bounds the scratch
++    const uint64_t k_cache_sz = ggml_nelements(k->view_src ? k->view_src : k) * kv_scratch_ts;
++    const uint64_t v_cache_sz = ggml_nelements(v->view_src ? v->view_src : v) * kv_scratch_ts;
++    const bool use_dequant_kv = can_dequant_kv && ggml_vk_fa_reserve_kv_scratch(ctx, subctx, dequant_kv_sz, k_cache_sz + v_cache_sz);
+     const bool use_kv_rows = kv_rows && !use_dequant_kv;
+     const bool compact_kv = kv_rows && use_dequant_kv;
+     // RDNA4 direct flip is slower on the head-major scratch
+@@ -10144,10 +10263,6 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     }
+ 
+     if (use_dequant_kv) {
+-        if (ctx->prealloc_size_x < dequant_kv_sz) {
+-            ctx->prealloc_size_x = dequant_kv_sz;
+-            ggml_vk_preallocate_buffers(ctx, subctx);
+-        }
+         vk_subbuffer k_dst = vk_subbuffer{ ctx->prealloc_x, 0,    k_sz };
+         vk_subbuffer v_dst = vk_subbuffer{ ctx->prealloc_x, v_scratch_offset, v_sz };
+         if (copy_dense_kv) {
+@@ -14632,13 +14747,7 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+ 
+     if (subctx) {
+         // Submit and wait for any pending work before reallocating the buffers
+-        ggml_vk_ctx_end(subctx);
+-        ggml_vk_submit(subctx, {});
+-        ctx->submit_pending = true;
+-        ggml_vk_synchronize(ctx);
+-        GGML_ASSERT(ctx->compute_ctx.expired());
+-        ggml_vk_ctx_begin(ctx->device, subctx);
+-        ctx->compute_ctx = subctx;
++        ggml_vk_finish_recorded_work(ctx, subctx);
+     }
+ 
+     if (ctx->prealloc_x == nullptr || (ctx->prealloc_size_x > 0 && ctx->prealloc_x->size < ctx->prealloc_size_x)) {
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index bfe31e2..42cd2ef 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -10775,6 +10775,63 @@ struct test_flash_attn_ext_large_logits : public test_flash_attn_ext {
+     }
+ };
+ 
++// the mask that llama.cpp makes for a chunk of nb tokens whose first one is in the cell `first`: 0 where a row sees a cell and -inf elsewhere, so
++// nearly all of its tiles are of one kind, which a backend may take without reading them. Without a window the cells after the chunk are empty;
++// with one the cells are a ring, which goes on behind the chunk with the oldest tokens.
++struct test_flash_attn_ext_cache_mask : public test_flash_attn_ext {
++    const int64_t n_swa; // tokens that a row sees, 0: all
++    const int64_t first;
++    const int     q_range;
++
++    std::string vars() override {
++        return test_flash_attn_ext::vars() + "," + VARS_TO_STR3(n_swa, first, q_range);
++    }
++
++    double max_nmse_err() override {
++        // One wrong cell of n costs 2/n: with the limit of the other cases 9 cells of 39,168 pass. It asks for a shader that adds up in f32, as those with
++        // cooperative matrices do: with q_range 1 the softmax is nearly flat, and the scalar one, which adds up in f16, is 8e-4 off at 39,168 cells.
++        return 5e-5;
++    }
++
++    test_flash_attn_ext_cache_mask(int64_t gqa, int64_t kv, int64_t nb, int64_t n_swa, int64_t first, int q_range = 1, ggml_type type_KV = GGML_TYPE_Q4_0)
++        : test_flash_attn_ext(128, 128, 2, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV, {0, 2, 1, 3}, false),
++          n_swa(n_swa), first(first), q_range(q_range) {}
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
++            if (strcmp(t->name, "m") == 0) {
++                const ggml_fp16_t seen = ggml_fp32_to_fp16(0.0f);
++                std::vector<ggml_fp16_t> data(ggml_nelements(t), ggml_fp32_to_fp16(-INFINITY));
++                for (int64_t row = 0; row < nb; ++row) {
++                    for (int64_t cell = 0; cell < kv; ++cell) {
++                        int64_t pos = cell - first; // of the cell's token, counted from the first one of the chunk
++                        if (n_swa > 0) {
++                            pos = (pos + kv) % kv;
++                            pos = pos < nb ? pos : pos - kv;
++                        }
++                        if (pos <= row && (n_swa == 0 || row - pos < n_swa)) {
++                            data[row*kv + cell] = seen;
++                        }
++                    }
++                }
++                ggml_backend_tensor_set(t, data.data(), 0, data.size()*sizeof(ggml_fp16_t));
++            } else if (strcmp(t->name, "q") == 0) {
++                // The CPU backend rounds Q to q8_0 beside a quantized K, which costs more than this limit when the logits are large.
++                // Whole multiples of q_range/128 with +-127 of them in each block of 32 are left as they are.
++                std::mt19937 gen(0x5157);
++                std::uniform_int_distribution<int> dis(-127, 127);
++                std::vector<float> data(ggml_nelements(t));
++                for (size_t i = 0; i < data.size(); ++i) {
++                    data[i] = (i % 32 == 0 ? (gen() & 1 ? 127 : -127) : dis(gen))*q_range/128.0f;
++                }
++                ggml_backend_tensor_set(t, data.data(), 0, data.size()*sizeof(float));
++            } else if (!t->view_src) {
++                init_tensor_uniform(t);
++            }
++        }
++    }
++};
++
+ // mask with 2 heads and 2 batches, broadcast over the Q heads and batches
+ struct test_flash_attn_ext_mask_bcast : public test_flash_attn_ext {
+     using test_flash_attn_ext::test_flash_attn_ext;
+@@ -10896,6 +10953,69 @@ struct test_flash_attn_ext_kv_rows : public test_case {
+     }
+ };
+ 
++// attention nodes that read growing views of one K/V cache in one graph, as a context that fills does from graph to graph:
++// a backend that keeps a scratch for K/V has to grow it between two nodes
++struct test_flash_attn_ext_growing_kv : public test_case {
++    const int64_t hs;
++    const int64_t nh;      // K/V heads
++    const int64_t gqa;
++    const int64_t n_cells; // rows of the K/V cache
++    const int64_t nb;
++    const ggml_type type_KV;
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "FLASH_ATTN_EXT";
++    }
++
++    std::string vars() override {
++        return VARS_TO_STR6(hs, nh, gqa, n_cells, nb, type_KV) + ",growing_kv=1";
++    }
++
++    double max_nmse_err() override {
++        return 5e-4;
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    test_flash_attn_ext_growing_kv(int64_t hs, int64_t nh, int64_t gqa, int64_t n_cells, int64_t nb, ggml_type type_KV)
++        : hs(hs), nh(nh), gqa(gqa), n_cells(n_cells), nb(nb), type_KV(type_KV) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * q  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hs, nb, nh*gqa);
++        ggml_tensor * k0 = ggml_new_tensor_3d(ctx, type_KV, hs, nh, n_cells);
++        ggml_tensor * v0 = ggml_new_tensor_3d(ctx, type_KV, hs, nh, n_cells);
++
++        ggml_tensor * out = nullptr;
++        for (int64_t kv : { n_cells/16, n_cells*5/8, n_cells }) {
++            ggml_tensor * k = ggml_permute(ctx, ggml_view_3d(ctx, k0, hs, nh, kv, k0->nb[1], k0->nb[2], 0), 0, 2, 1, 3);
++            ggml_tensor * v = ggml_permute(ctx, ggml_view_3d(ctx, v0, hs, nh, kv, v0->nb[1], v0->nb[2], 0), 0, 2, 1, 3);
++            ggml_tensor * m = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv, nb);
++            ggml_set_name(m, "m");
++
++            ggml_tensor * cur = ggml_flash_attn_ext(ctx, q, k, v, m, 1.0f/sqrtf(hs), 0.0f, 0.0f);
++            ggml_prec_set_acc(cur, GGML_PREC_F32);
++            out = out ? ggml_add(ctx, out, cur) : cur;
++        }
++        ggml_set_name(out, "out");
++
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
++            if (t->view_src) {
++                continue;
++            }
++            if (strcmp(t->name, "m") == 0) {
++                init_tensor_kq_mask(t);
++            } else {
++                init_tensor_uniform(t);
++            }
++        }
++    }
++};
++
+ // GGML_OP_FLASH_ATTN_EXT with an indexed bias: mask[key, query] += bias[bias_idxs[key, query], head, query]
+ struct test_flash_attn_ext_bias_indexed : public test_case {
+     const int64_t hs;
+@@ -15839,6 +15959,25 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 4, {1, 1}, 512, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 1, 2, 3}, false));
+     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 4, {1, 1}, 512, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
+     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 4, {1, 1}, 512, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}, false));
++    // 32 heads on 2 K/V heads of 128: whole row tiles, a last tile that is not full, too few rows to fill the device, K/V rows that are no multiple of the tile
++    for (int64_t nq : {512, 300, 64}) {
++        test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {16, 1}, 2560, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
++    }
++    test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {16, 1}, 2563, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
++    test_cases.emplace_back(new test_flash_attn_ext_large_logits(128, 128, 2, {16, 1}, 2560, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
++    // the masks of a prompt: a window of 2048 whose ring of cells is cut in whole tiles, then anywhere and around its end; a full layer with 128 empty
++    // cells after the chunk, also with large logits; a last chunk of 100 rows
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  2560, 512, 2048,  1024));
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  2560, 512, 2048,  2301));
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  2560, 100, 2048,  1357));
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  8704, 100,    0,  8476));
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask( 2, 39168, 512,    0, 38528));
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask( 2, 39168, 512,    0, 38528, 20));
++    // so deep that a backend may load K/V in another way
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask( 2, 294912, 512,   0, 294400));
++    // the f16 copies of K/V take 8, 80 and 128 MiB
++    test_cases.emplace_back(new test_flash_attn_ext_growing_kv(128, 2, 2, 131072, 64, GGML_TYPE_Q4_0));
++    test_cases.emplace_back(new test_flash_attn_ext_growing_kv(128, 2, 2, 131072, 64, GGML_TYPE_Q8_0));
+ 
+     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {8, 1}, 1024, 320, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 2, 1, 3}, false));
+     test_cases.emplace_back(new test_flash_attn_ext(96, 96, 8, {4, 1}, 512, 256, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 2, 1, 3}, false));
+@@ -16732,6 +16871,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+     for (int64_t nq : {512, 1024}) {
+         test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {16, 1}, 4096, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 2, 1, 3}, false));
+     }
++    for (int64_t kv : {2560, 39168}) {
++        test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {16, 1}, kv, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
++    }
+ 
+     // q8_0 KV cases with long context (decode and prompt)
+     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {16, 1},   128, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0));
+-- 
+2.56.0
+

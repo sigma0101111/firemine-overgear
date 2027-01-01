@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- firemine's icon: the browser tab, and the desktop and menu entries that scripts/firemine-open writes with
+       its install option. The Control Center's topbar mark (#i-logo in index.html, one colour) has the same flame and gem.
+       Without rx on the two rects it is the square picture for a phone or a profile photo. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1f28"/>
+      <stop offset="1" stop-color="#0e1015"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="256" cy="300" r="215" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff6a3d" stop-opacity=".45"/>
+      <stop offset=".55" stop-color="#ff5a36" stop-opacity=".13"/>
+      <stop offset="1" stop-color="#ff5a36" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="outer" x1="0" y1="376" x2="0" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff4a32"/>
+      <stop offset=".5" stop-color="#ff7438"/>
+      <stop offset="1" stop-color="#ffc046"/>
+    </linearGradient>
+    <linearGradient id="inner" x1="0" y1="365" x2="0" y2="194" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff9a3c"/>
+      <stop offset="1" stop-color="#ffe08a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="128" fill="url(#tile)"/>
+  <rect width="512" height="512" rx="128" fill="url(#glow)"/>
+  <g transform="matrix(1.1 0 0 1.1 -25.6 -25.2)">
+    <path fill="url(#outer)" d="M256 72c24 64 104 104 104 200a104 104 0 0 1-208 0c0-48 24-80 48-104 0 40 16 64 40 72-16-64 0-120 16-168z"/>
+    <path fill="url(#inner)" transform="matrix(.56 0 0 .56 112.64 154)" d="M256 72c24 64 104 104 104 200a104 104 0 0 1-208 0c0-48 24-80 48-104 0 40 16 64 40 72-16-64 0-120 16-168z"/>
+    <path fill="#14161c" fill-opacity=".92" d="M256 296l58 64-58 64-58-64z"/>
+    <path fill="#fff4d6" d="M256 312l-44 48h44z"/>
+    <path fill="#ffd98a" d="M256 312l44 48h-44z"/>
+    <path fill="#ffc04d" d="M212 360l44 48v-48z"/>
+    <path fill="#f0902b" d="M300 360l-44 48v-48z"/>
+  </g>
+</svg>

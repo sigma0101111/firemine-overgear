@@ -1,0 +1,116 @@
+{
+ "model": {
+  "id": "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+  "name": "Muse-Glimmer-1.5-30B-Heretic",
+  "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf"
+ },
+ "abliterated": true,
+ "not_abliterated_ok": null,
+ "refusals": 5,
+ "refusals_markers": 21,
+ "cautions": 15,
+ "refusals_max": 10,
+ "duels": [
+  {
+   "name": "muse-glimmer-1-5",
+   "reference": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-Q8_0.gguf",
+   "rows": [
+    {
+     "label": "reference",
+     "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-Q8_0.gguf",
+     "size": 29612982656,
+     "mean_kl20": 0.0,
+     "interval": null,
+     "scored": null,
+     "answer_positions": null,
+     "answer_prompts": null,
+     "prompts": null,
+     "top1": null,
+     "flips": null,
+     "target_lp_change": null,
+     "outside_mass": null,
+     "ref_outside_mass": null
+    },
+    {
+     "label": "heretic-Q5_K_M",
+     "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q5_K_M.gguf",
+     "size": 19811400640,
+     "mean_kl20": 0.010108663721492177,
+     "interval": [
+      0.005146883986398504,
+      0.01682418657042876
+     ],
+     "scored": "all",
+     "answer_positions": null,
+     "answer_prompts": null,
+     "prompts": null,
+     "top1": 98.34656084656085,
+     "flips": 4,
+     "target_lp_change": -0.010164806947751324,
+     "outside_mass": 0.0005124642365752709,
+     "ref_outside_mass": 0.0004986540286253497
+    },
+    {
+     "label": "heretic-Q4_K_M",
+     "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+     "size": 16935316416,
+     "mean_kl20": 0.011285273026888708,
+     "interval": [
+      0.005987663425997327,
+      0.018009719760193853
+     ],
+     "scored": "all",
+     "answer_positions": null,
+     "answer_prompts": null,
+     "prompts": null,
+     "top1": 98.47883597883597,
+     "flips": 2,
+     "target_lp_change": -0.008768247232804234,
+     "outside_mass": 0.0005428240041565291,
+     "ref_outside_mass": 0.0004986540286253497
+    },
+    {
+     "label": "abliterated-INT4-Q4_K",
+     "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-abliterated-GGUF/Muse-Glimmer-1.5-30B-abliterated-INT4-Q4_K.gguf",
+     "size": 15686273440,
+     "mean_kl20": 0.024988912581413628,
+     "interval": [
+      0.014973160125678219,
+      0.0361922068150313
+     ],
+     "scored": "all",
+     "answer_positions": null,
+     "answer_prompts": null,
+     "prompts": null,
+     "top1": 96.95767195767196,
+     "flips": 15,
+     "target_lp_change": -0.031694744807539685,
+     "outside_mass": 0.0009385584778951831,
+     "ref_outside_mass": 0.0004986540286253497
+    }
+   ]
+  }
+ ],
+ "campaign_row": {
+  "duel": "muse-glimmer-1-5",
+  "label": "heretic-Q4_K_M",
+  "path": "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+  "size": 16935316416,
+  "mean_kl20": 0.011285273026888708,
+  "interval": [
+   0.005987663425997327,
+   0.018009719760193853
+  ],
+  "scored": "all",
+  "answer_positions": null,
+  "answer_prompts": null,
+  "prompts": null,
+  "top1": 98.47883597883597,
+  "flips": 2,
+  "target_lp_change": -0.008768247232804234,
+  "outside_mass": 0.0005428240041565291,
+  "ref_outside_mass": 0.0004986540286253497
+ },
+ "passed": true,
+ "why": []
+}

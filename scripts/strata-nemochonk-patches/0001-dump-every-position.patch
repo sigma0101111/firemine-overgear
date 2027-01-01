@@ -1,0 +1,682 @@
+firemine patch 0001 for strata-nemochonk: the engine writes every position of a prompt, and the steps of a decode that is given
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied by
+scripts/build-strata-nemochonk.sh with `git apply`; it is made with `git diff` of a tree of the pin, and the lines before the first diff are this note, which
+`git apply` skips. It touches five files of engine/src/nemochonk, the engine's one standalone CMake project, and nothing else.
+
+What it adds (both flags go with --ids and --dump-taps DIR, and nothing changes when neither is given)
+
+  --dump-all   writes DIR/all_top64.bin and DIR/all_top64.json: for each position p of --ids, from 0 to n-1, the 64 largest log-probabilities of the distribution
+               after token p (the plain softmax of the logits, no temperature, no filter), as one record of 64 x (int32 id, float32 log-probability), little
+               endian, 512 bytes, largest first, equal values by the lower id first, in position order; the JSON is {"positions": n, "k": 64, "vocab": V}. The
+               record of the last position is made from the very logits that last_logits.bin holds, which is written as before.
+  --force CSV  after the prompt, decodes the given tokens as an answer is decoded (one token a step; with --mtp 1 the MTP block drafts and the trunk verifies a window
+               of [last token, drafts], a draft being accepted when it is the forced token of the row it predicts, the depth cut to the rows that are left) and takes
+               each forced token in place of the engine's own choice. Row r is the distribution after the prompt and the first r forced tokens (row 0 is the prompt's
+               last row). DIR/decode_top64.bin holds one record for each row, DIR/decode_top64.json is {"steps": n, "k": 64, "vocab": V, "accepted": [for each row,
+               how many drafts of its verify window were accepted before it], "tokens": [the tokens taken]}.
+  Both are refused (exit 2, before a model is loaded) with --serve, --port, --bench, --info, --chat, --prompt, --image, --mmproj, without --ids or --dump-taps; --force
+  also with --lookup and --temp. --help names both. The adapter (firemine/engines/strata_nemochonk.py) refuses them in a start. An engine built without this patch
+  stops on them with "Unknown argument", and its --help does not name them: that is how overgear tells the two builds apart.
+
+What was found in the source (the pin)
+
+  - The one-shot path (nc_main.cpp, main) calls forward_tokens(prompt, n, need_logits, &logits, ...) once. NcEngine::forward_input_impl (nc_engine.cu) runs it in chunks of
+    --chunk rows; each chunk ends in the final norm, into d_final_h (chunk x dim bf16), and only the last row of the last chunk is projected by output.weight
+    (nc_linear_f32, one row, into d_logits) and copied to the host: that is last_logits.bin. d_logits holds 6 rows (the MTP verify's), and a projection of a chunk would need
+    chunk x 262,144 float32, a GiB for every 1,024 rows, so --dump-all projects the rows ONE AT A TIME, by the very call that projects the last row of a chunk of more than
+    one row (M = 1, the activations quantized by the projection itself), and takes the record of the last row of the last chunk from the projection that makes last_logits.bin.
+    No device memory is added; the host keeps 512 bytes a position.
+  - The decode (nc_main.cpp, the loop after the prompt) is forward_and_sample (one token: forward_tokens with the greedy id) or step_mtp_greedy -> NcEngine::step_mtp_impl
+    (MTP drafts, ONE trunk forward over [last token, drafts], the Vlen <= 6 rows projected together into d_logits, an argmax of each, drafts accepted while they equal it).
+    Everything after that decision (the rollback of the GDP state, cur_pos_, the MTP cache position, the adaptive depth) uses only the number of drafts accepted, so a
+    forced token replaces nothing but the argmax comparison and the verify path takes it without a change deeper than the main program and step_mtp_impl: --force works
+    with the MTP on, and its rows are the rows the verify windows compute. A step with no drafts (--mtp 0, or the adaptive depth at 0) is forward_tokens with its logits
+    copied to the host instead of its argmax: the same projection call as the decode's.
+  - The engine does not repeat itself: the routed experts add floats with atomicAdd (nc_kernels.cu lines 3338, 3533, 3927 to 3936), so two runs of one start differ in the
+    last bits and a distribution at one position can differ a little from one run to another. The checks below measure that spread and judge by it.
+  - HIP compiles nc_*.cpp and the .cu files as gnu++17 (CMAKE_CXX_STANDARD 20 does not reach them): the new header uses no C++20.
+
+How it was checked (here, without the card: the engine was not started)
+
+  - nc_top_logprobs.hpp, the one function that makes a record, against a brute force in long double (a full sort by (value descending, id ascending) and the log of the sum
+    of exp): a Gaussian row, ties across the cut at the 64th place, a uniform row, a logit of 80 (no overflow), a NaN, an infinity, a row of 63 values and a null pointer. The
+    test is test_top_logprobs of nc_unit_test.cpp; it was compiled and run alone on the CPU (g++ -std=c++17), and fails when the tie order or the log-sum is off by 1e-4.
+  - The layout, read back: a C++ program writes records through that header and a Python reader (nc_dump.py) reads them: ids equal, values to 2e-7, and a file one record
+    short is refused.
+  - The pinned tree with this patch builds with `scripts/build-strata-nemochonk.sh --tree <tree> --out <out> --tests` (HIP gfx1100): strata-nemochonk and nc_unit_test, the
+    unit test not run (it needs the card). Every refusal above was run: no model is loaded and no card is touched.
+  - On the card, for one prompt of the campaign's engine-numerics ids (check.sh, the starts of the plan's Step 3 and Step 3a): (a) without the flags
+    the patched engine's last_logits.bin is the unpatched engine's, byte for byte, or within twice the spread of one binary; (a2) the same with --dump-all; (b) the last
+    record of all_top64.bin is the 64 largest of that start's last_logits.bin (ids equal, values to 1e-5); (c) the record of position k equals that of a start whose ids end
+    at k, for three k; (d) --force with --mtp 0 gives, at each step, the rows of the prompt path of the same positions; (e) --force with --mtp 1 takes the forced tokens, one
+    row each; (f) the refusals and --help. The README's line for this patch says what was found.
+
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index 4b00724..80be4e7 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -4512,6 +4512,22 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
+     }
+ 
+     const bool do_dump = !opts_.dump_taps_dir.empty() && !impl_->taps_dumped;
++    // --dump-all (row_sink_): the logits on the card (d_logits, one row) become one record of the sink.
++    std::vector<float> sink_row;
++    auto sink_logits = [&](auto& g) -> bool {
++        sink_row.resize((size_t)cfg_.vocab_size);
++        NC_CUDA_CHECK(cudaMemcpyAsync(sink_row.data(), g.d_logits, (size_t)cfg_.vocab_size * sizeof(float),
++                                      cudaMemcpyDeviceToHost, g.stream));
++        NC_CUDA_CHECK(cudaStreamSynchronize(g.stream));
++        NcTopRow record;
++        if (!nc_top_logprobs(sink_row.data(), cfg_.vocab_size, record)) {
++            err = "--dump-all: a row of logits holds a value that is not a number (position " +
++                  std::to_string(row_sink_->size()) + ")";
++            return false;
++        }
++        row_sink_->push_back(record);
++        return true;
++    };
+     int done = 0;
+     while (done < T) {
+         int chunk = std::min(T - done, opts_.max_chunk);
+@@ -4685,6 +4701,19 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
+             }
+         }
+ 
++        // --dump-all: the distribution after each row of this chunk, one row at a time, because a projection of the whole chunk
++        // needs chunk x vocabulary floats. Each row is projected as the last row of a prompt is when the chunk has more than one
++        // row (one row, its activations quantized by the projection itself). The last row of the last chunk is not projected
++        // here: it is the one the caller's logits are made of, and its record is taken from that projection, below.
++        if (row_sink_) {
++            const int own_rows = is_last_chunk ? chunk - 1 : chunk;
++            for (int r = 0; r < own_rows; ++r) {
++                nc_linear_f32(gl.cublas, gl.d_final_h + (size_t)r * H, gl.output_w, gl.d_logits, 1, gl.d_fp8_deq, gl.stream,
++                              nullptr, gl.d_act_q8, gl.fp8_deq_elems);
++                if (!sink_logits(gl)) return false;
++            }
++        }
++
+         // Always save last trunk hidden state of this chunk (for next chunk MTP boundary + next decode step)
+         const __nv_bfloat16* last_h = gl.d_final_h + (size_t)(chunk - 1) * H;
+         cudaMemcpyAsync(gl.d_saved_last_h, last_h, (size_t)H * 2, cudaMemcpyDeviceToDevice, gl.stream);
+@@ -4701,7 +4730,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
+                 impl_->taps_dumped = true;
+             }
+ 
+-            if (need_full_logits || out_greedy_id != nullptr) {
++            if (need_full_logits || out_greedy_id != nullptr || row_sink_) {
+                 nc_linear_f32(gl.cublas, last_h, gl.output_w, gl.d_logits, 1, gl.d_fp8_deq, gl.stream, (chunk == 1) ? head_q8 : nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+             }
+ 
+@@ -4726,6 +4755,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
+             } else if (!impl_->defer_final_sync) {
+                 NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+             }
++            if (row_sink_ && !sink_logits(gl)) return false;
+         }
+     }
+     return true;
+@@ -4735,6 +4765,39 @@ bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_
+     return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err);
+ }
+ 
++bool NcEngine::step_forced(int last_token, int depth, NcForced& forced, std::vector<int>& out_tokens, std::string& err) {
++    out_tokens.clear();
++    if (forced.next == 0 || forced.next >= forced.tokens.size() || forced.rows.size() != forced.next ||
++        forced.accepted.size() != forced.next) {
++        err = "step_forced: " + std::to_string(forced.rows.size()) + " rows are written, the next row is " +
++              std::to_string(forced.next) + " of " + std::to_string(forced.tokens.size()) +
++              " (row 0 is the prompt's, written by the caller)";
++        return false;
++    }
++    // A window of d drafts writes d + 1 rows: no more drafts than there are rows left after this step's first.
++    const int rows_after = (int)(forced.tokens.size() - 1 - forced.next);
++    if (!step_mtp_impl(last_token, std::min(depth, rows_after), nullptr, nullptr, out_tokens, err, &forced)) return false;
++    forced.taken.insert(forced.taken.end(), out_tokens.begin(), out_tokens.end());
++    return true;
++}
++
++// --force, a step with no drafts: the engine's single-token decode (the call that decodes an answer with no MTP head, with
++// its logits copied to the host instead of its argmax) writes the row and the forced token is taken.
++bool NcEngine::forced_plain_step(int last_token, NcForced& forced, std::vector<int>& out_tokens, std::string& err) {
++    std::vector<float> lg;
++    if (!forward_tokens(&last_token, 1, true, &lg, nullptr, err)) return false;
++    NcTopRow record;
++    if (!nc_top_logprobs(lg.data(), (int)lg.size(), record)) {
++        err = "--force: a row of logits holds a value that is not a number (step " + std::to_string(forced.next) + ")";
++        return false;
++    }
++    forced.rows.push_back(record);
++    forced.accepted.push_back(0);
++    out_tokens.push_back(forced.tokens[forced.next]);
++    forced.next += 1;
++    return true;
++}
++
+ bool NcEngine::step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
+                                std::vector<int>& out_tokens, std::string& err) {
+     return step_mtp_impl(last_token, depth, &sp, &rng, out_tokens, err);
+@@ -4743,12 +4806,16 @@ bool NcEngine::step_mtp_sample(int last_token, int depth, const NcSamplingParams
+ // sp == nullptr: greedy verification (accept drafts while they equal the target argmax).
+ // sp != nullptr: speculative sampling against the target distribution sp (nc_spec_verify_drafts).
+ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
+-                             std::vector<int>& out_tokens, std::string& err) {
++                             std::vector<int>& out_tokens, std::string& err, NcForced* forced) {
+     out_tokens.clear();
+     depth = std::min(depth, std::min(5, std::max(0, opts_.max_ctx - cur_pos_ - 1))); // history holds up to 1 + 5 = 6 positions
+     const bool have_lookup = (impl_->suffix_drafter && opts_.lookup_min_match > 0 &&
+                               nc_max_verify_drafts(opts_.lookup_max_t, opts_.max_chunk) >= 1);
+     depth = nc_max_verify_drafts(depth, opts_.max_chunk);   // --chunk 1: 0, plain decode
++    if (forced && have_lookup) {
++        err = "--force does not take --lookup: the suffix drafter proposes more drafts than the rows that are left";
++        return false;
++    }
+     int req_depth = depth;
+     if (opts_.mtp_adaptive && impl_->mtp.loaded && depth > 1) {
+         req_depth = std::clamp(impl_->mtp_eff_depth, 0, depth);
+@@ -4760,6 +4827,7 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams*
+         }
+     }
+     if ((!impl_->mtp.loaded || req_depth <= 0) && !have_lookup) {
++        if (forced) return forced_plain_step(last_token, *forced, out_tokens, err);
+         int nxt = 0;
+         if (sp) {
+             std::vector<float> lg;
+@@ -4797,6 +4865,7 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams*
+ 
+     if (!used_lookup) {
+         if (!impl_->mtp.loaded || req_depth <= 0) {
++            if (forced) return forced_plain_step(last_token, *forced, out_tokens, err);
+             int nxt = 0;
+             if (sp) {
+                 std::vector<float> lg;
+@@ -4855,7 +4924,39 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams*
+     const uint8_t* v_head_q8 = (Vlen <= 6 && impl_->is_gguf && nc_qtype_is_kquant(gl.output_w.qtype)) ? gl.d_act_q8 : nullptr;
+     nc_linear_f32(gl.cublas, gl.d_final_h, gl.output_w, gl.d_logits, Vlen, gl.d_fp8_deq, gl.stream, v_head_q8, gl.d_act_q8, gl.fp8_deq_elems);
+     int accepted = 0;
+-    if (!sp) {
++    if (forced) {
++        // --force: the forced tokens decide what a draft is checked against, where the argmax of the row decides in a decode:
++        // draft j is accepted when it is the token forced at the row it predicts (row `next + j`). The rows that are kept are
++        // the first one and one more for each draft accepted (a row behind a draft that was rejected is the distribution after
++        // a token that was not taken), and the tokens returned are the forced ones: accepted drafts, then the forced token of
++        // the last row kept, as a decode returns its accepted drafts and its own choice.
++        const int n_drafts = (int)draft_ids.size();
++        if (forced->next + (size_t)n_drafts >= forced->tokens.size()) {
++            err = "--force: a window of " + std::to_string(n_drafts) + " drafts at row " + std::to_string(forced->next) +
++                  " runs past the " + std::to_string(forced->tokens.size()) + " forced tokens";
++            return false;
++        }
++        while (accepted < n_drafts && forced->tokens[forced->next + (size_t)accepted] == draft_ids[(size_t)accepted]) accepted++;
++        const int V = cfg_.vocab_size;
++        std::vector<float>& row = impl_->h_spec_logits;
++        row.resize((size_t)V);
++        for (int i = 0; i <= accepted; ++i) {
++            // Also the trunk's error check: forward_tokens left its final sync to this one (defer_final_sync).
++            NC_CUDA_CHECK(cudaMemcpyAsync(row.data(), gl.d_logits + (size_t)i * V, (size_t)V * sizeof(float),
++                                          cudaMemcpyDeviceToHost, gl.stream));
++            NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
++            NcTopRow record;
++            if (!nc_top_logprobs(row.data(), V, record)) {
++                err = "--force: a row of logits holds a value that is not a number (step " +
++                      std::to_string(forced->next + (size_t)i) + ")";
++                return false;
++            }
++            forced->rows.push_back(record);
++            forced->accepted.push_back(i);
++            out_tokens.push_back(forced->tokens[forced->next + (size_t)i]);
++        }
++        forced->next += (size_t)accepted + 1;
++    } else if (!sp) {
+         for (int i = 0; i < Vlen; ++i) {
+             nc_argmax_f32(gl.d_logits + (size_t)i * cfg_.vocab_size, cfg_.vocab_size,
+                           gl.d_argmax_id + i, gl.d_argmax_val + i, gl.stream);
+diff --git a/engine/src/nemochonk/nc_engine.hpp b/engine/src/nemochonk/nc_engine.hpp
+index 40a23d7..7241498 100644
+--- a/engine/src/nemochonk/nc_engine.hpp
++++ b/engine/src/nemochonk/nc_engine.hpp
+@@ -7,6 +7,7 @@
+ #include "nc_kernels.cuh"
+ #include "nc_safetensors.hpp"
+ #include "nc_sampling.hpp"
++#include "nc_top_logprobs.hpp"
+ 
+ #include <cublas_v2.h>
+ #include <cuda_bf16.h>
+@@ -97,6 +98,19 @@ struct NcPlacementSummary {
+ };
+ 
+ 
++// --force (nc_main.cpp, firemine's patch 0001): the tokens of an answer that are given to the engine, and what its own
++// distribution was at each step. The engine decodes as it decodes an answer (NcEngine::step_forced: one token a step, or
++// the MTP block drafting and the trunk verifying a window of drafts) but takes `tokens[row]` where it would take its own
++// choice. Row r is the distribution after the prompt and tokens[0..r); row 0 is the prompt's own last row.
++struct NcForced {
++    std::vector<int> tokens;       // the answer to take, in order (at least one)
++    size_t next = 0;               // rows [0, next) are written, and the tokens up to tokens[next - 1] are taken
++    std::vector<NcTopRow> rows;    // one record for each row written
++    std::vector<int> accepted;     // for each row: how many drafts of its verify window were accepted before it (0 for the prompt's
++                                   // row, for the first row of a window and for a step with no drafts)
++    std::vector<int> taken;        // the tokens the steps returned, in order: tokens[1..) when every step was taken as given
++};
++
+ // Tracks exact token IDs physically resident in trunk DSA KV caches and MTP KV cache so
+ // prefix checkpoints are provably invalidated whenever physical KV slots are overwritten.
+ struct NcPrefixKvTracker {
+@@ -331,6 +345,18 @@ public:
+     bool step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
+                          std::vector<int>& out_tokens, std::string& err);
+ 
++    // --force: one step of the answer's decode path with the answer given (NcForced). `last_token` is the token taken before
++    // this step, which the step feeds; the step writes the rows from forced.next on (one, or one for each draft accepted and
++    // one more: a draft is accepted when it is the forced token of the row it predicts), advances forced.next and returns the
++    // tokens it took in `out_tokens`. `depth` is the MTP depth (as step_mtp_greedy's, cut to the rows that are left); with
++    // no MTP head loaded, or an adaptive depth of 0, the step is one token.
++    bool step_forced(int last_token, int depth, NcForced& forced, std::vector<int>& out_tokens, std::string& err);
++
++    // --dump-all: while `rows` is not null, forward_tokens and forward_embeddings_bf16 append, for every token they process,
++    // the 64 largest log-probabilities of the distribution after it (each row projected alone, as the last row's logits are).
++    // The caller sets it around the prompt's forward only. Nothing is written or changed while it is null.
++    void set_row_sink(std::vector<NcTopRow>* rows) { row_sink_ = rows; }
++
+     const NcConfig& config() const { return cfg_; }
+     const NcPlacementSummary& placement() const { return placement_; }
+     const NcStats& stats() const { return stats_; }
+@@ -341,7 +367,8 @@ public:
+ 
+ private:
+     bool step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
+-                       std::vector<int>& out_tokens, std::string& err);
++                       std::vector<int>& out_tokens, std::string& err, NcForced* forced = nullptr);
++    bool forced_plain_step(int last_token, NcForced& forced, std::vector<int>& out_tokens, std::string& err);
+     bool forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,
+                             bool need_full_logits,
+                             std::vector<float>* out_last_logits,
+@@ -356,6 +383,7 @@ private:
+     NcStats stats_;
+     int cur_pos_ = 0;
+     std::vector<int> active_tokens_;
++    std::vector<NcTopRow>* row_sink_ = nullptr;   // --dump-all: see set_row_sink
+ };
+ 
+ 
+diff --git a/engine/src/nemochonk/nc_main.cpp b/engine/src/nemochonk/nc_main.cpp
+index f8e6bcd..196b3c1 100644
+--- a/engine/src/nemochonk/nc_main.cpp
++++ b/engine/src/nemochonk/nc_main.cpp
+@@ -148,6 +148,13 @@ void print_usage() {
+         "  --lookup N             N-gram / suffix lookup min match (0 = off, 3 = recommended)\n"
+         "  --lookup-max-t N       Max suffix lookup draft tokens 1..5 (default: 5)\n"
+         "  --dump-taps DIR        Dump FP32 layer taps & top-32 logits for parity verification\n"
++        "  --dump-all             With --ids and --dump-taps: also write DIR/all_top64.bin and all_top64.json, the 64 largest\n"
++        "                         log-probabilities of the distribution after every token of --ids (one run, one record each:\n"
++        "                         64 x (int32 id, float32 log-probability), little endian, in position order)\n"
++        "  --force CSV            With --ids and --dump-taps: after the prompt, decode these tokens as an answer is decoded\n"
++        "                         (one token a step, or the MTP block's drafted windows with --mtp 1) and take each one in place\n"
++        "                         of the engine's own choice; write DIR/decode_top64.bin and decode_top64.json, the 64 largest\n"
++        "                         log-probabilities of the engine's own distribution at each step (same records)\n"
+         "  --bench                Run official pp/tg benchmark sweep\n"
+         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
+         "  --tg N                 Decode tokens for --bench (default: 128)\n"
+@@ -160,6 +167,80 @@ void print_usage() {
+         NEMOCHONK_VERSION);
+ }
+ 
++// --dump-all and --force (firemine's patch 0001): the records of the engine's distributions, written as they are in memory
++// (nc_top_logprobs.hpp: NC_TOP_K pairs of int32 id and float32 log-probability, little endian), then a small JSON beside them.
++// The .bin is closed and checked before the .json is written, so a .json is the word that the .bin is whole.
++bool write_top_records(const std::string& path, const std::vector<NcTopRow>& rows, std::string& err) {
++    std::ofstream out(path, std::ios::binary | std::ios::trunc);
++    out.write(reinterpret_cast<const char*>(rows.data()), (std::streamsize)(rows.size() * sizeof(NcTopRow)));
++    out.close();
++    if (!out) { err = "cannot write " + path; return false; }
++    return true;
++}
++
++bool write_text_file(const std::string& path, const std::string& text, std::string& err) {
++    std::ofstream out(path, std::ios::binary | std::ios::trunc);
++    out << text;
++    out.close();
++    if (!out) { err = "cannot write " + path; return false; }
++    return true;
++}
++
++std::string csv_of(const std::vector<int>& v) {
++    std::string s;
++    for (size_t i = 0; i < v.size(); ++i) { if (i) s += ","; s += std::to_string(v[i]); }
++    return s;
++}
++
++// --force: after the prompt (whose last row of logits is `prompt_logits`), decode the forced tokens as an answer is decoded.
++int run_forced(NcEngine& eng, const NcEngineOpts& opts, const std::vector<int>& force_ids,
++               const std::vector<float>& prompt_logits) {
++    NcForced forced;
++    forced.tokens = force_ids;
++    NcTopRow first;
++    if (!nc_top_logprobs(prompt_logits.data(), (int)prompt_logits.size(), first)) {
++        std::fprintf(stderr, "ERROR --force: the logits after the prompt hold a value that is not a number\n");
++        return 1;
++    }
++    forced.rows.push_back(first);
++    forced.accepted.push_back(0);
++    forced.next = 1;
++    eng.reset_stats();
++    const auto t0 = std::chrono::steady_clock::now();
++    int last = force_ids[0];
++    std::string err;
++    std::vector<int> step_toks;
++    int steps = 0;
++    while (forced.next < force_ids.size()) {
++        if (!eng.step_forced(last, opts.mtp_depth, forced, step_toks, err)) {
++            std::fprintf(stderr, "ERROR in forced decode: %s\n", err.c_str());
++            return 1;
++        }
++        last = step_toks.back();
++        ++steps;
++    }
++    const double tg_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++
++    std::vector<int> taken(1, force_ids[0]);
++    taken.insert(taken.end(), forced.taken.begin(), forced.taken.end());
++    if (taken != force_ids || forced.rows.size() != force_ids.size() || forced.accepted.size() != force_ids.size()) {
++        std::fprintf(stderr, "ERROR in forced decode: the steps took %zu tokens and wrote %zu rows, not the %zu forced ones\n",
++                     taken.size(), forced.rows.size(), force_ids.size());
++        return 1;
++    }
++    const std::string stem = opts.dump_taps_dir + "/decode_top64";
++    if (!write_top_records(stem + ".bin", forced.rows, err)) { std::fprintf(stderr, "ERROR --force: %s\n", err.c_str()); return 1; }
++    std::ostringstream js;
++    js << "{\"steps\": " << forced.rows.size() << ", \"k\": " << NC_TOP_K << ", \"vocab\": " << eng.config().vocab_size
++       << ", \"accepted\": [" << csv_of(forced.accepted) << "], \"tokens\": [" << csv_of(taken) << "]}\n";
++    if (!write_text_file(stem + ".json", js.str(), err)) { std::fprintf(stderr, "ERROR --force: %s\n", err.c_str()); return 1; }
++    const auto& st = eng.stats();
++    std::fprintf(stderr, "[nc] forced decode: %zu rows (the prompt's and %d decode steps) in %.3fs, MTP drafts accepted %llu/%llu; wrote %s.bin\n",
++                 forced.rows.size(), steps, tg_s, (unsigned long long)st.mtp_accepted, (unsigned long long)st.mtp_drafted,
++                 stem.c_str());
++    return 0;
++}
++
+ int run_info(const std::string& model_dir) {
+     NcConfig cfg;
+     std::string err;
+@@ -742,6 +823,8 @@ int main(int argc, char** argv) {
+     int top_k = 0;
+     uint64_t seed = 42;
+     bool do_info = false, do_bench = false, do_serve = false;
++    bool dump_all = false, force_given = false;
++    std::string force_csv;
+     NcHttpServerConfig http_cfg;
+     int http_port = 0;
+ 
+@@ -812,6 +895,8 @@ int main(int argc, char** argv) {
+         else if (a == "--lookup") opts.lookup_min_match = std::atoi(nx().c_str());
+         else if (a == "--lookup-max-t") opts.lookup_max_t = std::atoi(nx().c_str());
+         else if (a == "--dump-taps") opts.dump_taps_dir = nx();
++        else if (a == "--dump-all") dump_all = true;
++        else if (a == "--force") { force_csv = nx(); force_given = true; }
+         else if (a == "--pp") pp_csv = nx();
+         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
+         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
+@@ -823,6 +908,30 @@ int main(int argc, char** argv) {
+         print_usage();
+         return 2;
+     }
++    // --dump-all and --force are for the one-shot run on token ids, with a directory to write to: nothing else gives them a meaning.
++    std::vector<int> force_ids;
++    if (dump_all || force_given) {
++        const char* which = force_given ? "--force" : "--dump-all";
++        if (do_serve || http_port > 0 || do_bench || do_info) {
++            std::fprintf(stderr, "ERROR: %s is for the one-shot run (--ids ... --dump-taps DIR), not for --serve, --port, --bench or --info\n", which);
++            return 2;
++        }
++        if (ids_csv.empty() || !chat_msg.empty() || !prompt_txt.empty() || !image_path.empty() || !opts.mmproj_path.empty() ||
++            opts.dump_taps_dir.empty()) {
++            std::fprintf(stderr, "ERROR: %s needs --ids and --dump-taps DIR, and takes no --chat, --prompt, --image or --mmproj\n", which);
++            return 2;
++        }
++        if (force_given) {
++            if (!parse_csv_ints_strict(force_csv, force_ids)) {
++                std::fprintf(stderr, "ERROR: --force takes a comma-separated list of token ids (at least one), got '%s'\n", force_csv.c_str());
++                return 2;
++            }
++            if (opts.lookup_min_match > 0 || temp > 0.0f) {
++                std::fprintf(stderr, "ERROR: --force takes no --lookup and no --temp: the tokens are given, and the rows are the raw distribution\n");
++                return 2;
++            }
++        }
++    }
+     if (do_info) return run_info(opts.model_dir);
+ 
+     if (num_gpus_flag > 0 && !explicit_gpu_ids) {
+@@ -886,6 +995,15 @@ int main(int argc, char** argv) {
+         return 1;
+     }
+ 
++    if (force_given) {
++        for (int id : force_ids) {
++            if (id < 0 || id >= eng.config().vocab_size) {
++                std::fprintf(stderr, "ERROR: --force names token %d, outside the vocabulary (0..%d)\n", id, eng.config().vocab_size - 1);
++                return 2;
++            }
++        }
++    }
++
+     if (do_serve) return run_serve(eng, opts);
+     if (http_port > 0) {
+         http_cfg.port = http_port;
+@@ -1034,6 +1152,11 @@ int main(int argc, char** argv) {
+     int next_id = 0;
+     bool need_logits = (temp > 0.0f) || !opts.dump_taps_dir.empty();
+ 
++    std::vector<NcTopRow> all_rows;
++    if (dump_all) {
++        all_rows.reserve(prompt_ids.size());
++        eng.set_row_sink(&all_rows);
++    }
+     auto t_pp0 = std::chrono::steady_clock::now();
+     if (!image_path.empty()) {
+         if (!eng.has_mmproj()) {
+@@ -1076,6 +1199,7 @@ int main(int argc, char** argv) {
+     }
+     auto t_pp1 = std::chrono::steady_clock::now();
+     double pp_s = std::chrono::duration<double>(t_pp1 - t_pp0).count();
++    if (dump_all) eng.set_row_sink(nullptr);
+ 
+     if (!opts.dump_taps_dir.empty() && !logits.empty()) {
+         std::vector<std::pair<float, int>> top;
+@@ -1093,6 +1217,31 @@ int main(int argc, char** argv) {
+         std::fprintf(stderr, "[nc] Dumped parity taps + top-32 logits to %s\n", opts.dump_taps_dir.c_str());
+     }
+ 
++    if (dump_all) {
++        std::string werr;
++        if (all_rows.size() != prompt_ids.size()) {
++            std::fprintf(stderr, "ERROR --dump-all: %zu rows were written for %zu tokens\n", all_rows.size(), prompt_ids.size());
++            return 1;
++        }
++        const std::string stem = opts.dump_taps_dir + "/all_top64";
++        if (!write_top_records(stem + ".bin", all_rows, werr) ||
++            !write_text_file(stem + ".json",
++                             "{\"positions\": " + std::to_string(all_rows.size()) + ", \"k\": " + std::to_string(NC_TOP_K) +
++                             ", \"vocab\": " + std::to_string(eng.config().vocab_size) + "}\n", werr)) {
++            std::fprintf(stderr, "ERROR --dump-all: %s\n", werr.c_str());
++            return 1;
++        }
++        std::fprintf(stderr, "[nc] Dumped the top-%d log-probabilities of all %zu positions to %s.bin\n",
++                     NC_TOP_K, all_rows.size(), stem.c_str());
++    }
++    if (force_given) {
++        if ((int)logits.size() != eng.config().vocab_size) {
++            std::fprintf(stderr, "ERROR --force: the prompt's logits are %zu values, the vocabulary is %d\n", logits.size(), eng.config().vocab_size);
++            return 1;
++        }
++        return run_forced(eng, opts, force_ids, logits);
++    }
++
+     if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
+ 
+     eng.reset_stats();
+diff --git a/engine/src/nemochonk/nc_top_logprobs.hpp b/engine/src/nemochonk/nc_top_logprobs.hpp
+new file mode 100644
+index 0000000..68b702f
+--- /dev/null
++++ b/engine/src/nemochonk/nc_top_logprobs.hpp
+@@ -0,0 +1,77 @@
++// engine/src/nemochonk/nc_top_logprobs.hpp - the largest log-probabilities of one row of logits (firemine's patch 0001:
++// `--dump-all` and `--force` of nc_main.cpp write one record of this kind for each position or step).
++//
++// A record is NC_TOP_K pairs of (int32 id, float32 log-probability), the largest first, in memory order and so little
++// endian on every host this engine is built for. The log-probability is the logit minus the log of the sum of
++// exp(logit) over the whole vocabulary (the plain softmax, no temperature, no filter), both computed in double
++// precision. Equal values are ordered by the lower id first, so a record is a function of its row alone.
++//
++// The header has no GPU or CUDA dependency, so that its test (nc_unit_test.cpp, test_top_logprobs) is plain host code.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <limits>
++#include <utility>
++#include <vector>
++
++#if !defined(__BYTE_ORDER__) || !defined(__ORDER_LITTLE_ENDIAN__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
++#error "the dump of nc_top_logprobs.hpp is little endian and is written as it is in memory"
++#endif
++
++namespace strata::nemochonk {
++
++constexpr int NC_TOP_K = 64;
++
++struct NcTopRow {
++    struct Entry {
++        int32_t id;
++        float logprob;
++    };
++    Entry top[NC_TOP_K];
++};
++static_assert(sizeof(NcTopRow::Entry) == 8 && sizeof(NcTopRow) == 8 * NC_TOP_K,
++              "a record of the dump is NC_TOP_K pairs of (int32, float32) with no padding");
++
++// The NC_TOP_K largest log-probabilities of `logits[0..V)` into `out`. False (and `out` untouched) for fewer than NC_TOP_K
++// logits and for a row that holds a value that is not finite: such a row is not a distribution.
++inline bool nc_top_logprobs(const float* logits, int V, NcTopRow& out) {
++    if (logits == nullptr || V < NC_TOP_K) return false;
++    float peak = logits[0];
++    for (int i = 0; i < V; ++i) {
++        if (!std::isfinite(logits[i])) return false;
++        if (logits[i] > peak) peak = logits[i];
++    }
++    double sum = 0.0;
++    for (int i = 0; i < V; ++i) sum += std::exp((double)logits[i] - (double)peak);
++    const double norm = (double)peak + std::log(sum);
++
++    // The K best by one pass over the row: a pool of up to 2K candidates, cut to the K best whenever it is full, and a
++    // bar (the weakest value kept) that a later logit must beat strictly: the ids come in ascending order, so a logit that
++    // only equals the bar has a higher id than the one it would replace and loses the tie.
++    using Candidate = std::pair<float, int>;
++    const auto better = [](const Candidate& a, const Candidate& b) {
++        return a.first > b.first || (a.first == b.first && a.second < b.second);
++    };
++    std::vector<Candidate> pool;
++    pool.reserve(2 * (size_t)NC_TOP_K);
++    float bar = -std::numeric_limits<float>::infinity();
++    for (int i = 0; i < V; ++i) {
++        if (!(logits[i] > bar)) continue;
++        pool.emplace_back(logits[i], i);
++        if (pool.size() == 2 * (size_t)NC_TOP_K) {
++            std::nth_element(pool.begin(), pool.begin() + (NC_TOP_K - 1), pool.end(), better);
++            pool.resize((size_t)NC_TOP_K);
++            bar = pool[(size_t)NC_TOP_K - 1].first;
++        }
++    }
++    std::sort(pool.begin(), pool.end(), better);
++    for (int j = 0; j < NC_TOP_K; ++j) {
++        out.top[j].id = pool[(size_t)j].second;
++        out.top[j].logprob = (float)((double)pool[(size_t)j].first - norm);
++    }
++    return true;
++}
++
++}  // namespace strata::nemochonk
+diff --git a/engine/src/nemochonk/nc_unit_test.cpp b/engine/src/nemochonk/nc_unit_test.cpp
+index e964ba1..61e5671 100644
+--- a/engine/src/nemochonk/nc_unit_test.cpp
++++ b/engine/src/nemochonk/nc_unit_test.cpp
+@@ -2993,6 +2993,68 @@ static bool test_decode_serve_path() {
+     return ok;
+ }
+ 
++// --dump-all and --force (nc_top_logprobs.hpp): the 64 largest log-probabilities of a row of logits against a brute force in
++// long double (a full sort by (value descending, id ascending) and the log of the sum of exp over the whole row).
++static bool test_top_logprobs() {
++    bool ok = true;
++    std::mt19937 rng(20261219);
++    const int V = 4099;   // not a multiple of the pool's size, so that the last pass cuts a part-filled pool
++    auto check_row = [&](const std::vector<float>& row, const char* what) {
++        NcTopRow got;
++        if (!nc_top_logprobs(row.data(), (int)row.size(), got)) { std::printf("  top_logprobs %s: refused\n", what); return false; }
++        std::vector<int> order((size_t)row.size());
++        for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
++        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return row[(size_t)a] > row[(size_t)b]; });
++        long double peak = row[(size_t)order[0]], sum = 0.0L;
++        for (float v : row) sum += expl((long double)v - peak);
++        const long double norm = peak + logl(sum);
++        bool same = true;
++        double worst = 0.0;
++        for (int j = 0; j < NC_TOP_K; ++j) {
++            const long double want = (long double)row[(size_t)order[(size_t)j]] - norm;
++            const double diff = std::fabs((double)want - (double)got.top[j].logprob);
++            worst = std::max(worst, diff);
++            if (got.top[j].id != order[(size_t)j] || diff > 1e-5) same = false;   // stable_sort keeps the lower id first among equals
++        }
++        if (!same) std::printf("  top_logprobs %s: ids or values differ (worst %.3g)\n", what, worst);
++        return same;
++    };
++    {   // Gaussian logits with a spread like a model's: about 4 sigma between the best and the median
++        std::vector<float> row((size_t)V);
++        std::normal_distribution<float> nd(0.0f, 3.0f);
++        for (auto& v : row) v = nd(rng);
++        ok &= check_row(row, "gaussian");
++    }
++    {   // Many equal values (ties go to the lower id), all of them across the cut at the 64th place
++        std::vector<float> row((size_t)V, 1.0f);
++        for (int i = 0; i < V; i += 7) row[(size_t)i] = 2.0f;
++        ok &= check_row(row, "ties");
++    }
++    {   // Every logit equal: a uniform row, the first 64 ids, log-probability -log V
++        std::vector<float> row((size_t)V, 0.25f);
++        ok &= check_row(row, "uniform");
++    }
++    {   // A very large logit: the double sum does not overflow and the best log-probability is near 0
++        std::vector<float> row((size_t)V, -30.0f);
++        row[(size_t)V - 1] = 80.0f;
++        NcTopRow got;
++        ok &= nc_top_logprobs(row.data(), V, got) && got.top[0].id == V - 1 && std::fabs(got.top[0].logprob) < 1e-6f;
++    }
++    {   // A row that is not a distribution, and a row that is too short
++        std::vector<float> row((size_t)V, 0.0f);
++        NcTopRow got;
++        row[5] = std::numeric_limits<float>::quiet_NaN();
++        ok &= !nc_top_logprobs(row.data(), V, got);
++        row[5] = std::numeric_limits<float>::infinity();
++        ok &= !nc_top_logprobs(row.data(), V, got);
++        ok &= !nc_top_logprobs(row.data(), NC_TOP_K - 1, got);
++        ok &= !nc_top_logprobs(nullptr, V, got);
++    }
++    std::printf("[%s] --dump-all / --force top-64 log-probabilities (nc_top_logprobs): %s\n",
++                ok ? "PASS/CHECK" : "FAIL", ok ? "OK" : "FAIL");
++    return ok;
++}
++
+ int main() {
+     std::setvbuf(stdout, nullptr, _IONBF, 0);
+     bool ok = true;
+@@ -3037,6 +3099,7 @@ int main() {
+     ok &= test_rollback_copy();
+     ok &= test_prefix_split_pos();
+     ok &= test_decode_serve_path();
++    ok &= test_top_logprobs();
+     std::printf("ALL UNIT TESTS: %s\n", ok ? "PASS" : "FAIL");
+     return ok ? 0 : 1;
+ }

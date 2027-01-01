@@ -1,0 +1,227 @@
+From 878a126be6a68336736ad01157a507c5239d8951 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 17:13:35 +0100
+Subject: [PATCH 1/8] mtp: draft among a list of token ids
+ (LLAMA_MTP_DRAFT_VOCAB_FILE)
+
+A draft step of the qwen35moe MTP block multiplied its hidden state by the whole
+LM head (248320 rows of Q6_K, 417 MB on Qwen3.6-35B-A3B), most of the step's bytes.
+With LLAMA_MTP_DRAFT_VOCAB_FILE the loader copies the head's rows of the listed ids
+into a tensor of the same type beside it; the draft graph multiplies by that, and
+the backend sampler maps its candidates to token ids through t_logits_ids (without
+backend sampling the logits are scattered into a -inf row). The target still checks
+every draft against the whole vocabulary.
+
+Ported to 1579b025: a weight scale is a map in the model (w_scales) now, not
+output_s: a head with a weight scale or an input scale is refused as one with
+output_s was, and so is a Hadamard-folded head (prism.hadamard) and -sm tensor,
+because the copy would not follow the rotation or the split; the copy takes the
+head's precision policy (prec_policy) with it, and build_lora_mm has no scale
+argument any more. llama_model_load_draft_vocab runs after load_tensors_hadamard,
+at the end of load_tensors as before.
+---
+ src/llama-graph.cpp      |  3 +-
+ src/llama-graph.h        |  1 +
+ src/llama-model.cpp      | 93 +++++++++++++++++++++++++++++++++++++++-
+ src/llama-model.h        |  5 +++
+ src/models/qwen35moe.cpp | 17 +++++++-
+ 5 files changed, 116 insertions(+), 3 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index e14fd2a..524daf4 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1622,6 +1622,7 @@ void llm_graph_result::reset() {
+     t_inp_tokens  = nullptr;
+     t_inp_embd    = nullptr;
+     t_logits      = nullptr;
++    t_logits_ids  = nullptr;
+     t_embd        = nullptr;
+     t_embd_pooled = nullptr;
+     t_embd_span   = nullptr;
+@@ -4812,7 +4813,7 @@ void llm_graph_context::build_sampling() const {
+                 /*.logits       =*/ logits_seq,
+                 /*.probs        =*/ nullptr,
+                 /*.sampled      =*/ nullptr,
+-                /*.candidates   =*/ nullptr,
++                /*.candidates   =*/ res->t_logits_ids, // null: the logits cover the whole vocabulary
+             };
+ 
+             assert(sampler->iface->backend_apply);
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 4406399..bff9a6d 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1058,6 +1058,7 @@ public:
+     ggml_tensor * t_inp_tokens  = nullptr;
+     ggml_tensor * t_inp_embd    = nullptr; // [n_embd_inp, n_tokens]
+     ggml_tensor * t_logits      = nullptr;
++    ggml_tensor * t_logits_ids  = nullptr; // [n] I32 token id of each logit, when t_logits covers part of the vocabulary
+     ggml_tensor * t_embd        = nullptr;
+     ggml_tensor * t_embd_pooled = nullptr;
+     ggml_tensor * t_embd_span   = nullptr; // [n_embd_out or 1, n_pooled], one row per span
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 4de6e71..4e63f5f 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -32,6 +32,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <cmath>
++#include <fstream>
+ #include <functional>
+ #include <map>
+ #include <numeric>
+@@ -1836,6 +1837,96 @@ void llama_model_base::load_prec_policy(llama_model_loader & ml) {
+     prec_policy.load(ml, *this);
+ }
+ 
++// MTP drafts among part of the vocabulary. LLAMA_MTP_DRAFT_VOCAB_FILE names a text file of token ids (whitespace
++// separated), the ones the model's answers use most. Their rows of the LM head the MTP block uses are copied, in the
++// head's own type, into a buffer of the same type beside it, so a draft step reads that share of the head instead of
++// all of it (Qwen3.6-35B-A3B: 417 MB, most of a draft step's bytes). The drafts can then only propose those ids; the
++// target still checks every draft against its whole vocabulary, so this costs acceptance, never a different answer.
++static bool llama_model_load_draft_vocab(llama_model & model, std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> & ctxs_bufs) {
++    const char * path = getenv("LLAMA_MTP_DRAFT_VOCAB_FILE");
++    if (path == nullptr || *path == '\0' || model.hparams.n_layer_nextn == 0) {
++        return true;
++    }
++    const uint32_t il = model.hparams.n_layer();
++    ggml_tensor * head = il < model.layers.size() && model.layers[il].nextn.shared_head_head
++            ? model.layers[il].nextn.shared_head_head : model.output;
++    // the copied rows are multiplied as they are: a weight scale, a Hadamard rotation or a tensor split of the head
++    // would not follow them to the copy
++    if (head == nullptr || head->buffer == nullptr || model.w_scales.get(head) != nullptr || model.w_scales.get_input(head) != nullptr ||
++            model.hdmd.rot.count(head) > 0 || model.split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
++        LLAMA_LOG_WARN("%s: no plain LM head to take the draft vocabulary from; drafts use the whole vocabulary\n", __func__);
++        return true;
++    }
++    const int64_t n_vocab = head->ne[1];
++
++    std::vector<int32_t> ids;
++    {
++        std::ifstream in(path);
++        if (!in) {
++            LLAMA_LOG_ERROR("%s: cannot read %s\n", __func__, path);
++            return false;
++        }
++        std::vector<bool> seen(n_vocab, false);
++        int64_t id;
++        while (in >> id) {
++            if (id < 0 || id >= n_vocab) {
++                LLAMA_LOG_ERROR("%s: token id %lld in %s is outside the vocabulary (%lld)\n", __func__, (long long) id, path, (long long) n_vocab);
++                return false;
++            }
++            if (!seen[id]) {
++                seen[id] = true;
++                ids.push_back((int32_t) id);
++            }
++        }
++    }
++    if (ids.empty() || (int64_t) ids.size() >= n_vocab) {
++        LLAMA_LOG_WARN("%s: %s names %zu token ids; drafts use the whole vocabulary\n", __func__, path, ids.size());
++        return true;
++    }
++    const int64_t n = ids.size();
++
++    ggml_init_params params = { 2*ggml_tensor_overhead(), nullptr, /*no_alloc =*/ true };
++    ggml_context_ptr ctx { ggml_init(params) };
++    ggml_tensor * draft_head = ggml_new_tensor_2d(ctx.get(), head->type, head->ne[0], n);
++    ggml_tensor * draft_ids  = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, n);
++    ggml_set_name(draft_head, "mtp_draft_head");
++    ggml_set_name(draft_ids,  "mtp_draft_ids");
++    ggml_backend_buffer_ptr buf { ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_buffer_get_type(head->buffer)) };
++    if (!buf) {
++        LLAMA_LOG_ERROR("%s: cannot allocate the draft head\n", __func__);
++        return false;
++    }
++    ggml_backend_buffer_set_usage(buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++
++    const size_t row = ggml_row_size(head->type, head->ne[0]);
++    std::vector<uint8_t> whole(ggml_nbytes(head));
++    ggml_backend_tensor_get(head, whole.data(), 0, whole.size());
++    std::vector<uint8_t> rows(n * row);
++    for (int64_t i = 0; i < n; ++i) {
++        memcpy(rows.data() + i*row, whole.data() + (size_t) ids[i]*row, row);
++    }
++    ggml_backend_tensor_set(draft_head, rows.data(), 0, rows.size());
++    ggml_backend_tensor_set(draft_ids,  ids.data(),  0, n*sizeof(int32_t));
++
++    // the copy multiplies with the head's own precision settings
++    if (const auto it = model.prec_policy.prec_acc.find(head); it != model.prec_policy.prec_acc.end()) {
++        model.prec_policy.set_acc(draft_head, it->second);
++    }
++    if (const auto it = model.prec_policy.prec_src1.find(head); it != model.prec_policy.prec_src1.end()) {
++        model.prec_policy.set_src1(draft_head, it->second);
++    }
++
++    model.draft_head = draft_head;
++    model.draft_ids  = draft_ids;
++    LLAMA_LOG_INFO("%s: MTP drafts among %lld of %lld token ids (%s), a %.1f MiB head in %s\n", __func__,
++            (long long) n, (long long) n_vocab, path, rows.size() / 1024.0 / 1024.0, ggml_backend_buffer_name(buf.get()));
++
++    std::vector<ggml_backend_buffer_ptr> bufs;
++    bufs.emplace_back(std::move(buf));
++    ctxs_bufs.emplace_back(std::move(ctx), std::move(bufs));
++    return true;
++}
++
+ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     const auto & split_mode   = params.split_mode;
+     const bool use_mlock      = params.load_mode == LLAMA_LOAD_MODE_MLOCK || params.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
+@@ -2166,7 +2257,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+ 
+     load_tensors_hadamard();
+ 
+-    return true;
++    return llama_model_load_draft_vocab(*this, pimpl->ctxs_bufs);
+ }
+ 
+ // read and check the prism.hadamard metadata, and record the folded weights (load_tensors_hadamard makes the tensors)
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 768e513..23c2b26 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -856,6 +856,11 @@ struct llama_model {
+     struct ggml_tensor * output_b        = nullptr;
+     struct ggml_tensor * output_norm_enc = nullptr;
+ 
++    // MTP drafts among part of the vocabulary (LLAMA_MTP_DRAFT_VOCAB_FILE): the LM head's rows of those token ids,
++    // in the head's own type, and the ids themselves, in a buffer of their own
++    struct ggml_tensor * draft_head = nullptr;
++    struct ggml_tensor * draft_ids  = nullptr; // [n] I32
++
+     // NextN/MTP model-level projections
+     struct ggml_tensor * nextn_proj_pre  = nullptr;
+     struct ggml_tensor * nextn_proj_post = nullptr;
+diff --git a/src/models/qwen35moe.cpp b/src/models/qwen35moe.cpp
+index cf6dd9e..2e9f11d 100644
+--- a/src/models/qwen35moe.cpp
++++ b/src/models/qwen35moe.cpp
+@@ -691,7 +691,22 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
+ 
+     ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
+     GGML_ASSERT(head_w && "QWEN35MOE MTP: missing LM head (nextn.shared_head_head or model.output)");
+-    cur = build_lora_mm(head_w, cur);
++    if (model.draft_head != nullptr) {
++        // the drafts choose among the token ids of model.draft_ids only (llama_model_load_draft_vocab)
++        cur = build_lora_mm(model.draft_head, cur);
++        if (samplers.empty()) {
++            // raw logits leave the graph n_vocab per row: the drafted ids get their logits, all others -inf
++            const int64_t n_vocab = head_w->ne[1];
++            ggml_tensor * all  = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_vocab, cur->ne[1]), -INFINITY);
++            ggml_tensor * part = ggml_reshape_3d(ctx0, cur, 1, cur->ne[0], cur->ne[1]);
++            cur = ggml_reshape_2d(ctx0, ggml_set_rows(ctx0, all, part, model.draft_ids), n_vocab, cur->ne[1]);
++        } else {
++            // the backend samplers take each logit's token id from here
++            res->t_logits_ids = model.draft_ids;
++        }
++    } else {
++        cur = build_lora_mm(head_w, cur);
++    }
+     cb(cur, "result_output", -1);
+ 
+     res->t_logits = cur;
+-- 
+2.56.0
+

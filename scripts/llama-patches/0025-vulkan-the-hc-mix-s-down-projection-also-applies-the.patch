@@ -1,0 +1,286 @@
+From 72b5288273a02fe8aa69be2c661dc2f3c362e5b7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 23:07:33 +0100
+Subject: [PATCH 25/26] vulkan: the hc mix's down projection also applies the
+ SILU of its low-rank rows
+
+Every hyper-connection mix is a q8_0 mat-vec of 260 rows per token (the 256-value low-rank vector and the
+4 injection weights), scaled by 1/hc (already a MUL_MAT_SCALE fusion), then a SILU of the first 256
+rows, then the up projection that reads it: the SILU is a dispatch and a barrier on the chain, 80 times
+per token. The mat-vec shaders get MAT_VEC_FUSION_FLAGS_SILU_ROWS: after storing a result they also write
+the SILU of it, for the first silu_rows rows of a column, into the Fuse1 binding (not readonly any more)
+at silu_stride per column, the arithmetic of unary.comp's op_silu on the value that was stored. The
+fusion is MUL_MAT, SCALE and the SILU of a view of the SCALE's first rows (only empty nodes, views,
+between them, so nothing else is allocated between the group's nodes): the mat-vec dispatch has the
+SCALE's tensor as its output and the SILU's as the fifth binding, both are outputs of the group (write
+mask). Dense mat-vecs only (the MMVQ one of the tokens >= 2 and the float one of one token).
+
+An earlier version applied the SILU while loading B in the up projection's q6_K shader (-80 dispatches
+and -80 barriers as well): the load-time SILU made that mat-vec 3.2 us slower, 1.7 us with the SILU of
+the 512 values done once per workgroup in shared memory, and the speed did not move (+1.7 / +0.8 %
+against +2.8 / +2.3 % before it); as the epilogue of the producer it costs a few instructions in the
+invocation that stores the result (+2.2 / +1.5 % over the series without it).
+
+Exactness: 6 answers (quick, italiano, a 10819-token prompt; first request and the cached one; 512
+tokens, MTP 1 draft, -ub 256, draft vocabulary) are byte-identical with the q4-fuse build, with the same
+draft counts.
+
+MTP verification graph (T=2): dispatches 1923 -> 1843, barriers 1165 -> 1085 (the 80 SILUs);
+GGML_VK_PERF_LOGGER nodes 1912 -> 1832.
+---
+ .../ggml-vulkan/ggml-vulkan-push-constants.h  |  2 +
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |  4 ++
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 62 +++++++++++++++++--
+ .../vulkan-shaders/mul_mat_vec_base.glsl      | 23 +++++++
+ .../vulkan-shaders/mul_mat_vec_iface.glsl     |  6 +-
+ 5 files changed, 91 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index 97d569c..0c10fe3 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -72,6 +72,8 @@ struct vk_mat_vec_push_constants {
+     uint32_t broadcast2;
+     uint32_t broadcast3;
+     float    scale; // with MAT_VEC_FUSION_FLAGS_SCALE_CONST: every result is multiplied by it (a fused SCALE)
++    uint32_t silu_rows;   // with MAT_VEC_FUSION_FLAGS_SILU_ROWS: the first rows that also go through a SILU into the fifth binding
++    uint32_t silu_stride; // and the stride of its columns
+ };
+ 
+ struct vk_mat_vec_p021_push_constants {
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index d770909..8595150 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1245,6 +1245,7 @@ typedef std::vector<vk_submission> vk_sequence;
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
+ #define MAT_VEC_FUSION_FLAGS_SCALE_CONST 0x80
++#define MAT_VEC_FUSION_FLAGS_SILU_ROWS 0x100
+ 
+ struct vk_staging_memcpy {
+     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
+@@ -1452,6 +1453,9 @@ struct ggml_backend_vk_context {
+     // QSA indexer gather+add+top_k fused into one radix-select
+     bool fused_topk_qsa {};
+     bool fused_hc_post_gate {};
++    // MUL_MAT, SCALE, SILU of the first rows (ggml_vk_can_fuse_scale_silu_rows): the node being dispatched is the mat-vec, its
++    // output is the SCALE's and the fifth binding gets the SILU's
++    bool fused_silu_rows {};
+     // SIGMOID, SCALE, DSV4_HC_POST, RMS_NORM, MUL (ggml_vk_can_fuse_hc_post_rms_norm)
+     bool fused_hc_post_rms_norm {};
+     // RMS_NORM, MUL, SIGMOID, MUL (ggml_vk_can_fuse_rms_norm_gate)
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 1ea20b5..8ecd06f 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -7949,6 +7949,9 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     ggml_tensor * dst = cgraph->nodes[node_idx];
+     const ggml_tensor * src0 = dst->src[swap_inputs ? 1 : 0];
+     const ggml_tensor * src1 = dst->src[swap_inputs ? 0 : 1];
++    // MUL_MAT + SCALE + SILU of the first rows (ggml_vk_can_fuse_scale_silu_rows): the mat-vec knows the SCALE, the SILU is its
++    // fifth binding's
++    const int n_fused = ctx->fused_silu_rows ? 1 : ctx->num_additional_fused_ops;
+ 
+     VK_LOG_DEBUG("ggml_vk_mul_mat_vec_q_f16((" << src0 << ", name=" << src0->name << ", type=" << src0->type << ", ne0=" << src0->ne[0] << ", ne1=" << src0->ne[1] << ", ne2=" << src0->ne[2] << ", ne3=" << src0->ne[3] << ", nb0=" << src0->nb[0] << ", nb1=" << src0->nb[1] << ", nb2=" << src0->nb[2] << ", nb3=" << src0->nb[3];
+     std::cerr << "), (" << src1 << ", name=" << src1->name << ", type=" << src1->type << ", ne0=" << src1->ne[0] << ", ne1=" << src1->ne[1] << ", ne2=" << src1->ne[2] << ", ne3=" << src1->ne[3] << ", nb0=" << src1->nb[0] << ", nb1=" << src1->nb[1] << ", nb2=" << src1->nb[2] << ", nb3=" << src1->nb[3];
+@@ -8064,7 +8067,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+         }
+     }
+ 
+-    vk_subbuffer d_D = ggml_vk_tensor_subbuffer(ctx, cgraph->nodes[node_idx + ctx->num_additional_fused_ops]);
++    vk_subbuffer d_D = ggml_vk_tensor_subbuffer(ctx, cgraph->nodes[node_idx + n_fused]);
+     vk_subbuffer d_Qx = ggml_vk_tensor_subbuffer(ctx, src0);
+     vk_subbuffer d_Qy = ggml_vk_tensor_subbuffer(ctx, src1);
+     vk_subbuffer d_X, d_Y;
+@@ -8144,11 +8147,11 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+ 
+     vk_subbuffer d_F0 = d_D;
+     float scale_const = 1.0f;
+-    if (ctx->num_additional_fused_ops > 0 && cgraph->nodes[node_idx + 1]->op == GGML_OP_SCALE) {
++    if (n_fused > 0 && cgraph->nodes[node_idx + 1]->op == GGML_OP_SCALE) {
+         // MUL_MAT + SCALE (ggml_vk_can_fuse): the shader multiplies the finished dot products
+         scale_const = ggml_get_op_params_f32(cgraph->nodes[node_idx + 1], 0);
+         fusion_flags |= MAT_VEC_FUSION_FLAGS_SCALE_CONST;
+-    } else if (ctx->num_additional_fused_ops > 0) {
++    } else if (n_fused > 0) {
+         const ggml_tensor * add = cgraph->nodes[node_idx + 1];
+         const ggml_tensor * bias = add->src[0] == dst ? add->src[1] : add->src[0];
+ 
+@@ -8157,7 +8160,15 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+     }
+ 
+     vk_subbuffer d_F1 = d_D;
+-    if (ctx->num_additional_fused_ops == 2) {
++    uint32_t silu_rows = 0, silu_stride = 0;
++    if (ctx->fused_silu_rows) {
++        // the SILU of the first rows, the last node of the group, goes to the fifth binding
++        const ggml_tensor * silu = cgraph->nodes[node_idx + ctx->num_additional_fused_ops];
++        d_F1 = ggml_vk_tensor_subbuffer(ctx, silu);
++        silu_rows = (uint32_t)silu->ne[0];
++        silu_stride = (uint32_t)(silu->nb[1] / sizeof(float));
++        fusion_flags |= MAT_VEC_FUSION_FLAGS_SILU_ROWS;
++    } else if (n_fused == 2) {
+         const ggml_tensor * add = cgraph->nodes[node_idx + 2];
+         const ggml_tensor * bias = add->src[0] == cgraph->nodes[node_idx + 1] ? add->src[1] : add->src[0];
+ 
+@@ -8185,7 +8196,7 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
+             stride_batch_x, stride_batch_y, stride_batch_d,
+             fusion_flags, base_work_group_y,
+             (uint32_t)ne02, (uint32_t)ne12, (uint32_t)r2, (uint32_t)r3,
+-            scale_const,
++            scale_const, silu_rows, silu_stride,
+         };
+         ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,
+                                   {
+@@ -16040,6 +16051,35 @@ static bool ggml_vk_can_fuse_unary_mul(const struct ggml_cgraph * cgraph, int un
+     return ggml_can_repeat(unary, mul->src[0]);
+ }
+ 
++// MUL_MAT, SCALE (ggml_vk_can_fuse's) and the SILU of the first rows of the SCALE's result, a view of it with only empty nodes
++// between them (the hc mix's down projection and the low-rank vector it activates): the mat-vec applies the SILU to the
++// finished results of those rows and writes it to the SILU's tensor, next to the SCALE's (MAT_VEC_FUSION_FLAGS_SILU_ROWS).
++// Returns the index of the SILU, or -1.
++static int ggml_vk_can_fuse_scale_silu_rows(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
++    const ggml_tensor * scale = cgraph->nodes[node_idx + 1];
++    int k = node_idx + 2;
++    while (k < cgraph->n_nodes && k <= node_idx + 10 && ggml_vk_is_empty(cgraph->nodes[k])) {
++        k++;
++    }
++    if (k >= cgraph->n_nodes || k > node_idx + 10) {
++        return -1;
++    }
++    const ggml_tensor * silu = cgraph->nodes[k];
++    if (silu->op != GGML_OP_UNARY || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU || (silu->flags & GGML_TENSOR_FLAG_OUTPUT) ||
++        (silu->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 || silu->type != GGML_TYPE_F32) {
++        return -1;
++    }
++    // the first rows of every column of the SCALE's result, f32
++    const ggml_tensor * lo = silu->src[0];
++    if (lo->view_src != scale || lo->view_offs != 0 || lo->type != GGML_TYPE_F32 || scale->type != GGML_TYPE_F32 ||
++        lo->ne[0] > scale->ne[0] || lo->ne[1] != scale->ne[1] || lo->ne[2] != 1 || lo->ne[3] != 1 || scale->ne[2] != 1 || scale->ne[3] != 1 ||
++        lo->nb[0] != sizeof(float) || lo->nb[1] != scale->nb[1] || !ggml_are_same_shape(lo, silu) || !ggml_is_contiguous(silu) ||
++        get_misalign_bytes(ctx, silu) != 0 || get_misalign_bytes(ctx, scale) != 0) {
++        return -1;
++    }
++    return k;
++}
++
+ static bool ggml_vk_can_fuse_unary_mul_pair(const struct ggml_cgraph * cgraph, int node_idx) {
+     const enum ggml_op ops[]    = { GGML_OP_UNARY, GGML_OP_MUL };
+     const int           outputs[] = { node_idx + 1 };
+@@ -17096,6 +17136,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+         ctx->fused_hc_post_gate = false;
+         ctx->fused_gdn_cache = nullptr;
+         ctx->fused_hc_post_rms_norm = false;
++        ctx->fused_silu_rows = false;
+         ctx->fused_rms_norm_gate = false;
+         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+         const char *fusion_string {};
+@@ -17127,6 +17168,16 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 fusion_string = "MUL_MAT_SCALE";
+                 op_srcs_fused_elementwise[0] = false;
+                 op_srcs_fused_elementwise[1] = true;
++                const int silu_k = ggml_vk_can_fuse_scale_silu_rows(ctx, cgraph, i);
++                if (silu_k > 0) {
++                    ctx->num_additional_fused_ops = silu_k - i;
++                    ctx->fused_silu_rows = true;
++                    // the SCALE's result (node 1) is an output as well as the SILU's
++                    ctx->fused_ops_write_mask |= 1 << 1;
++                    fusion_string = "MUL_MAT_SCALE_SILU_ROWS";
++                    std::fill_n(op_srcs_fused_elementwise, ctx->num_additional_fused_ops + 1, false);
++                    op_srcs_fused_elementwise[1] = true;
++                }
+             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_MUL_MAT_ID, GGML_OP_ADD_ID, GGML_OP_MUL })) {
+                 ctx->num_additional_fused_ops = 2;
+                 fusion_string = "MUL_MAT_ID_ADD_ID_MUL";
+@@ -17382,6 +17433,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_hc_post_gate = false;
+                 ctx->fused_gdn_cache = nullptr;
+                 ctx->fused_hc_post_rms_norm = false;
++                ctx->fused_silu_rows = false;
+                 ctx->fused_rms_norm_gate = false;
+                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
+                 fusion_string = nullptr;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+index 23cdce7..f563387 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl
+@@ -37,6 +37,8 @@ layout (push_constant) uniform parameter
+     uint broadcast2;
+     uint broadcast3;
+     float scale;
++    uint silu_rows;
++    uint silu_stride;
+ #endif
+ } p;
+ 
+@@ -150,6 +152,13 @@ void reduce_result(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t
+                 }
+ #endif
+                 data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(temp[j][n]);
++#ifndef MUL_MAT_ID
++                if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SILU_ROWS) != 0 && first_row + n < p.silu_rows) {
++                    // as unary.comp's op_silu, of the value that was stored
++                    const float sv = float(temp[j][n]);
++                    data_fuse1[j*p.silu_stride + first_row + n] = D_TYPE(sv / (1.0f + exp(-sv)));
++                }
++#endif
+             }
+         }
+     }
+@@ -209,6 +218,13 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
+                 }
+ #endif
+                 data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(temp[j][n]);
++#ifndef MUL_MAT_ID
++                if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SILU_ROWS) != 0 && first_row + n < p.silu_rows) {
++                    // as unary.comp's op_silu, of the value that was stored
++                    const float sv = float(temp[j][n]);
++                    data_fuse1[j*p.silu_stride + first_row + n] = D_TYPE(sv / (1.0f + exp(-sv)));
++                }
++#endif
+             }
+         }
+     }
+@@ -258,6 +274,13 @@ void reduce_result(FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const in uint32_t d_offs
+                 }
+ #endif
+                 data_d[j*p.batch_stride_d + d_offset + first_row + n] = D_TYPE(tmpsh[j][n][0]);
++#ifndef MUL_MAT_ID
++                if ((p.fusion_flags & MAT_VEC_FUSION_FLAGS_SILU_ROWS) != 0 && first_row + n < p.silu_rows) {
++                    // as unary.comp's op_silu, of the value that was stored
++                    const float sv = float(tmpsh[j][n][0]);
++                    data_fuse1[j*p.silu_stride + first_row + n] = D_TYPE(sv / (1.0f + exp(-sv)));
++                }
++#endif
+             }
+         }
+     }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl
+index fc50381..667016b 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_iface.glsl
+@@ -11,6 +11,9 @@
+ #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
+ // dense only: the results are multiplied by the push constant `scale` (a SCALE op, without bias, fused after the matmul)
+ #define MAT_VEC_FUSION_FLAGS_SCALE_CONST 0x80
++// dense only: the first silu_rows results (of a column) also go through a SILU into the Fuse1 buffer (silu_stride apart per
++// column), which then is an output
++#define MAT_VEC_FUSION_FLAGS_SILU_ROWS 0x100
+ 
+ layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
+ #if defined(A_TYPEV4)
+@@ -37,7 +40,8 @@ layout (binding = 1) readonly buffer BV4 {B_TYPEV4 data_b_v4[];};
+ layout (binding = 2) writeonly buffer D {D_TYPE data_d[];};
+ 
+ layout (binding = 3) readonly buffer Fuse0 {D_TYPE data_fuse0[];};
+-layout (binding = 4) readonly buffer Fuse1 {D_TYPE data_fuse1[];};
++// not readonly: MAT_VEC_FUSION_FLAGS_SILU_ROWS writes it
++layout (binding = 4) buffer Fuse1 {D_TYPE data_fuse1[];};
+ 
+ #ifdef MUL_MAT_ID
+ layout (binding = 5) readonly buffer IDS {int data_ids[];};
+-- 
+2.56.0
+

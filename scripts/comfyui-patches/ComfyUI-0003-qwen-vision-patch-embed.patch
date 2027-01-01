@@ -1,0 +1,16 @@
+diff --git a/comfy/text_encoders/qwen35.py b/comfy/text_encoders/qwen35.py
+--- a/comfy/text_encoders/qwen35.py
++++ b/comfy/text_encoders/qwen35.py
+@@ -599,6 +599,12 @@
+         self.proj = ops.Conv3d(self.in_channels, self.embed_dim, kernel_size=kernel_size, stride=kernel_size, bias=True, device=device, dtype=dtype)
+ 
+     def forward(self, x):
++        if not torch.backends.cudnn.enabled and x.device.type == "cuda":
++            # firemine: with cuDNN/MIOpen off (ComfyUI's AMD default) PyTorch's own GPU conv3d segfaulted here on
++            # gfx1100 (ROCm 7.2); a convolution whose kernel equals its stride is a matrix product over the patches
++            weight = self.proj.weight.to(device=x.device, dtype=x.dtype).reshape(self.embed_dim, -1)
++            bias = None if self.proj.bias is None else self.proj.bias.to(device=x.device, dtype=x.dtype)
++            return F.linear(x.reshape(-1, weight.shape[1]), weight, bias)
+         x = x.view(-1, self.in_channels, self.temporal_patch_size, self.patch_size, self.patch_size)
+         return self.proj(x).view(-1, self.embed_dim)
+ 

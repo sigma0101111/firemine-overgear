@@ -1,0 +1,68 @@
+firemine patch 0007 for strata-nemochonk: a sampled request that names no seed gets a new one
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied after 0001 to 0006 by scripts/build-strata-nemochonk.sh with
+`git apply`; the lines before the first diff are this note, which `git apply` skips. It touches terminal/serve/server.py (two lines) and the test of the line that 0006 added. No engine code changes.
+
+What was found (2026-12-29)
+
+  The engine draws with the seed 42 when its GEN line names none (nc_main.cpp, `run_serve`), and the server names one only when the request does. Neither Claude Code nor Mistral Vibe sends a seed. So every
+  turn of a session draws the same random numbers in the same order: a session that makes the same call again, with nearly the same text before it, draws nearly the same answer again, and the temperature
+  that should lead out of the circle does not. The same prompt asked twice has one answer, and two runs of a trial are not two samples.
+
+What it changes
+
+  A request with a temperature above 0 and no seed gets 56 random bits as its seed. A request that names a seed keeps it, and a greedy one has the line that it had.
+
+How it was checked
+
+  Without a card: the test of the line, which fails without the change. On the card: nothing yet.
+
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index 8a756e3..fda1807 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -1562,6 +1562,8 @@ class StrataEngine:
+             seed = sampling.get("seed")
+             if isinstance(seed, int) and not isinstance(seed, bool) and seed > 0:
+                 keys += f" seed={seed}"
++            elif " temperature=" in keys and float(t) > 0.0:
++                keys += f" seed={int.from_bytes(os.urandom(7), 'big')}"  # the engine's own is 42 for every request: the same draws for each turn of a session
+             for p in sampling.get("strata_hy4_images") or []:
+                 keys += " image=" + nemochonk_kind.encode_path(p)
+             return keys
+diff --git a/terminal/serve/test_nemochonk_sampling.py b/terminal/serve/test_nemochonk_sampling.py
+index 80883ac..42c8829 100644
+--- a/terminal/serve/test_nemochonk_sampling.py
++++ b/terminal/serve/test_nemochonk_sampling.py
+@@ -1,4 +1,4 @@
+-"""The sampling keys that strata-nemochonk's GEN line carries for a request (firemine's patch 0006)."""
++"""The sampling keys that strata-nemochonk's GEN line carries for a request (firemine's patches 0006 and 0007)."""
+ from __future__ import annotations
+ 
+ import sys
+@@ -21,13 +21,22 @@ class NemochonkSamplingKeysTest(unittest.TestCase):
+         self.assertEqual(keys(temperature=1.0, top_p=0.95, min_p=0.05, top_k=40, seed=7), " temperature=1.0 top_p=0.95 min_p=0.05 top_k=40 seed=7")
+ 
+     def test_min_p_0_is_sent_because_the_engine_has_a_default_of_its_own(self):
+-        self.assertEqual(keys(temperature=1, min_p=0), " temperature=1.0 min_p=0.0")
+-        self.assertEqual(keys(temperature=1, min_p=0.0), " temperature=1.0 min_p=0.0")
++        self.assertEqual(keys(temperature=1, min_p=0, seed=7), " temperature=1.0 min_p=0.0 seed=7")
++        self.assertEqual(keys(temperature=1, min_p=0.0, seed=7), " temperature=1.0 min_p=0.0 seed=7")
+ 
+     def test_what_a_request_does_not_name_is_not_on_the_line(self):
+         self.assertEqual(keys(), "")
+         self.assertEqual(keys(temperature=0), " temperature=0.0")
+-        self.assertEqual(keys(temperature=1, min_p=None), " temperature=1.0")
++        self.assertEqual(keys(temperature=0, top_p=0.9), " temperature=0.0 top_p=0.9")
++        self.assertEqual(keys(temperature=1, min_p=None, seed=7), " temperature=1.0 seed=7")
++
++    def test_a_sampled_request_without_a_seed_gets_a_new_one_each_time(self):
++        """The engine's own is 42 for every request."""
++        lines = {keys(temperature=1.0) for _ in range(20)}
++        self.assertEqual(len(lines), 20)
++        for line in lines:
++            self.assertRegex(line, r"^ temperature=1\.0 seed=\d+$")
++            self.assertLess(int(line.rpartition("=")[2]), 2**63)  # the engine reads it as 64 bits
+ 
+ 
+ if __name__ == "__main__":

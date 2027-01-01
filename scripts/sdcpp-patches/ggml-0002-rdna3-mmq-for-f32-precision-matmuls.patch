@@ -1,0 +1,23 @@
+From: firemine
+Subject: [PATCH] cuda: RDNA3 MMQ for quantized matmuls that ask for F32 precision
+
+GGML_PREC_F32 sent quantized weights past MMQ's batch limit (Q6_K above 128 rows) to an F32 SGEMM on
+dequantized weights, about 25 TFLOP/s; MMQ accumulates in 32 bits too and runs at about 40.
+---
+diff -ruN a/src/ggml-cuda/ggml-cuda.cu b/src/ggml-cuda/ggml-cuda.cu
+--- a/src/ggml-cuda/ggml-cuda.cu	2026-11-11 08:42:56.103219310 +0100
++++ b/src/ggml-cuda/ggml-cuda.cu	2026-11-11 09:25:50.615057619 +0100
+@@ -2298,6 +2298,13 @@
+         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst);
+         return;
+     }
++    // GGML_PREC_F32 turns BLAS into an F32 GEMM on dequantized weights (about 25 TFLOP/s on RDNA3): MMQ, which
++    //     accumulates in 32 bits as well, is faster there for every type it has (Q6_K: about 40 TFLOP/s).
++    if (GGML_CUDA_CC_IS_RDNA3(cc) && (ggml_prec) ggml_get_op_params_i32(dst, 0) == GGML_PREC_F32 &&
++            ggml_cuda_should_use_mmq(src0->type, cc, /*ne11 =*/ 1, /*n_experts =*/ 0)) {
++        ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst);
++        return;
++    }
+     ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+ }
+ 

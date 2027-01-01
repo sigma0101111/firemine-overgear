@@ -1,0 +1,93 @@
+From accde10a3b3e7a2c7545cb2f6a120fada4cfc1a1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 10:20:18 +0100
+Subject: [PATCH] ggml-cpu: the first mul_mat_id of a MoE layer reads the
+ experts of its siblings ahead too
+
+With GGML_CPU_MOE_WILLNEED=1 (patch 0037) each mul_mat_id hinted only its own experts, so the reads of a layer's
+up, gate and down projections followed one another: the kernel had one tensor's slices queued at a time. Those
+three nodes share the same ids tensor in the graph. The first mul_mat_id of the CPU split's graph that uses a given
+ids tensor now also issues MADV_WILLNEED on the used experts of every later mul_mat_id with the same ids and the
+same number of experts; the later ones issue none. The used experts are the same for all of them, so the hints
+cover the same slices as before, only earlier. Values do not change. Without the variable nothing runs.
+
+DeepSeek-V4.1-Flash-1214 UD-IQ1_S on llama-vulkan at 524288 tokens of context (95.8 GiB of routed experts on the host,
+--n-cpu-moe 36 -nr, GGML_CPU_MOE_WILLNEED=1 on every arm), A-B-B-A of 2026-12-16 on ten unseen 256-token and ten
+unseen 512-token requests, medians with 0037 alone ra1/ra2 -> with this change sib1/sib2: 5.11/5.03 -> 5.04/5.19 tok/s
+(+0.9 %, no difference measured) and 4.78/4.43 -> 4.94/5.18 tok/s (+9.9 %, faster). Exact: the x3 probe of the same
+day (the build with this change and the variable) answers token for token as the build without the variable, 6 of 6
+prompts, 128 of 128 tokens each.
+---
+ ggml/src/ggml-cpu/ggml-cpu.c | 47 +++++++++++++++++++++++++++++-------
+ 1 file changed, 38 insertions(+), 9 deletions(-)
+
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index d3fc57d..b2a570c 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1701,6 +1701,22 @@ static bool ggml_cpu_moe_willneed(void) {
+     }
+     return state == 1;
+ }
++
++// firemine: MADV_WILLNEED over the slices of the experts of `a` that `counts` marks as used, at most one read-ahead window per call
++static void ggml_cpu_moe_willneed_experts(const struct ggml_tensor * a, const int64_t * counts) {
++    const uintptr_t page = 4096;
++    const uintptr_t step = 4u << 20; // the kernel reads at most one read-ahead window per call
++    for (int64_t e = 0; e < a->ne[2]; ++e) {
++        if (counts[e] == 0) {
++            continue;
++        }
++        const uintptr_t beg = (uintptr_t) ((const char *) a->data + (size_t) e*a->nb[2]) & ~(page - 1);
++        const uintptr_t end = (uintptr_t) ((const char *) a->data + (size_t) (e + 1)*a->nb[2]);
++        for (uintptr_t p = beg; p < end; p += step) {
++            madvise((void *) p, (size_t) MIN(step, end - p), MADV_WILLNEED);
++        }
++    }
++}
+ #endif
+ 
+ static void ggml_compute_forward_mul_mat_id(
+@@ -1828,17 +1844,30 @@ static void ggml_compute_forward_mul_mat_id(
+         // and one fault per thread in flight; MADV_WILLNEED over each used expert slice, one call per 4 MiB step (the kernel reads at
+         // most one read-ahead window per call), queues all those reads at once. Values do not change: the hint only decides when the
+         // pages are read.
++        // The up, gate and down projections of a MoE layer are mul_mat_id nodes of the same graph with the same ids: the first of them
++        // hints the experts of all of them, so the reads of the three overlap instead of following one another.
+         if (ggml_cpu_moe_willneed()) {
+-            const uintptr_t page = 4096;
+-            const uintptr_t step = 4u << 20; // the kernel reads at most one read-ahead window per call
+-            for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+-                if (matrix_row_counts[cur_a] == 0) {
+-                    continue;
++            const struct ggml_cgraph * cgraph = params->threadpool->cgraph;
++            int  node  = -1;
++            bool first = true;
++            for (int i = 0; i < cgraph->n_nodes; ++i) {
++                const struct ggml_tensor * t = cgraph->nodes[i];
++                if (t == dst) {
++                    node = i;
++                    break;
++                }
++                if (t->op == GGML_OP_MUL_MAT_ID && t->src[2] == ids) {
++                    first = false;
++                    break;
+                 }
+-                const uintptr_t beg = (uintptr_t) ((const char *) src0->data + (size_t) cur_a*nb02) & ~(page - 1);
+-                const uintptr_t end = (uintptr_t) ((const char *) src0->data + (size_t) (cur_a + 1)*nb02);
+-                for (uintptr_t p = beg; p < end; p += step) {
+-                    madvise((void *) p, (size_t) MIN(step, end - p), MADV_WILLNEED);
++            }
++            if (first) {
++                ggml_cpu_moe_willneed_experts(src0, matrix_row_counts);
++                for (int i = node + 1; node >= 0 && i < cgraph->n_nodes; ++i) {
++                    const struct ggml_tensor * t = cgraph->nodes[i];
++                    if (t->op == GGML_OP_MUL_MAT_ID && t->src[2] == ids && t->src[0]->ne[2] == n_as) {
++                        ggml_cpu_moe_willneed_experts(t->src[0], matrix_row_counts);
++                    }
+                 }
+             }
+         }
+-- 
+2.56.0
+

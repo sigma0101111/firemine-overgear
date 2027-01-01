@@ -1,0 +1,350 @@
+{
+ "sid": "screen",
+ "kind": "sweep",
+ "arms": [
+  {
+   "name": "base1",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "threads16",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576,
+    "cpu_threads": 16
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "threads8",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576,
+    "cpu_threads": 8
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "chunk256",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576,
+    "chunk": 256
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "chunk4096",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576,
+    "chunk": 4096
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "depth5",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576,
+    "spec": 5
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "depth1",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576,
+    "spec": 1
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  },
+  {
+   "name": "promote0",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": {
+    "strata_nemochonk": {
+     "extra_args": [
+      "--promote",
+      "0"
+     ]
+    }
+   },
+   "variant": null
+  },
+  {
+   "name": "promote8",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": {
+    "strata_nemochonk": {
+     "extra_args": [
+      "--promote",
+      "8"
+     ]
+    }
+   },
+   "variant": null
+  },
+  {
+   "name": "base2",
+   "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+   "engine": "strata-nemochonk",
+   "options": {
+    "max_context": 1048576
+   },
+   "extra_argv": [],
+   "env": {},
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "sampled": false,
+   "draft_route": null,
+   "config_patch": null,
+   "variant": null
+  }
+ ],
+ "order": [
+  "base1",
+  "threads16",
+  "threads8",
+  "chunk256",
+  "chunk4096",
+  "depth5",
+  "depth1",
+  "promote0",
+  "promote8",
+  "base2"
+ ],
+ "compare": [
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "threads16"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  },
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "threads8"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  },
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "chunk256"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  },
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "chunk4096"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  },
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "depth5"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  },
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "depth1"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  },
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "promote0"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  },
+  {
+   "old": [
+    "base1",
+    "base2"
+   ],
+   "new": [
+    "promote8"
+   ],
+   "workloads": [
+    "u2",
+    "u5",
+    "w4"
+   ],
+   "targets": {}
+  }
+ ]
+}

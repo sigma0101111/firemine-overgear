@@ -1,0 +1,20 @@
+{
+ "schema": 1,
+ "plain": {
+  "libraries": ["adapter-transformers", "comfyui", "coreml", "ctranslate2", "custom", "diffusers", "executorch", "exllamav2", "exllamav3", "generic", "gguf", "keras", "litert", "litert-lm", "llama-cpp", "llama.cpp", "llamafile", "mlx", "mlx-lm", "mlx-vlm", "ollama", "onnx", "onnxruntime", "onnxruntime-genai", "openvino", "peft", "pytorch", "safetensors", "sentence-transformers", "sglang", "stable-diffusion.cpp", "strata", "tensorrt-llm", "timm", "transformers", "transformers.js", "trl", "unsloth", "vllm"],
+  "endings": ["bat", "bin", "bmp", "cfg", "conf", "cpp", "css", "csv", "cu", "cuh", "dat", "diff", "gguf", "gguf_file", "gif", "gitattributes", "gitignore", "gz", "h", "hpp", "html", "imatrix", "inc", "index", "ini", "ipynb", "jinja", "jpeg", "jpg", "js", "json", "jsonl", "key", "ld", "lock", "log", "md", "metal", "mlmodel", "model", "mp3", "mp4", "msgpack", "npy", "npz", "onnx", "onnx_data", "out", "parquet", "patch", "pdf", "pem", "png", "pt", "ptd", "pte", "pth", "py", "recipe", "rst", "safetensors", "sfpu", "sh", "sha256", "sig", "spm", "st", "svg", "tar", "tex", "textproto", "tflite", "tiktoken", "toml", "torrent", "tsv", "txt", "wav", "webm", "webp", "whl", "xml", "yaml", "yml", "zip", "zst"]
+ },
+ "judged": {
+  "radiance": {"date": "2026-12-29", "again": "2027-01-12", "why": "no kernels for Muse Glimmer 1.5 on RDNA 3 cards yet (rkcth/radiance-omni issue 157 of 2026-12-28, tried on an RX 7900 XTX); its files for Mistral 5 Nano and DeepSeek V4.1 Flash are for 32 GB cards or several of them"},
+  "tensorfold": {"date": "2026-12-29", "again": "2027-01-12", "why": "it has kernels for RDNA 3 (HIP, Apache-2.0), but Muse Glimmer 1.5 on AMD cards is in open pull requests alone (ashhart/TensorFold 12443, 12447 to 12450), written for RDNA 4"},
+  "hrx-loom": {"date": "2026-12-29", "why": "packages of Mistral 5 Nano for the shared memory of Strix Halo (gfx1151), the one card that anybody tried: 52 GB have to be in the memory of the card"},
+  "faf": {"date": "2026-12-29", "why": "for the shared memory of Strix Halo (gfx1151): the whole model has to be in the memory of the card, and Mistral 5 Nano is larger than 24 GB"},
+  "fastasfuck": {"date": "2026-12-29", "why": "the engine that faf comes from, for the shared memory of Strix Halo alone"},
+  "fitq2": {"date": "2026-12-29", "why": "a file format of Mistral 5 Nano for a fork of Strata: a community test that its page quotes has 73 tok/s at 1.9 bits, and strata-nemochonk runs our larger file at 121.9"},
+  "paiton": {"date": "2026-12-29", "why": "kernels for RDNA 4 cards alone (R9700), made by a compiler whose source is closed"},
+  "basalt": {"date": "2026-12-29", "why": "for NVIDIA cards alone (Blackwell, sm_120): its own page says so"},
+  "flare": {"date": "2026-12-29", "why": "NVIDIA's own engine (Hyperflare), for its cards alone"},
+  "hyperflare": {"date": "2026-12-29", "why": "NVIDIA's own engine, for its cards alone"},
+  "ninfer": {"date": "2026-12-29", "why": "the file format of capy-flash, for NVIDIA cards alone (sm_120, CUDA)"}
+ }
+}

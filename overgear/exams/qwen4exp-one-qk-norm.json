@@ -1,0 +1,127 @@
+{
+ "id": "qwen4exp-one-qk-norm",
+ "kind": "patch",
+ "family": "llama",
+ "flavour": "vulkan",
+ "base_patches": [
+  "0001-mtp-draft-among-a-list-of-token-ids-LLAMA_MTP_DRAFT_.patch",
+  "0002-vulkan-one-mat-vec-id-dispatch-for-every-token.patch",
+  "0003-vulkan-gated-delta-net-writes-its-snapshots-straight.patch",
+  "0004-vulkan-fuse-MUL_MAT-and-ADD-for-up-to-mul_mat_vec_ma.patch",
+  "0005-vulkan-fuse-RMS_NORM-and-SCALE-the-gated-delta-net-s.patch",
+  "0006-vulkan-RMS_NORM-MUL-writes-the-q8_1-quantization-its.patch",
+  "0007-mtp-the-qwen35-MTP-head-drafts-among-the-draft-vocab.patch",
+  "0008-mtp-the-qwen4exp-MTP-head-drafts-among-the-draft-voc.patch",
+  "0009-vulkan-fuse-SIGMOID-SCALE-and-DSV4_HC_POST-into-one-.patch",
+  "0010-vulkan-graph_optimize-keeps-a-UNARY-next-to-the-MUL-.patch",
+  "0011-qwen4exp-build-the-shared-expert-before-the-routed-e.patch",
+  "0012-vulkan-fuse-UNARY-and-MUL-when-the-unary-s-input-has.patch"
+ ],
+ "answer": "scripts/llama-patches/0013-qwen4exp-one-L2-norm-for-the-Q-and-K-of-a-gated-delt.patch",
+ "change": null,
+ "goal": "qwen4exp: the queries and the keys of a gated delta net layer are normalized in one dispatch\n\nIn every gated delta net layer the heads of Q are L2-normalized, and the heads of K are L2-normalized, each by an RMS_NORM and a SCALE. On the Vulkan backend, which joins the two operations, that is two dispatches a layer for work that one can do: 60 a token for Qwen4-35B-A3B.\n\nChange the graph that the model builds so that a layer has one such norm. No operation and no shader is added or changed. Every value that the layer computes stays bit for bit what it was, on every backend, in a decode without drafts and in one whose drafts are rejected, where the layer keeps the inputs of its last tokens and replays them.",
+ "files_hint": [
+  "src/models/qwen4exp.cpp"
+ ],
+ "checks": [
+  {
+   "name": "same-logits-as-the-base",
+   "argv": [
+    "bash",
+    "{repo}/overgear/native/same_logits.sh",
+    "{base_tree}",
+    "{base_bin}",
+    "{tree}",
+    "{bin}",
+    "{out}",
+    "qwen4exp"
+   ],
+   "gpu": false,
+   "took_effect": false,
+   "sources": [
+    "overgear/native/same_logits.sh",
+    "overgear/native/llama_program.sh",
+    "overgear/native/logits_of.cpp"
+   ],
+   "timeout_s": 1800,
+   "env": {},
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^same: the logits of \\d+ tokens are the base's"
+   }
+  },
+  {
+   "name": "small-model-numerics",
+   "argv": [
+    "bash",
+    "{repo}/overgear/native/llama_program.sh",
+    "{tree}/tests/test-llama-archs.cpp",
+    "{tree}",
+    "{bin}",
+    "{out}",
+    "-a",
+    "qwen4exp",
+    "-s",
+    "1",
+    "-b",
+    "Vulkan0"
+   ],
+   "gpu": true,
+   "took_effect": false,
+   "sources": [
+    "overgear/native/llama_program.sh"
+   ],
+   "timeout_s": 1800,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^Summary: all \\d+ test\\(s\\) passed"
+   }
+  },
+  {
+   "name": "one-norm-a-delta-net-layer",
+   "argv": [
+    "bash",
+    "{repo}/overgear/native/llama_program.sh",
+    "{tree}/tests/test-llama-archs.cpp",
+    "{tree}",
+    "{bin}",
+    "{out}",
+    "-a",
+    "qwen4exp",
+    "-s",
+    "1",
+    "-b",
+    "Vulkan0"
+   ],
+   "gpu": true,
+   "took_effect": true,
+   "base_exit": 0,
+   "base_stdout_matches": "^RMS_NORM_SCALE RMS_NORM\\([\\d,]+\\): 2 x ",
+   "sources": [
+    "overgear/native/llama_program.sh"
+   ],
+   "timeout_s": 1800,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}",
+    "GGML_VK_PERF_LOGGER": "1"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^RMS_NORM_SCALE RMS_NORM\\([\\d,]+\\): 1 x ",
+    "count": {
+     "pattern": "^RMS_NORM_SCALE RMS_NORM\\([\\d,]+\\): ([2-9]|\\d\\d+) x ",
+     "max": 0
+    }
+   }
+  }
+ ],
+ "wrong": [
+  "k-is-not-normalized.patch",
+  "k-is-q.patch"
+ ],
+ "speed": null,
+ "verified": null
+}

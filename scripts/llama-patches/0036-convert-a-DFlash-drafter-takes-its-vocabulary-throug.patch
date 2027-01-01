@@ -1,0 +1,43 @@
+From d587d1dd185f0692c52535630406c4889421dca6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 00:46:22 +0100
+Subject: [PATCH 36/36] convert: a DFlash drafter takes its vocabulary through
+ a twin of the target's converter
+
+DFlashModel.set_vocab called the target converter's set_vocab with the DFlash converter as self. Qwen4's set_vocab
+calls super() without arguments, which needs an instance of its own class: "TypeError: super(type, obj): obj
+(instance of DFlashModel) is not an instance or subtype of type (Qwen4ExpTextModel)", so the RadixArk Qwen4 drafter
+could only be converted against a hand-made target directory (tokenizer at the root, architecture
+Qwen3_5MoeForCausalLM), which left tokenizer.ggml.pre = qwen35 in the drafter.
+
+The target's set_vocab now runs on a twin: an instance of the target's converter class made with object.__new__ that
+starts from the DFlash converter's __dict__ (writer, hparams, directories); what the target's set_vocab set on it is
+copied back, so it behaves as when it ran on self. Converting the RadixArk drafter against the real Qwen4 directory
+works and gives tokenizer.ggml.pre = qwen4, the target gguf's token list, token types and merges; all 81 tensors
+and the dflash.* metadata are bit-identical to the safetensors / config.json (checked tensor by tensor). Targets
+whose set_vocab never needed an instance of their own class behave as before.
+---
+ conversion/qwen.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/conversion/qwen.py b/conversion/qwen.py
+index 02e4cb3..b1296ab 100644
+--- a/conversion/qwen.py
++++ b/conversion/qwen.py
+@@ -927,7 +927,12 @@ class DFlashModel(Qwen3Model):
+         if target_cls is not type(self):
+             if target_arch == "NemotronHForCausalLM":
+                 setattr(self, "is_moe", "num_experts_per_tok" in target_hparams)
+-            target_cls.set_vocab(self)  # ty: ignore[missing-attribute]
++            # the target's set_vocab may call super() without arguments (Qwen4), which needs an instance of its own class:
++            # run it on a twin of this converter that shares the writer, the hparams and the directories
++            twin = object.__new__(target_cls)
++            twin.__dict__.update(self.__dict__)
++            twin.set_vocab()
++            self.__dict__.update(twin.__dict__)  # what it set is visible here, as when it ran on self
+         else:
+             super().set_vocab()
+ 
+-- 
+2.56.0
+

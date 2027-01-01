@@ -1,0 +1,63 @@
+strata-nemochonk 0.1.84 - Native Strata engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B)
+
+Usage:
+  strata-nemochonk --info --model DIR
+  strata-nemochonk --model DIR (--chat TEXT | --prompt TEXT | --ids 1,2,3) [--gen N] [options]
+  strata-nemochonk --model DIR --bench [--pp 512,2048,4096] [--tg 128] [--repeats 1] [options]
+  strata-nemochonk --model DIR --serve [options]
+  strata-nemochonk --model DIR --port 8080 [--host 127.0.0.1] [options]
+
+Options:
+  --model PATH           HF safetensors directory OR GGUF file/directory (auto-detected, native Strata)
+  --chat TEXT            User message formatted with Mistral v15 chat + reasoning template
+  --system TEXT          Optional system prompt for --chat
+  --reasoning EFFORT     low | high | max | none (default: low)
+  --prompt TEXT          Raw text prompt (BOS + BPE, no chat tags)
+  --ids CSV              Comma-separated token IDs
+  --gen N                Max tokens to generate (default: 128)
+  --gpus N               Number of GPUs (1 or 2, default: 1)
+  --gpu-ids CSV          Explicit CUDA device IDs (e.g. 0 or 0,1)
+  --peer-device ID       Asymmetric Peer Experts GPU (requires --gpus 1)
+  --peer-direct 0|1      Direct hardware PCIe flag signaling for --peer-device (or STRATA_PEER_DIRECT_SIGNAL=1)
+  --peer-auto 0|1        Peer-Direct: measure both host links at start and make the card on the faster link the
+                         primary when both cards are alike (default 0: the order given is used)
+  --split B              Block split index for 2-GPU pipeline (default: auto=21)
+  --ctx N                Max KV context length (default: 8192)
+  --chunk N              Prefill chunk size (default: 0 = auto 256..4096)
+  --vram-experts-gb F    Cap VRAM expert cache per GPU in GiB (-1 = auto fill)
+  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 0.375)
+  --elastic 0|1          Enable CUDA VMM elastic KV <-> experts VRAM borrowing (default: 0)
+  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)
+  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)
+  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)
+  --expert-profile P     Hot-expert preload profile: auto | off | PATH (default: auto)
+  --overlap 0|1          Shortcut MoE CPU/GPU overlap (default: 1)
+  --cpu-threads N        AVX2 CPU cold-expert threads (default: auto)
+  --temp F               Sampling temperature (default: 0.0 greedy; recommended: 1.0)
+  --top-p F              Top-p nucleus sampling (default: 1.0)
+  --min-p F              Min-p threshold (default: 0.005)
+  --top-k N              Top-k cutoff (default: 0 = off)
+  --seed N               RNG seed (default: 42)
+  --mtp 0|1              Enable MTP speculative head (default: 0)
+  --mtp-dir PATH         External Safetensors dir or GGUF file supplying MTP head
+  --mtp-gguf PATH        Alias for --mtp-dir when supplying an MTP GGUF file
+  --mtp-depth K          MTP draft depth 1..5 (default: 3)
+  --mtp-adaptive 0|1     Dynamically adapt MTP depth to acceptance EMA (default: 1)
+  --cuda-graph 0|1       Decode / verify (T <= 6): replay each GDP block's segment as one CUDA graph instead of
+                         ~20 kernel launches (default 0, or STRATA_NC_CUDA_GRAPH=1); a segment that cannot be
+                         captured runs as before
+  --mtp-sample 0|1       Use MTP drafts for --temp > 0 too, via exact speculative sampling (default: 1)
+  --mmproj PATH          Pixtral GGUF vision projector (mmproj-q8_0.gguf)
+  --image PATH           Image file to attach to --chat (requires --mmproj)
+  --lookup N             N-gram / suffix lookup min match (0 = off, 3 = recommended)
+  --lookup-max-t N       Max suffix lookup draft tokens 1..5 (default: 5)
+  --dump-taps DIR        Dump FP32 layer taps & top-32 logits for parity verification
+  --bench                Run official pp/tg benchmark sweep
+  --pp CSV               Prefill lengths for --bench (default: 512,2048)
+  --tg N                 Decode tokens for --bench (default: 128)
+  --repeats N            Benchmark repeats (default: 1)
+  --serve                Run Strata engine line protocol (stdin/stdout)
+  --port N               Run OpenAI-compatible HTTP+SSE server on port N (Strata Web UI & bench)
+  --host ADDR            Bind address for --port server (default: 127.0.0.1)
+  --served-model-name S  Model ID advertised by /v1/models (default: basename of --model)
+  --version              Print version

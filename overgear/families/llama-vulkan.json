@@ -1,0 +1,548 @@
+{
+  "families": [
+    {
+      "id": "vk-fuse-small-ops",
+      "engine": "llama-vulkan",
+      "what": "The decode graph of a model has many small nodes besides the matrix products and the attention (norms, scales, gates, activations): each is a dispatch of its own and a barrier before the next one. When together they take a large share of the decode time, one more fusion of two that follow each other saves both.",
+      "acts_on": {
+        "figure": "other_ops_share",
+        "min": 0.25
+      },
+      "goal": "Make the Vulkan decode of {{arch}} dispatch fewer nodes, with one more fusion of two nodes that are adjacent in its decode graph.\n\nWhat the profile of this model on this machine says (the perf logger of the Vulkan backend: a decode graph of {{nodes}} nodes, a fusion group counted as one node; the barrier intervals of its concurrent mode: {{barrier_intervals}}): {{figure}} of the graph's time is spent outside MUL_MAT, MUL_MAT_ID and FLASH_ATTN_EXT (this family acts from {{threshold}}). The five largest ops among those, with their share of the whole graph's time:\n\n{{other_ops}}\n\nThe fusions the backend already makes in this graph, with the number of groups of each: {{fused}}. Do not make one of these again.\n\nWhat to do: find two nodes that follow each other in the decode graph of this architecture and that one dispatch can compute without writing the first one's result to memory. At least one of them should be among those ops. `src/models/{{arch}}.cpp` builds the graph; `ggml/src/ggml-vulkan/ggml-vulkan.cpp` decides what the backend fuses, in the functions `ggml_vk_can_fuse*` and `ggml_vk_graph_optimize`. Write that one fusion in the way the existing ones are written: the check that the pair can be fused (every operand the fused dispatch reads must be what the two nodes read), the push constants and the shader, and the name that the perf logger prints for the group. Change nothing else: one fusion that is right is the goal, and the answers must not change beyond rounding.\n\nAdd a case to `tests/test-backend-ops.cpp` that builds exactly that pair, in the way the cases of the other fusions are written, so that `test-backend-ops` compares the fused Vulkan result with the CPU backend's. overgear then runs all of `test-backend-ops` on the Vulkan device, and counts the nodes of a decode graph, and the barrier intervals of the same graph in the logger's concurrent mode, with your change and without it: one of the two counts must fall (a fusion lowers both, a change of the order in which the backend runs the nodes lowers the barrier intervals only).",
+      "fields": {
+        "arch": "arch",
+        "nodes": "llama.decode.nodes",
+        "barrier_intervals": "llama.barrier_intervals",
+        "other_ops": "other_ops",
+        "fused": "fused_groups"
+      },
+      "files_hint": [
+        "ggml/src/ggml-vulkan/ggml-vulkan.cpp",
+        "ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h",
+        "ggml/src/ggml-vulkan/ggml-vulkan-types.h",
+        "ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp",
+        "src/models/{{arch}}.cpp",
+        "tests/test-backend-ops.cpp"
+      ],
+      "checks": [
+        {
+          "name": "shaders-valid",
+          "argv": [
+            "python3",
+            "-m",
+            "overgear.shadervalid",
+            "{bin}"
+          ],
+          "sources": [
+            "overgear/shadervalid.py"
+          ],
+          "timeout_s": 300,
+          "env": {
+            "PYTHONPATH": "{repo}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^shaders: "
+          }
+        },
+        {
+          "name": "backend-ops",
+          "argv": [
+            "{bin}/test-backend-ops",
+            "test",
+            "-b",
+            "Vulkan0"
+          ],
+          "gpu": true,
+          "timeout_s": 3600,
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "backend-ops-pinned-cases",
+          "argv": [
+            "sh",
+            "-c",
+            "set -u\nbase_tree=$1; tree=$2; base_bin=$3; shift 3\nfor headers in ggml/include include; do\n  if ! diff -rq \"$base_tree/$headers\" \"$tree/$headers\" > /dev/null 2>&1; then\n    echo \"the headers $headers of the tree changed: the pinned cases of test-backend-ops cannot run on this build's libraries (the structures they pass would differ)\"\n    exit 2\n  fi\ndone\nexec \"$base_bin/test-backend-ops\" test -b Vulkan0 \"$@\"",
+            "sh",
+            "{base_tree}",
+            "{tree}",
+            "{base_bin}"
+          ],
+          "gpu": true,
+          "timeout_s": 3600,
+          "env": {
+            "LD_LIBRARY_PATH": "{bin}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "decode-dispatches-fall",
+          "argv": [
+            "sh",
+            "-c",
+            "set -u\nbase_bin=$1; new_bin=$2; model=$3; out=$4\n# The last graph that the perf logger printed for one server, as a count: nodes (a fusion group is one node), or in the concurrent mode the barrier intervals (a line is\n# printed only where the backend needs a barrier anyway). $4 puts the logger in the one mode or the other.\ncount() {\n  env $4 \"$1/llama-server\" --model \"$model\" --host 127.0.0.1 --port \"$2\" --offline -np 1 --jinja -c 8192 --fit on > \"$out/$3.log\" 2>&1 &\n  pid=$!\n  up=0\n  for i in $(seq 1 900); do\n    if curl -sf \"http://127.0.0.1:$2/health\" > /dev/null; then up=1; break; fi\n    kill -0 $pid 2> /dev/null || break\n    sleep 1\n  done\n  done=0\n  if [ $up = 1 ] && curl -sf \"http://127.0.0.1:$2/completion\" -d '{\"prompt\":\"1+1=\",\"n_predict\":8,\"temperature\":0,\"cache_prompt\":false,\"ignore_eos\":true}' > /dev/null; then done=1; fi\n  kill $pid 2> /dev/null\n  wait $pid 2> /dev/null\n  if [ $done = 1 ]; then\n    awk '/^Vulkan Timings:[ \\t]*$/ { n = 0; open = 1; next } open && /^Total time:/ { last = n; open = 0; next } open && match($0, /: [0-9]+ x /) { n += substr($0, RSTART + 2) + 0 } END { print last + 0 }' \"$out/$3.log\"\n  else\n    echo 0\n  fi\n}\nserial=\"-u GGML_VK_PERF_LOGGER_CONCURRENT\"\nconcurrent=\"GGML_VK_PERF_LOGGER_CONCURRENT=1\"\nbefore=$(count \"$base_bin\" 18732 base \"$serial\")\nafter=$(count \"$new_bin\" 18733 new \"$serial\")\nbarriers_before=$(count \"$base_bin\" 18732 base-concurrent \"$concurrent\")\nbarriers_after=$(count \"$new_bin\" 18733 new-concurrent \"$concurrent\")\necho \"decode nodes: base $before, now $after; barrier intervals: base $barriers_before, now $barriers_after\"\n[ \"$before\" -gt 0 ] && [ \"$after\" -gt 0 ] && [ \"$barriers_before\" -gt 0 ] && [ \"$barriers_after\" -gt 0 ] && { [ \"$after\" -lt \"$before\" ] || [ \"$barriers_after\" -lt \"$barriers_before\" ]; }",
+            "sh",
+            "{base_bin}",
+            "{bin}",
+            "{model:{{model_id}}}",
+            "{out}"
+          ],
+          "gpu": true,
+          "took_effect": true,
+          "base_stdout_matches": "^decode nodes: base [1-9][0-9]*, now [1-9][0-9]*; barrier intervals: base [1-9][0-9]*, now [1-9][0-9]*$",
+          "timeout_s": 3600,
+          "env": {
+            "GGML_VK_PERF_LOGGER": "1"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^decode nodes: base [1-9][0-9]*, now [1-9][0-9]*; barrier intervals: base [1-9][0-9]*, now [1-9][0-9]*$"
+          }
+        }
+      ],
+      "workloads": [
+        "u2",
+        "u5",
+        "w4"
+      ]
+    },
+    {
+      "id": "vk-moe-matmul",
+      "engine": "llama-vulkan",
+      "what": "MUL_MAT_ID, the matrix products of the experts of a mixture-of-experts model, is the largest cost of its decode when it takes a large share of the graph's time: a faster shader for the shapes and the quantizations the model uses cuts it.",
+      "acts_on": {
+        "figure": "mul_mat_id_share",
+        "min": 0.3
+      },
+      "goal": "Make the Vulkan MUL_MAT_ID of {{arch}} faster for the shapes this model decodes with.\n\nWhat the profile of this model on this machine says (the perf logger of the Vulkan backend, a decode graph of {{nodes}} nodes): MUL_MAT_ID, with its one-token form MUL_MAT_ID_VEC and the groups that fuse into them, is {{figure}} of the graph's time (this family acts from {{threshold}}). Its largest entries, each with the number of nodes of that shape in the graph and its share of the whole graph's time:\n\n{{mul_mat_id_entries}}\n\nThe name is the logger's: the op, the type of the expert weights, then `m` rows, `n` tokens, `k` columns and `n_expert`.\n\nWhat to do: speed up the Vulkan product of the experts for those shapes and types. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` decides the dispatch (the pipeline, the workgroup counts, the push constants); the shaders are in `ggml/src/ggml-vulkan/vulkan-shaders/`: `mul_mat_vec*.comp` for one token (built with `MUL_MAT_ID` for the experts) and `mul_mm*.comp` for several. Tune what the profile shows and nothing else: the number of rows a workgroup computes, how the rows of an expert are read, the use of the subgroup size, the split of `k`. What it computes must stay what the CPU backend computes, up to rounding: add to `tests/test-backend-ops.cpp` the `MUL_MAT_ID` cases of the shapes you tuned, so that `test-backend-ops -o MUL_MAT_ID` compares your shader with the CPU's. overgear runs those cases on the Vulkan device, and checks that the server it builds differs from the base build.",
+      "fields": {
+        "arch": "arch",
+        "nodes": "llama.decode.nodes",
+        "mul_mat_id_entries": "mul_mat_id_entries"
+      },
+      "files_hint": [
+        "ggml/src/ggml-vulkan/ggml-vulkan.cpp",
+        "ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec.comp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_id_funcs.glsl",
+        "tests/test-backend-ops.cpp"
+      ],
+      "checks": [
+        {
+          "name": "shaders-valid",
+          "argv": [
+            "python3",
+            "-m",
+            "overgear.shadervalid",
+            "{bin}"
+          ],
+          "sources": [
+            "overgear/shadervalid.py"
+          ],
+          "timeout_s": 300,
+          "env": {
+            "PYTHONPATH": "{repo}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^shaders: "
+          }
+        },
+        {
+          "name": "mul-mat-id-ops",
+          "argv": [
+            "{bin}/test-backend-ops",
+            "test",
+            "-b",
+            "Vulkan0",
+            "-o",
+            "MUL_MAT_ID"
+          ],
+          "gpu": true,
+          "timeout_s": 1800,
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "mul-mat-id-ops-pinned-cases",
+          "argv": [
+            "sh",
+            "-c",
+            "set -u\nbase_tree=$1; tree=$2; base_bin=$3; shift 3\nfor headers in ggml/include include; do\n  if ! diff -rq \"$base_tree/$headers\" \"$tree/$headers\" > /dev/null 2>&1; then\n    echo \"the headers $headers of the tree changed: the pinned cases of test-backend-ops cannot run on this build's libraries (the structures they pass would differ)\"\n    exit 2\n  fi\ndone\nexec \"$base_bin/test-backend-ops\" test -b Vulkan0 \"$@\"",
+            "sh",
+            "{base_tree}",
+            "{tree}",
+            "{base_bin}",
+            "-o",
+            "MUL_MAT_ID"
+          ],
+          "gpu": true,
+          "timeout_s": 3600,
+          "env": {
+            "LD_LIBRARY_PATH": "{bin}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "differs",
+          "argv": [
+            "sh",
+            "-c",
+            "! diff -rq {bin} {base_bin} >/dev/null"
+          ],
+          "took_effect": true
+        }
+      ],
+      "workloads": [
+        "u2",
+        "u5",
+        "w4"
+      ]
+    },
+    {
+      "id": "vk-matvec",
+      "engine": "llama-vulkan",
+      "what": "The products of the weights that are no experts, MUL_MAT with one row of tokens or a few, are nearly all of a dense model's decode. Their bytes are known (the weights, once a pass), so their rate is too: when a part of the step is over what the bytes need at the card's bandwidth, a faster shader for the shapes and types that the model uses can take it back. A model whose products are at the memory's speed has nothing here.",
+      "acts_on": {
+        "figure": "dense_products_room",
+        "min": 0.15
+      },
+      "goal": "Make the Vulkan matrix products of {{arch}} read the card's memory faster, for the shapes and the types that this model decodes with.\n\nWhat the profile of this model on this machine says (the perf logger of the Vulkan backend: a decode graph of {{nodes}} nodes, run one node at a time): {{dense_products}} {{figure}} of a decode step is time over what those bytes need at that rate (this family acts from {{threshold}}). The largest entries of those products, each with the number of nodes of that shape in the graph and its share of the whole graph's time:\n\n{{mul_mat_entries}}\n\nThe name is the logger's: the op (MUL_MAT_VEC has one row of tokens, MUL_MAT several), the type of the weights, then `m` rows, `n` tokens, `k` columns. A node reads the m x k weights of its type once: compare the entries with each other by the bytes that they read and the time that they take, and look first at a shape that reads slower than the others.\n\nWhat to do: speed up the Vulkan product for those shapes and types. `ggml/src/ggml-vulkan/ggml-vulkan.cpp` decides the dispatch (the pipeline, the workgroup counts, the push constants, which of the two mat-vec families runs); the shaders are in `ggml/src/ggml-vulkan/vulkan-shaders/`: `mul_mat_vec*.comp` and `mul_mat_vecq*.comp` (the integer dot products) for one token, `mul_mm*.comp` for several. Tune what the profile shows and nothing else: the number of rows a workgroup computes, how the blocks of a row are read, the use of the subgroup size, the split of `k`. What it computes must stay what the CPU backend computes, up to rounding: add to `tests/test-backend-ops.cpp` the `MUL_MAT` cases of the shapes you tuned, so that `test-backend-ops -o MUL_MAT` compares your shader with the CPU's. overgear runs those cases on the Vulkan device, and then times the products alone: `test-backend-ops perf` of the base build and of yours, at the shapes of the profile with their counts, in the order base, yours, yours, base (the check `shader-bench`). A change whose products do not take at least 3 % less time in a step fails there, and the table of the microseconds and the GB/s of each shape on both builds is in the log that your next attempt reads: use it, and take back what made a shape slower. The same check measures how far each product of both builds is from the exact one: the backend has kernels that compute with floats (an error of 1e-7) and kernels that round the activations to 8 bits first (1e-2, `mul_mat_vecq*`), and `ggml_vk_should_use_mmvq` chooses. A product that you move from the first to the second must save 1 % of the step's products by itself, or the check fails: keep the base's choice for the small ones.",
+      "fields": {
+        "arch": "arch",
+        "nodes": "llama.decode.nodes",
+        "dense_products": "dense_products",
+        "mul_mat_entries": "mul_mat_entries",
+        "mul_mat_shapes": "mul_mat_shapes"
+      },
+      "files_hint": [
+        "ggml/src/ggml-vulkan/ggml-vulkan.cpp",
+        "ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec.comp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vec_base.glsl",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/mul_mm_funcs.glsl",
+        "tests/test-backend-ops.cpp"
+      ],
+      "checks": [
+        {
+          "name": "shaders-valid",
+          "argv": [
+            "python3",
+            "-m",
+            "overgear.shadervalid",
+            "{bin}"
+          ],
+          "sources": [
+            "overgear/shadervalid.py"
+          ],
+          "timeout_s": 300,
+          "env": {
+            "PYTHONPATH": "{repo}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^shaders: "
+          }
+        },
+        {
+          "name": "mul-mat-ops",
+          "argv": [
+            "{bin}/test-backend-ops",
+            "test",
+            "-b",
+            "Vulkan0",
+            "-o",
+            "MUL_MAT"
+          ],
+          "gpu": true,
+          "timeout_s": 1800,
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "mul-mat-ops-pinned-cases",
+          "argv": [
+            "sh",
+            "-c",
+            "set -u\nbase_tree=$1; tree=$2; base_bin=$3; shift 3\nfor headers in ggml/include include; do\n  if ! diff -rq \"$base_tree/$headers\" \"$tree/$headers\" > /dev/null 2>&1; then\n    echo \"the headers $headers of the tree changed: the pinned cases of test-backend-ops cannot run on this build's libraries (the structures they pass would differ)\"\n    exit 2\n  fi\ndone\nexec \"$base_bin/test-backend-ops\" test -b Vulkan0 \"$@\"",
+            "sh",
+            "{base_tree}",
+            "{tree}",
+            "{base_bin}",
+            "-o",
+            "MUL_MAT"
+          ],
+          "gpu": true,
+          "timeout_s": 3600,
+          "env": {
+            "LD_LIBRARY_PATH": "{bin}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "differs",
+          "argv": [
+            "sh",
+            "-c",
+            "! diff -rq {bin} {base_bin} >/dev/null"
+          ],
+          "took_effect": true
+        },
+        {
+          "name": "shader-bench",
+          "argv": [
+            "python3",
+            "-m",
+            "overgear.shaderbench",
+            "--base",
+            "{base_bin}",
+            "--change",
+            "{bin}",
+            "--base-tree",
+            "{base_tree}",
+            "--change-tree",
+            "{tree}",
+            "--shapes",
+            "{{mul_mat_shapes}}",
+            "--out",
+            "{out}"
+          ],
+          "gpu": true,
+          "took_effect": true,
+          "base_exit": 1,
+          "base_stdout_matches": "^the products are not faster: ",
+          "sources": [
+            "overgear/shaderbench.py",
+            "overgear/native/products.cpp",
+            "overgear/native/llama_program.sh"
+          ],
+          "timeout_s": 1500,
+          "env": {
+            "PYTHONPATH": "{repo}"
+          }
+        }
+      ],
+      "workloads": [
+        "u2",
+        "u5",
+        "w4"
+      ]
+    },
+    {
+      "id": "vk-attention",
+      "engine": "llama-vulkan",
+      "what": "The attention is the one part of a decode step that grows with the text: a few percent of it at some hundred cells of the context, and more than the rest of what a kernel could save at tens of thousands. Its floor is known (the bytes of the K/V, once a node, and the two products of every head of every token with every cell), so its room is too. A model whose attention is near that floor has nothing here.",
+      "acts_on": {
+        "figure": "attention_room",
+        "min": 0.05
+      },
+      "goal": "Make the attention of a decode step of {{arch}} faster on the Vulkan backend when the text is long.\n\nWhat the profile of this model on this machine says (the perf logger of the Vulkan backend, one node at a time): {{attention}} {{figure}} of that step is over the floor (this family acts from {{threshold}}). Its nodes, with `dst(...)` the result, `q(head, tokens, heads, 1)`, `k(head, cells, K/V heads, 1)`:\n\n{{attention_entries}}\n\nWhat to do: `ggml_vk_flash_attn` and `get_fa_tuning_params` in `ggml/src/ggml-vulkan/ggml-vulkan.cpp` choose the shader and the size of its tiles; on a card with cooperative matrices the shader of a step is `flash_attn_cm1.comp` (a prompt's is `flash_attn_cm1_flip.comp`, which this job leaves alone). What made it faster before, in the order of what it gave: reading and decoding the K/V once for more tokens or heads; storing what a product loads from shared memory with the values that one lane reads side by side (a lane that loads one 16-bit value at a time is four times slower); rows of the shared arrays with an odd stride in vec4 (rows of an even stride fall on the same memory banks and the product took twice as long); reading a block of a quantized type in one invocation; reading a value that the heads of a token share once. What made it slower: more than 32 KiB of shared memory a workgroup, or more than 192 vector registers, because half as many workgroups run at a time; more barriers than the read of a tile needs; reading the next tile ahead.\n\nThe shader is one for every model. A rule that takes a new tile must name the shapes that you measured (heads a K/V head, type of the K/V, tokens, cells) and leave every other shape to what the backend does for it now: a condition that also switches off a choice of the base makes another model's attention up to three times slower, and no test of the operation says so. When the size of a shared array changes, change it in `ggml_vk_flash_attn_coopmat_shmem_support` too. A specialization constant with a remainder (`HSK % 32 == 0`) on the right of `&&` needs a constant of its own: glslang makes a branch of it, and the module is not valid.\n\nWhat it computes must stay what the CPU backend computes, up to rounding: add to `tests/test-backend-ops.cpp` the cases of the shapes and the lengths that take your new path, and one on each side of its threshold (`test_flash_attn_ext_cache_mask` has the mask of a step). overgear runs `test-backend-ops -o FLASH_ATTN_EXT` on the Vulkan device, and then times a node alone (the check `attention-bench`: `overgear/native/attention.cpp` on the base build and on yours, in the order base, yours, yours, base), at the shapes above and at those of other models, and measures how far each result is from the exact one. The attention of a step must take at least 5 % less time, no shape may take 6 % more, and none may be less exact. The table of every shape on both builds is in the log that your next attempt reads: use it, and take back what made a shape slower.",
+      "fields": {
+        "arch": "arch",
+        "attention": "attention",
+        "attention_entries": "attention_entries",
+        "attention_shapes": "attention_shapes"
+      },
+      "files_hint": [
+        "ggml/src/ggml-vulkan/ggml-vulkan.cpp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp",
+        "ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl",
+        "ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_dequant.glsl",
+        "tests/test-backend-ops.cpp"
+      ],
+      "checks": [
+        {
+          "name": "shaders-valid",
+          "argv": [
+            "python3",
+            "-m",
+            "overgear.shadervalid",
+            "{bin}"
+          ],
+          "sources": [
+            "overgear/shadervalid.py"
+          ],
+          "timeout_s": 300,
+          "env": {
+            "PYTHONPATH": "{repo}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^shaders: "
+          }
+        },
+        {
+          "name": "flash-attn-ops",
+          "argv": [
+            "{bin}/test-backend-ops",
+            "test",
+            "-b",
+            "Vulkan0",
+            "-o",
+            "FLASH_ATTN_EXT"
+          ],
+          "gpu": true,
+          "timeout_s": 1800,
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "flash-attn-ops-pinned-cases",
+          "argv": [
+            "sh",
+            "-c",
+            "set -u\nbase_tree=$1; tree=$2; base_bin=$3; shift 3\nfor headers in ggml/include include; do\n  if ! diff -rq \"$base_tree/$headers\" \"$tree/$headers\" > /dev/null 2>&1; then\n    echo \"the headers $headers of the tree changed: the pinned cases of test-backend-ops cannot run on this build's libraries (the structures they pass would differ)\"\n    exit 2\n  fi\ndone\nexec \"$base_bin/test-backend-ops\" test -b Vulkan0 \"$@\"",
+            "sh",
+            "{base_tree}",
+            "{tree}",
+            "{base_bin}",
+            "-o",
+            "FLASH_ATTN_EXT"
+          ],
+          "gpu": true,
+          "timeout_s": 3600,
+          "env": {
+            "LD_LIBRARY_PATH": "{bin}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "Backend Vulkan0: .*OK"
+          }
+        },
+        {
+          "name": "differs",
+          "argv": [
+            "sh",
+            "-c",
+            "! diff -rq {bin} {base_bin} >/dev/null"
+          ],
+          "took_effect": true
+        },
+        {
+          "name": "attention-bench",
+          "argv": [
+            "python3",
+            "-m",
+            "overgear.attentionbench",
+            "--base",
+            "{base_bin}",
+            "--change",
+            "{bin}",
+            "--base-tree",
+            "{base_tree}",
+            "--change-tree",
+            "{tree}",
+            "--shapes",
+            "{{attention_shapes}}",
+            "--out",
+            "{out}"
+          ],
+          "gpu": true,
+          "took_effect": true,
+          "base_exit": 1,
+          "base_stdout_matches": "^the attention is not faster: ",
+          "sources": [
+            "overgear/attentionbench.py",
+            "overgear/shaderbench.py",
+            "overgear/native/attention.cpp",
+            "overgear/native/llama_program.sh"
+          ],
+          "timeout_s": 1500,
+          "env": {
+            "PYTHONPATH": "{repo}"
+          }
+        }
+      ],
+      "workloads": [
+        "cc",
+        "w4",
+        "u5"
+      ]
+    },
+    {
+      "id": "mtp-draft-list",
+      "engine": "llama-vulkan",
+      "what": "A draft of a model's own MTP head multiplies one token by the whole LM head, one row for each token of the vocabulary, though nearly all drafts are among a few percent of them. The launcher's llama.cpp can draft among a list of rows, and the patch that does it is written for each architecture: a model whose graph has none reads the whole head for every draft. A model that drafts among a list already, or that has no list for its tokenizer, has nothing here.",
+      "acts_on": {
+        "figure": "draft_head_room",
+        "min": 0.03
+      },
+      "goal": "Make the MTP head of {{arch}} draft among the rows of the LM head that the draft vocabulary lists.\n\nWhat the profile of this model on this machine says: {{draft_head}} That is {{figure}} of a decode step at the card's bandwidth (this family acts from {{threshold}}), and the list `{{draft_list}}`, which leaves a few percent of the rows, is there: no graph of {{arch}} reads it.\n\nWhat to do: at the end of loading, `llama_model_load_draft_vocab` in `src/llama-model.cpp` copies the listed rows of the head that the MTP block multiplies by into `model.draft_head`, and their token ids into `model.draft_ids`; both are null without a list. The graphs of `src/models/qwen35.cpp` and `src/models/qwen35moe.cpp` (`graph_mtp`) use them: where the graph multiplies by the head, one with `model.draft_head` multiplies by that; with backend samplers it gives them the ids through `res->t_logits_ids`, and with none it scatters the logits into a row of -inf for the whole vocabulary (`ggml_set_rows`). Do the same, in the same words, in the MTP graph of {{arch}}, and in no other graph: the target checks every draft against the whole vocabulary, and its own logits must not change. Find that graph by the case of the architecture in `llama_model_create`. What the graph does to the logits after the head (a scale, a cap, a bias) must be done to the listed ones too. Without a list the graph must stay what it is now, node for node.\n\nThe check `reads-the-list` asks `firemine/llama_arch.py` which architectures of your tree read the list: it looks for the word `draft_head` in the functions of the model's class.",
+      "fields": {
+        "arch": "arch",
+        "draft_head": "draft_head",
+        "draft_list": "draft_list"
+      },
+      "files_hint": [
+        "src/models/{{arch}}.cpp",
+        "src/models/qwen35.cpp",
+        "src/models/qwen35moe.cpp",
+        "src/llama-model.cpp",
+        "src/llama-model.h"
+      ],
+      "no_numerics": "the change touches only what the drafts of the MTP head read: the target verifies every draft by its own logits, which stay as they are",
+      "checks": [
+        {
+          "name": "reads-the-list",
+          "argv": [
+            "python3",
+            "-m",
+            "firemine.llama_arch",
+            "--draft-vocabulary",
+            "{tree}"
+          ],
+          "took_effect": true,
+          "base_exit": 0,
+          "sources": [
+            "firemine/llama_arch.py"
+          ],
+          "timeout_s": 60,
+          "env": {
+            "PYTHONPATH": "{repo}"
+          },
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^{{arch}}$"
+          }
+        },
+        {
+          "name": "differs",
+          "argv": [
+            "sh",
+            "-c",
+            "! diff -rq {bin} {base_bin} >/dev/null"
+          ],
+          "took_effect": true
+        }
+      ],
+      "workloads": [
+        "cc",
+        "w4",
+        "u5"
+      ]
+    }
+  ]
+}

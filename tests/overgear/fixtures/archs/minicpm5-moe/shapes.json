@@ -1,0 +1,22 @@
+{
+ "lm_head.weight": ["BF16", [130560, 2048]],
+ "model.embed_tokens.weight": ["BF16", [130560, 2048]],
+ "model.layers.{0-27}.input_layernorm.weight": ["BF16", [2048]],
+ "model.layers.{0}.mlp.down_proj.weight": ["BF16", [2048, 8192]],
+ "model.layers.{0}.mlp.gate_proj.weight": ["BF16", [8192, 2048]],
+ "model.layers.{0}.mlp.up_proj.weight": ["BF16", [8192, 2048]],
+ "model.layers.{0-27}.post_attention_layernorm.weight": ["BF16", [2048]],
+ "model.layers.{0-27}.self_attn.k_proj.weight": ["BF16", [256, 2048]],
+ "model.layers.{0-27}.self_attn.o_proj.weight": ["BF16", [2048, 4096]],
+ "model.layers.{0-27}.self_attn.q_proj.weight": ["BF16", [8192, 2048]],
+ "model.layers.{0-27}.self_attn.v_proj.weight": ["BF16", [256, 2048]],
+ "model.layers.{1-27}.mlp.experts.{0-159}.down_proj.weight": ["BF16", [2048, 512]],
+ "model.layers.{1-27}.mlp.experts.{0-159}.gate_proj.weight": ["BF16", [512, 2048]],
+ "model.layers.{1-27}.mlp.experts.{0-159}.up_proj.weight": ["BF16", [512, 2048]],
+ "model.layers.{1-27}.mlp.gate.e_score_correction_bias": ["F32", [160]],
+ "model.layers.{1-27}.mlp.gate.weight": ["BF16", [160, 2048]],
+ "model.layers.{1-27}.mlp.shared_experts.down_proj.weight": ["BF16", [2048, 512]],
+ "model.layers.{1-27}.mlp.shared_experts.gate_proj.weight": ["BF16", [512, 2048]],
+ "model.layers.{1-27}.mlp.shared_experts.up_proj.weight": ["BF16", [512, 2048]],
+ "model.norm.weight": ["BF16", [2048]]
+}

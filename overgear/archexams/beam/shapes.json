@@ -1,0 +1,29 @@
+{
+ "repo": "reflection/Beam-1.0-501B-A23B",
+ "sha": "26ffcbfd40e0167180348f80658bc36f33fe9b10",
+ "tensors": [
+  ["lm_head.weight", [], "BF16", [151936, 5120]],
+  ["model.embed_tokens.weight", [], "BF16", [151936, 5120]],
+  ["model.layers.{}.input_layernorm.weight", [[[0, 51]]], "BF16", [5120]],
+  ["model.layers.{}.mlp.down_proj.weight", [[[0, 2]]], "BF16", [5120, 20480]],
+  ["model.layers.{}.mlp.gate_proj.weight", [[[0, 2]]], "BF16", [20480, 5120]],
+  ["model.layers.{}.mlp.up_proj.weight", [[[0, 2]]], "BF16", [20480, 5120]],
+  ["model.layers.{}.post_attention_layernorm.weight", [[[0, 51]]], "BF16", [5120]],
+  ["model.layers.{}.post_feedforward_layernorm.weight", [[[0, 51]]], "BF16", [5120]],
+  ["model.layers.{}.pre_feedforward_layernorm.weight", [[[0, 51]]], "BF16", [5120]],
+  ["model.layers.{}.self_attn.gate_bias", [[[0, 51]]], "BF16", [48]],
+  ["model.layers.{}.self_attn.gate_proj.weight", [[[0, 51]]], "BF16", [6144, 5120]],
+  ["model.layers.{}.self_attn.k_norm.weight", [[[0, 51]]], "BF16", [128]],
+  ["model.layers.{}.self_attn.k_proj.weight", [[[0, 51]]], "BF16", [1024, 5120]],
+  ["model.layers.{}.self_attn.o_proj.weight", [[[0, 51]]], "BF16", [5120, 6144]],
+  ["model.layers.{}.self_attn.q_norm.weight", [[[0, 51]]], "BF16", [128]],
+  ["model.layers.{}.self_attn.q_proj.weight", [[[0, 51]]], "BF16", [6144, 5120]],
+  ["model.layers.{}.self_attn.v_proj.weight", [[[0, 51]]], "BF16", [1024, 5120]],
+  ["model.layers.{}.mlp.experts.{}.down_proj.weight", [[[3, 51]], [[0, 255]]], "BF16", [5120, 2560]],
+  ["model.layers.{}.mlp.experts.{}.gate_proj.weight", [[[3, 51]], [[0, 255]]], "BF16", [2560, 5120]],
+  ["model.layers.{}.mlp.experts.{}.up_proj.weight", [[[3, 51]], [[0, 255]]], "BF16", [2560, 5120]],
+  ["model.layers.{}.mlp.gate.e_score_correction_bias", [[[3, 51]]], "F32", [256]],
+  ["model.layers.{}.mlp.gate.weight", [[[3, 51]]], "F32", [256, 5120]],
+  ["model.norm.weight", [], "BF16", [5120]]
+ ]
+}

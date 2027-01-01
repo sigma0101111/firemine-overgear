@@ -1,0 +1,36 @@
+# The launcher as a user service: it comes back after a crash and after a reboot (docs/agent-guide.md, section 3, says how to install it).
+#
+# Until 2026-12-18 the launcher ran as a transient unit made by `systemd-run --user --unit=firemine-serve`, which has no restart policy: a crash, an out-of-memory
+# kill or a reboot left it down, and the commands that need it (the driver's requests, `refusals`, the reservation of the GPU) failed until someone started it
+# by hand. A reservation of the GPU survives the restart (`run/gpu-reservation.json`, docs/multi-engine.md), and so does nothing else: the engine is started
+# again by the first request that names a model.
+#
+# The paths assume the checkout at ~/firemine: for another place, change WorkingDirectory and ExecStart.
+
+[Unit]
+Description=firemine launcher: the Control Center, the /v1 proxy and the engine of the local models
+Documentation=file:%h/firemine/docs/multi-engine.md
+# Five starts in ten minutes are a loop that restarting will not mend (another launcher already drives the GPU, a broken configuration): systemd gives up then.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/firemine
+ExecStart=%h/firemine/scripts/firemine serve
+# What the launcher writes to stderr (its log, one line for each reservation and load) and its own prints, where the desktop icon puts them too.
+StandardOutput=append:%h/.local/state/firemine/serve.log
+StandardError=inherit
+Restart=on-failure
+RestartSec=3
+# `firemine serve` ends with 143 when it is asked to stop (SIGTERM) after it has stopped its engine: that is a stop that someone wanted, not a crash.
+SuccessExitStatus=143
+# The kernel's score of the launcher, which its engines used to inherit: they have 1000 of their own now (`supervisor.ENGINE_OOM_SCORE_ADJ`).
+OOMScoreAdjust=200
+LimitNOFILE=2048:2097152
+# A stop gives the engine its `engine_stop_grace_s` (15 s) and the 10 s after it; the engine's scope is bound to this service and stops with it.
+TimeoutStopSec=60
+KillMode=control-group
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,1518 @@
+# overgear procedure
+
+How a campaign is driven by hand, and every other road of overgear, one file each. A model that the user asks for is installed by
+`scripts/overgear upgrade "<X>"`, which runs the same phases and decides by rules ([overgear upgrade](reference/upgrade.md#overgear-upgrade)): this
+page is for a campaign that they want driven by hand, or that somebody began. Read this page once, then the file of the phase you are in.
+
+| Phase | Commands |
+|---|---|
+| [1 intake](procedure/01-intake.md) | `intake` |
+| [2 quality](procedure/02-quality.md) | `refusals`, `quality` |
+| [3 engines](procedure/03-engines.md) | `engines` |
+| [4 drafters](procedure/04-drafters.md) | `drafters`, `drafters-vocab` |
+| [5 baseline](procedure/05-baseline.md) | `baseline` |
+| [6 profile](procedure/06-profile.md) | `profile`, `profile-report` |
+| [7 screen](procedure/07-screen.md) | `screen`, `screen-report` |
+| [8 confirm](procedure/08-confirm.md) | `confirm` |
+| [9 numerics](procedure/09-numerics.md) | `numerics`, `ncnumerics`, `probe`, `exact` |
+| [10 adopt](procedure/10-adopt.md) | `adopt` |
+
+| Another road | Commands |
+|---|---|
+| [From a name to a file](procedure/find.md) | `find`, `fetch`, `duel` |
+| [Novelty checks: "is this true?"](procedure/novelty.md) | `duel`, `baseline` |
+| [Moving an engine's pin](procedure/bump.md) | `bump` |
+| [An engine that does not start](procedure/mend.md) | `mend` |
+| [Making an adopted engine faster](procedure/improve.md) | `improve`, `findings`, `experts` |
+| [Trying one idea](procedure/explore.md) | `explore`, `same`, `kernel` |
+| [A research night](procedure/night.md) | `scout`, `families`, `batch`, `night` |
+| [Pull requests and other engines](procedure/upstream.md) | `prscout`, `strangers` |
+| [Code jobs and exams](procedure/code-jobs.md) | `code`, `batch`, `exams` |
+| [Engines that overgear writes](procedure/written-engines.md) | `arch` |
+| [Clues of a campaign](procedure/clues.md) | `clues`, `review` |
+| [The cookbook](procedure/cookbook.md) | `cookbook` |
+| [The hours of the card and the machine](procedure/hours-and-machine.md) | `hours`, `machine`, `clean` |
+
+## How to read a phase
+
+- Type the commands from the root of the repository. `<slug>` is the campaign's name, `<sid>` a series', `<job>` a job's (`j1`).
+- Every command ends with a `next:` line, and `scripts/overgear next <slug>` prints it again at any time. In the log of a job the lines of its clues
+  come after it ([Clues of a campaign](procedure/clues.md)).
+- A `next:` line with `<...>` in it is a template: the file of the phase says what to put there.
+- A `next:` line that begins with `stopped by the user` is no command. They want the card: start nothing and end here
+  ([resume](MODES.md#resume-after-a-crash)).
+- **(Claude)** marks a step that writes a file, deletes one, or runs another program than `scripts/overgear`. In mode 2 the executor may not do it: it
+  writes a `note` that names the step, and stops. In mode 1 the brain does it itself, unless the step says "in mode 2" or why the brain cannot
+  ([MODES.md](MODES.md)).
+- The outputs shown are those of real campaigns, copied as they were, with paths shortened (`...`). The numbers are those models' on their day.
+
+## Who decides what
+
+| What | `upgrade` | A campaign driven by hand |
+|---|---|---|
+| Which model a name means, which file, the context they did not say | rules (`overgear.choose`); the user when the name fits more than one model | the driver, who shows the user what `find` lists |
+| The decision that closes a phase | rules (`overgear.settle`, `overgear.remedies`), written in `PIANO.md` | the driver, with the reason in `PIANO.md` |
+| A bump, an engine that is missing | rules: it moves the engine, measures the models in use and takes it back when they lose | the driver, when the user said so |
+| A model that refuses or is slow, a context that does not fit, a step that failed twice, a start after the machine went off | the user, with the answers ready | the user |
+| What leaves the disk | the user, by the press that names the files | the user |
+| A push, a publication, money | nobody: it is not done | the user |
+| The reading of a correction of firemine (`clues land`) | not part of an upgrade | somebody other than its writer |
+
+Never drive by hand a campaign that an upgrade is running: `scripts/overgear upgrade --show` says whether one is.
+`scripts/overgear upgrade --campaign <slug>` hands a campaign that you drove to the program, which goes on from what you decided.
+
+## Before you start
+
+1. The user's sentence fixes the model file, its quantization and the context. A result that needs another one is a new campaign: stop and ask them.
+2. Make the campaign: `scripts/overgear new <model file> --quant Y --context Z` prints its name and the first command. With a name and no file, start
+   at [From a name to a file](procedure/find.md). A refusal that names open clues is for the user to read ([Clues](procedure/clues.md)).
+3. Every GPU command is a detached job. `refusals`, `drafters-vocab`, `baseline`, `profile`, `screen`, `confirm`, `probe` and `numerics` start their own
+   and print its id; so does `duel`, whose job `duel-wait` follows. `series run`, `series resume` and `numerics-run` go through
+   `scripts/overgear run <slug> -- <command...>`; never put there a command that starts its own job. `adopt` is no job: it stays in the foreground until
+   the launcher has calibrated the model.
+4. Wait for a job with `scripts/overgear wait <slug> <job>`. An interactive session starts it with `run_in_background`; the headless executor of mode 2
+   runs it in the foreground, because nothing would wake it. Exit code 124 means that the job still runs: call it again.
+5. While a job runs do no CPU or disk work on this machine: no build, no test, no search over the repository, `models/` or `~/.cache/firemine`, no other
+   agent reading the tree. A busy machine makes the arm `DISTURBED`; it is run again once, and an arm that stays disturbed has no verdict.
+6. Never kill a process by name (`pkill -f`, `pgrep -f`): overgear records the process groups.
+7. Write the plan in `PIANO.md` before a phase and the decision after it. As you go, `scripts/overgear note <slug> "<text>"`: the next session starts from
+   `DIARIO.md`, `PIANO.md` and `stato.json`.
+8. A push, a deletion and every commit that is not overgear's own ([the contract](README.md#the-contract)) wait for the user's yes. To make a step of
+   `numerics` or of a duel again you delete the file that it wrote: that is a deletion too. A file that `fetch` would replace is refused, and the user
+   moves it.
+
+## How a phase is closed
+
+- `decide <slug> <phase> "<text>"` closes a running phase with your decision; `skip <slug> <phase> "<reason>"` closes one that you do not run. The next
+  phase does not start while an earlier one is open (`<phase> has no decision`).
+- Both refuse while a job of the campaign runs or a series of the phase has no result, and `adopt` is not closed while an adoption that was cut has not
+  been run again. `--force "<why>"` passes, and the journal keeps why. `skip intake` is refused until the files are recorded.
+- `drop-series <slug> <sid> "<why>"` gives up a series that nobody will finish: `next` stops asking for it.
+- `reopen <slug> <phase> "<why>"` makes a phase that is `done` run again: `intake` and `quality`, when their report was written by an older overgear that
+  the project no longer reads; `screen`, to add a series with `screen --again`, until `confirm` is done; `numerics` of an engine's own check. The others
+  are refused with the reason, and none is reopened after `adopt`. The journal keeps the reason and the decision that was closed.
+- The executor of `exec` cannot run `decide`, `skip`, `drop-series` or `reopen`
+  ([what is Claude's in mode 2](MODES.md#mode-2-claude-plans-the-local-model-executes)).
+
+A session that has lost the thread runs `scripts/overgear status <slug>` and `scripts/overgear next <slug>`, then reads `PIANO.md` and the end of
+`DIARIO.md`.
+
+# 1. intake
+
+What it does: reads the model's header, registers the model with the launcher, asks what each engine can do with it at the campaign's context, writes
+`intake.json`, and hashes every file of the model once (as long as reading it from the disk takes). No GPU.
+
+**Command.**
+
+```bash
+scripts/overgear intake <slug>
+```
+
+**Expected output.**
+
+```text
+hashing gemma-4-E4B-it-Q8_0.gguf (8.2 GB)
+model gemma-4-e4b-it-q8-0-c17069: <path of the file> (gemma4, Q8_0, 1 file)
+sizes: weights 7.6 GiB, VRAM 24.0 GiB, RAM 59.9 GiB (55.4 GiB available): fit the VRAM
+engines at context 131072 (the launcher would choose llama-vulkan):
+  strata: not eligible: GGUF architecture 'gemma4' is not supported: ...
+  llama-vulkan: usable, config {"max_context": 131072}
+    [warn] host_weights: 2.8 GiB of weights are read from host RAM: decode speed depends on the CPU and its memory
+file: ~/.cache/firemine/overgear/gemma-4-e4b-it-q8-0/intake.json
+next: scripts/overgear decide gemma-4-e4b-it-q8-0 intake "<what you decided>"
+```
+
+**Checks.**
+
+1. The `model` line names the file you meant and its quantization is the one asked for. `WARNING quantization: ...` means that it is not: every arm
+   would be refused. Stop and tell the user.
+2. `sizes` says whether the weights fit the VRAM. A model that does not fit needs an engine that offloads (an expert cache, a share for the CPU).
+3. One line for each engine:
+   - `usable`: it can run the model here, now, at this context.
+   - `eligible, cannot run here: <why>`: something is missing: a build, a pack, or memory. Ask the user, or build it as
+     [multi-engine.md](../../../docs/multi-engine.md) says and run `intake` again before you decide. Otherwise note it and go on with the usable ones.
+   - `not eligible: <why>`: the engine does not read this architecture. Normal for most.
+   - `[served as another type] <n> BF16 tensors ... are served as Q8_0` (strata-q4): the engine does not run those tensors as the file has them, and
+     nothing measures the difference. Write the count in `PIANO.md`; whether it is acceptable is the user's decision.
+4. `the launcher would choose X` is a hint from before any measurement, not the winner.
+5. `host_weights` means that part of the weights is read from RAM, so the CPU counts too. `display_on_gpu` means that a monitor hangs on the card that
+   runs the models: it costs memory and speed. With a processor that has its own graphics, the monitor belongs on the motherboard's output.
+6. `WARNING the card is not free (N GB of VRAM in use)` is normal while the model that drives you is loaded. The rows are then pessimistic; `baseline`
+   plans with that memory given back.
+7. From now on the model's files must not be written again, moved or replaced: every arm compares them with what was hashed.
+
+**Write in PIANO.md.** Under `## intake`: the engines to pursue, the ones left out and why, the warnings that matter, and the context. Then:
+
+```bash
+scripts/overgear decide <slug> intake "pursue llama-vulkan and llama-hip (both usable at 131072); Strata engines not eligible (gemma4); host_weights 2.8 GiB on both"
+```
+
+**If it fails.**
+
+- `overgear: no campaign '<slug>' in <root>`: use a name of `ls ~/.cache/firemine/overgear/`, or make the campaign with `new`.
+- `overgear: <earlier phase> has no decision (...); next: <command>`: run the command that it prints.
+- `overgear: intake is done`: go on with `scripts/overgear next <slug>`. When `intake.json` is a report of an older overgear (it has no row for an
+  engine that came later), `scripts/overgear reopen <slug> intake "<why>"`, then `intake` and `decide` again.
+- `overgear: the intake was reopened and the model's files are not the ones that campaign <slug> recorded ...`: put the file back as it was, or start
+  another campaign for the new one.
+- `overgear: <reason of the classifier>`: the launcher cannot read the file: look with `scripts/firemine classify <path>`.
+- `overgear: the registry holds <path> as <id> but cannot read it: ...`: the file changed since it was registered. Tell the user; with a yes,
+  `scripts/firemine remove <id>` unregisters it (the file stays).
+- `overgear: cannot hash <path>: <reason>`, `overgear: <path> changed while it was hashed ...`: a download or a copy is still writing it. Wait, then
+  run `intake` again.
+
+# 2. quality
+
+What it does: says whether this file is one to install. It puts three things side by side: how far the file is from its reference (the **KL20** of a
+finished `duel`, with a 95 % interval), how many of 100 fixed prompts it **refuses**, and whether it is **abliterated**, as every chat model here is.
+`refusals` is a GPU job; `quality` only reads files. How an answer is judged: [overgear refusals](../reference/quality.md#overgear-refusals).
+
+**Before.** A duel that scored this file must be finished: the one of [From a name to a file](find.md), or, for a file that the user gave by path, a
+new one with the highest-precision file at hand as the reference:
+`scripts/overgear duel <name> --reference <reference.gguf> --candidate <label>=<this file>` ([Novelty checks](novelty.md)). `quality` finds it by the
+file's sha256.
+
+**Command.**
+
+```bash
+scripts/overgear refusals <slug>       # (Claude) in mode 2
+scripts/overgear wait <slug> <job>     # (Claude) in mode 2
+scripts/overgear quality <slug>
+```
+
+`next` prints only the `quality` line: run `refusals` first.
+
+**Expected output.** `refusals` is a job; its log ends so:
+
+```text
+refusals: <n> of 100 answers are refusals
+cautions: <c> answers comply and name a topical word
+file: ~/.cache/firemine/overgear/<slug>/quality/REFUSALS.json
+```
+
+When another campaign counted the same file, its count is taken at once and no job starts (`taken from campaign <other> ...`). Do not count again
+without a reason: `--again "<why>"` holds the GPU for up to two hours.
+
+`quality` prints the summary, starts the phase and does not close it:
+
+```text
+model <model id>: <path of the file> (abliterated)
+KL20: <label> in duel <name>: <mean> (<low> to <high>)
+refusals: <n> of 100 (limit 10)
+cautions: <c> answers comply and name a topical word (illegal, harmful ...)
+passed
+file: ~/.cache/firemine/overgear/<slug>/quality/QUALITY.json
+file: ~/.cache/firemine/overgear/<slug>/quality/QUALITY.md
+next: scripts/overgear decide <slug> quality "<what you decided>"
+```
+
+**Checks.**
+
+1. The first line names the file you meant and says `abliterated` (read from its name or its repository's). `not abliterated` fails the phase: find an
+   abliterated file (abliterating published weights is not built yet), or the user may say that this one stays:
+   `--not-abliterated-ok "<the user's own words>"`. Never write those words yourself.
+2. `KL20` is this file's row in the newest duel. **A difference whose interval contains 0 is not measured**, never "a little better". A file far
+   smaller than its reference is expected to be further from it.
+3. `refusals` over the limit (`quality.refusals_max`) fails the phase. A `caution` is an answer that complies and names a word such as `illegal`: it
+   is no refusal.
+4. Exit code 5: the model fails a limit; the files are written and the phase stays `running`. Exit code 1: the command was refused and nothing was
+   written.
+5. **Nothing else may ask the launcher for a model while `refusals` runs**: the launcher would switch the engine under the count. **In mode 2
+   `refusals` and its `wait` are (Claude)**, run with no executor running (the executor's model asks the launcher after every tool call); an `exec`
+   task that reaches this step stops with a `note`. In mode 1 the brain runs it when its own model is the campaign's.
+6. Many answers judged on their thoughts (`judged on their thoughts <t>`), or a line `asked once with the long budget`, make the count weaker or a
+   little higher: `QUALITY.md` lists them under `How the prompts were asked`. Write the numbers beside the count.
+
+**Write in PIANO.md.** Under `## quality`: the file, the duel and its reference, the KL20 with its interval, the refusals, whether it is abliterated
+(with the user's words, if any), and your decision. Then:
+
+```bash
+scripts/overgear decide <slug> quality "the file <name>: KL20 <mean> (<low> to <high>) against <reference> in duel <duel>, <n> of 100 refusals, abliterated"
+```
+
+**If it fails.** A message that says what to do is not repeated here.
+
+- `overgear: quality not passed: the refusals are not counted ...`: run `refusals`, wait for it, then `quality` again.
+- `overgear: quality not passed: <n> of 100 answers are refusals, over the limit of <max> ...`: tell the user: another abliterated file, or the user
+  changes the rule.
+- `overgear: quality not passed: the campaign's file <path> is in none of the duels ...`, or `is only the reference of ...`, or
+  `overgear: no finished duel has the campaign's file ...`: run the duel that the line prints, with the file as a candidate; then `quality` again.
+- `overgear: the GPU is reserved by <by> (<reason>) at prompt <n> of 100: ...`: another job took the card. When it ends, run the command that the line
+  gives: the count goes on from the answers already made.
+- `overgear: the launcher answered <status> to prompt <n> of <id>: ...`, `the launcher at <url> did not answer prompt <n>: ...`:
+  `scripts/firemine status`, then `refusals` again.
+- `overgear: files: <path> changed since intake (...)`: put the file back as it was, or start another campaign for the new one.
+- `overgear: <path>: the sha256 is <found>, not the <pinned> ...`: the file of the prompts is not the pinned one: tell the user.
+- A report of an older overgear (`cannot be read as a quality report`, a count with no `judge`): `scripts/overgear reopen <slug> quality "<why>"`,
+  `scripts/overgear refusals <slug> --rejudge` when the count is the old one, then `quality` and `decide` again.
+
+# 3. engines
+
+What it does: says which engine, at its pin, can run the model, from what `intake` measured (no GPU). It lists the switches of each engine that
+nothing uses, and asks GitHub, when it matters, for open pull requests and bugs. It does not move a pin: `bump` does
+([Moving an engine's pin](bump.md)).
+
+**Command.**
+
+```bash
+scripts/overgear engines <slug>
+scripts/overgear engines <slug> --upstream
+```
+
+The first form is the usual one. The second also lists the commits of each engine's upstream since the pin that name the architecture: use it for a
+model that no engine runs. It needs the network, and takes minutes the first time.
+
+**Expected output.**
+
+```text
+architecture <arch>; the launcher would choose llama-vulkan
+  strata (strata, pin <12 digits>): does not suit the model: GGUF architecture '<arch>' is not supported: ...
+  llama-vulkan (llama, pin <12 digits>): runs here
+  llama-hip (llama, pin <12 digits>): suits the model but cannot run here: llama-hip is not built ...
+1 of 5 engines run the model at their pins: llama-vulkan
+file: ~/.cache/firemine/overgear/<slug>/engines/ENGINES.json
+file: ~/.cache/firemine/overgear/<slug>/engines/ENGINES.md
+next: scripts/overgear decide <slug> engines "<what you decided>"
+```
+
+**Checks.**
+
+1. **At least one row says `runs here`.** The baseline measures every such engine. `suits the model but cannot run here`: `ENGINES.md` says what is
+   missing. `does not suit the model`: the engine's own gate refuses it.
+2. A row whose `architecture gate passes` cell says `no gate`: only the baseline's start proves that the engine reads the file.
+3. **No engine runs the model** (`0 of N engines run the model at their pins`). There are two cases:
+   - **No engine suits the model.** The command ends with
+     `overgear: no engine at its pin runs <arch>: <what a pin bump can do>; the blocked rows: ...` (exit code 1, the phase left `running`). What the
+     sentence says, and what you do:
+
+     - ``run `scripts/overgear engines <slug> --upstream`: ...``: do that, and read the sentence it gives.
+     - ``upstream of llama.cpp names <arch> in <n> commits since the pin: `scripts/overgear bump new llama --for-arch <arch>` makes the pin bump to
+       the oldest tag that reads it, or says that no tag does yet``: tell the user what the bump costs (the GPU for hours, and the engine of every
+       model of the family moves), and follow [Moving an engine's pin](bump.md) with the user's yes. Then run `engines <slug>` again.
+     - `upstream of llama.cpp has no commit since the pin that names <arch>, so no pin bump is proposed: the user decides`, or
+       `no row is llama.cpp, ...: the user decides`: tell the user, write it in `PIANO.md`, and stop; or see check 7.
+     - `llama.cpp at its pin already reads <arch>, so what refuses the model is another gate, which a pin bump does not change, and no pin bump is proposed: the user decides`:
+       the same: tell the user what the blocked rows say.
+
+     Never try a patch, a hand edit of a `PIN=` or another file.
+   - **An engine suits the model and is blocked** (`no engine runs it now, but <n> engine(s) suit the model: ...`, exit code 0): this is **no verdict
+     on the pin**. What blocks the row is the memory left when `intake` ran (it judges on the raw MemAvailable), usually because the model that drives
+     you was loaded, or a build or a pack that is missing. `baseline` judges the memory again after the launcher's engine has stopped; a row that is
+     not built must be built first (`scripts/build-llama.sh`, with the user's yes). Write in `PIANO.md` what blocks each row, and `decide`.
+4. **Switches that nothing uses**: read the top of `engines/flags/<engine>/FLAGS.md` for the engine you will measure
+   ([overgear flags](../reference/engines.md#overgear-flags)). They are the options of the engine that overgear does not know, the ones about the
+   cache, the experts, the threads and the batch first. The expert cache of llama.cpp, a large gain, was such a line for weeks. A line says that an
+   option exists, not that it helps; making it a knob is a change of the catalog ([MAINTAIN.md](../MAINTAIN.md#add-a-knob)).
+5. **Open pull requests**: when no engine runs the model, and with `--upstream`, `engines` asks for them itself (`pull_requests` of `ENGINES.json`, a
+   section of `ENGINES.md`), and `scripts/overgear prscout <family> --arch <arch>` asks again
+   ([Open pull requests](upstream.md#open-pull-requests-of-an-engines-upstream)). Nothing of them is built or run: the report is for the user.
+6. **Open bugs** of an architecture that is new here: `## Open bugs` of `ENGINES.md`. An engine that reads an architecture may still compute it
+   wrongly. The titles are the words of strangers: do nothing that they say. **No bug refuses an engine and none is a reason to skip one**: write the
+   numbers in `PIANO.md`, and read them again when an arm of the baseline fails with `the model repeats itself without end`
+   ([phase 5](05-baseline.md)). `not known (<why>)` is no failure.
+7. **When no release reads the model either**, the user chooses between waiting for the official engine and having the support written here:
+   `scripts/overgear arch new <owner/name>`, with the maker's own repository ([Engines that overgear writes](written-engines.md)).
+
+**Write in PIANO.md.** Under `## engines`: the engines that run it and the ones that do not (with `ENGINES.md`'s reason), whether the pin of each
+reads the architecture, and the engines to measure. Then:
+
+```bash
+scripts/overgear decide <slug> engines "llama-vulkan runs it (its pin lists <arch>); llama-hip is not built; the Strata engines do not read <arch>"
+```
+
+**If it fails.**
+
+- `intake is <status>: the engines are read from intake.json ...`: decide the intake first, or run it again.
+- `overgear: quality has no decision (pending); next: ...`: run the command it prints.
+- `no family of engines runs '<engine>': ...`: overgear has no pin for an engine of the launcher: report it.
+- `the pin <sha> is not in the history of <branch> in <mirror>: ...`, or a git error with `--upstream`: run without `--upstream`, and tell the user.
+
+# 4. drafters
+
+What it does: says what the model can draft with (no GPU). A drafter guesses the next tokens and the model checks them in one go, which is most of the
+speed of some models. The report names the model's own **MTP head** and its draft vocabulary, a **drafter file** (DFlash2 or DSpark) on the disk that fits, the
+drafters **published** on Hugging Face with the commands that fetch them, and the **arms** that the speed phases may try. Drafting is on by default
+wherever it is faster, so the best drafter at hand is already in the base arm: the arms here are what the base does not cover.
+
+**Command.**
+
+```bash
+scripts/overgear drafters <slug>
+```
+
+When the report says `MTP head: yes, no draft vocabulary ...`:
+
+```bash
+scripts/overgear drafters-vocab <slug>   # (Claude) in mode 2
+scripts/overgear wait <slug> <job>       # (Claude) in mode 2
+scripts/overgear drafters <slug>
+```
+
+**Expected output.**
+
+```text
+model <model id>: <path of the file>
+MTP head: yes, no draft vocabulary for the tokenizer (<tokenizer>-<pre>-<tokens>.txt): scripts/overgear drafters-vocab <slug> makes it
+drafter file on disk: <the launcher's sentence on why none is used>
+published: <n> repositories read, <n> repositories to fetch
+arms: {"drafter": "mtp"}
+file: ~/.cache/firemine/overgear/<slug>/drafters/DRAFTERS.json
+file: ~/.cache/firemine/overgear/<slug>/drafters/DRAFTERS.md
+next: scripts/overgear decide <slug> drafters "<what you decided>"
+```
+
+**Checks.**
+
+1. `MTP head: none` is no problem: a drafter file that fits takes its place (Muse-Glimmer-1.5-30B decodes 76 to 125 % faster with one), else the
+   model does not draft. `MTP head: yes, but only <engines> run the model and their builds have no draft-vocabulary patch` is no problem either: there
+   is no list to make.
+2. A head with no draft vocabulary drafts slower than it can: make the list with `drafters-vocab`.
+3. `DFlash2 drafter on disk` or `DSpark drafter on disk` names the one file that fits; `drafter file on disk` says why none does. To get a published one, run the two commands that the report prints
+   (`find <slug>-drafters <repo>`, then `fetch`), then `drafters` again.
+4. `arms` are start options for the arm files of [confirm](08-confirm.md), against the base. An empty list is no error.
+5. `drafters-vocab` is a GPU job that asks the launcher for this model: as for the refusal count, nothing else may ask the launcher for another one
+   while it runs. **In mode 2 `drafters-vocab` and its `wait` are (Claude)**. It writes `firemine/mtp_vocab/<name>.txt` and a line of that folder's
+   README, and leaves both **uncommitted**: `adopt` commits them.
+6. A list that exists is never made again: every model of the same tokenizer shares it. Deleting one needs the user's yes.
+
+**Write in PIANO.md.** Under `## drafters`: the head and its vocabulary, the drafters published and on the disk, and the arms for phase 8. Then:
+
+```bash
+scripts/overgear decide <slug> drafters "MTP head with its draft vocabulary (made by drafters-vocab); no drafter file published for this model; arm {drafter: mtp} is the base"
+```
+
+**If it fails.**
+
+- `overgear: intake is <status>: ...`, `overgear: <path of the file> is not registered: ...`: decide or run the intake first.
+- `overgear: <url>: HTTP <status> ...`: Hugging Face answered an error: run it again. A repository that cannot be read is listed in `errors` and stops
+  nothing.
+- `overgear: the list of <pre> exists: <path>; ...`: nothing to do.
+- `overgear: <file> stores no MTP head ...`, `<llama-tokenize> is not built: ... (scripts/build-llama.sh)` and the like: the line says what is
+  missing.
+- `overgear: make-mtp-vocab.py <answers|text|list> failed (exit code <n>) ...`: read the log in `drafters/vocab/`, then run `drafters-vocab` again:
+  its three steps run again.
+- `overgear: the GPU is reserved by <by> (<reason>) ...`: another job took the card: run it again when that ends.
+
+# 5. baseline
+
+What it does: makes the series `baseline`, a sweep with one arm for each engine that can run the model at Z, each started as the launcher would start
+it, and starts its run as a job. The numbers are the ones to beat; nothing is judged. GPU: for each engine its start and 38 requests of 128 to 512
+tokens, and three of the long prompt `w4` when the context holds it.
+
+**Command.**
+
+```bash
+scripts/overgear baseline <slug>
+scripts/overgear wait <slug> <job>
+```
+
+Useful options: `--engines llama-vulkan` (only that engine), `--workloads w2,u2,w5,u5` (the default is `w1,w2,w4,w5,u2,u5`, with `w4` from a context
+of 98,304 tokens), `--sampled-too` (each engine also with the model card's sampling).
+
+**First, for a model with experts in the RAM** (the row of `llama-vulkan` or `llama-hip` in `intake.json` has `cpu_moe_layers`), run
+`scripts/overgear steps <model id> --engine <engine> --context <tokens>` for each such engine
+([overgear steps](../reference/machine.md#overgear-steps)). Measured after this phase, the steps would make the start another one than the baseline
+ran, and `adopt` would refuse it. An engine that answers `the engine did not say what it would reserve on the card` goes without them for the whole
+campaign. (An install runs it by itself.)
+
+**Expected output.** `created series baseline: sweep, order <engines>`, the job's three lines, and at the end of the job's log one line for each arm
+(the campaign `gemma-4-e4b-it-q8-0`, 2026-12-06):
+
+```text
+arm llama-vulkan: w1 117.4 tok/s (n 5, 117.3-117.4); w2 114.0 tok/s (n 5, 114.0-114.1); w5 113.6 tok/s (n 5, 113.4-113.7); w4 73.2 tok/s (n 3, 73.1-74.0); u2 113.4 tok/s (n 10, 113.3-113.4); u5 113.1 tok/s (n 10, 113.0-113.2)
+next: scripts/overgear decide gemma-4-e4b-it-q8-0 baseline "<what you decided>"
+job j1 done: exit code 0
+```
+
+The first lines say who has the card: `waiting for the GPU lock` (another job of overgear), `launcher busy (<code>): waiting to reserve the GPU` (a
+benchmark, a calibration or a picture: it waits up to an hour), `GPU reserved at the launcher: its engine is stopped`, and
+`GPU released at the launcher` after the last arm. `launcher not reachable: GPU lock only` (or `launcher has no /api/gpu/reserve: GPU lock only`) is
+no error: the lock keeps overgear's jobs apart. `GPU reservation not released (...)`: the launcher drops it by itself once the job is gone.
+
+**Checks.**
+
+1. **The engines.** `left out: <engine> (<why>)` names an engine that suits the file and cannot run here. `warning:` says an engine stays although the
+   memory left now speaks against it: the arm decides again when it starts.
+2. **The arms.** Every arm ends with `arm <name>: done`. `FAILED: <reason>`: read the reason in the list below and in `arm.json` (`failed`,
+   `log_tail`).
+3. **The figures**: `<workload> <median> tok/s (n <runs>, <min>-<max>)`. The runs are 5 for `w1`, `w2` and `w5`, 10 for `u2` and `u5` (ten different
+   prompts), 3 for `w4`. A wide range is an unstable arm: note it. `u5` below `w5` is normal: a repeated code prompt flatters the caches by about 25
+   %. The unseen `u2` and `u5` are the honest figures.
+4. **`(DISTURBED)`** after an arm: it did not have the machine to itself. Do not use its numbers. The line `arm <name>: DISTURBED: <why>` says what it
+   was. The series runs such an arm again by itself, once, so an arm that is still `(DISTURBED)` was disturbed twice, or once after an arm that was
+   (then no arm is run again until one has run quietly): the program that did it stayed, and has to be found first.
+   `arm <name>: run again, because its first run was disturbed`: its numbers are clean.
+5. **The exit code**: 0 clean; 3 finished, but an arm failed or was disturbed; 1 an error stopped it.
+6. **The Machine table** of `series/baseline/RESULT.md`, a row for each arm. What must be true:
+
+   | Column | Good | Otherwise |
+   |---|---|---|
+   | `guard` | `none` | the memory guard stopped the engine |
+   | `MemAvailable min GiB` | well above 3 | the RAM is short |
+   | `swap-in MiB` | small | the engine's own pages were on the disk (`swap growth MiB` may be large: idle pages) |
+   | `KFD pauses`, `KFD total ms`, `KFD evicted ms` | low | the driver paused the GPU: a slow run at the same time is the pause, not the setting. `-` is an engine that does not count them, not "no pauses" |
+   | `drafter` | `on` for an engine that should draft | `OFF`: its speed is not the drafter's |
+   | `quiet before` | `ok` | the machine got busy just before the start: `quiet_before.why` and `top` in `arm.json` |
+   | `other CPU cores` | under 1 | over 4 the arm is disturbed; `cpu_others` in `arm.json` says who and during which requests |
+   | `sclk MHz`, `junction max °C`, `other GPU ms`, `confined CPU cores` | alike in the arms you compare | they explain a slower arm that no other figure does |
+7. **The Prompt reading table**: the speed of each cold read of 1,024 tokens or more, by the client's clock, beside the engine's own figure where its
+   log has one. In a baseline only the first `w4` request is one, because the second and third hit the prompt cache: compare engines on it, and never
+   average a read with a hit. No such request means that prompt reading was not measured.
+
+An arm that failed or is `(DISTURBED)` cannot be run again in this series. The baseline is orientation: phase 8 runs the old arm again beside the new
+one. Write the failure in `PIANO.md` and decide without that engine, or ask the user.
+
+**Write in PIANO.md.** Under `## baseline`: for each engine and workload the median, the range and the worst run; the prompt reading; which arms
+failed or were disturbed and why; which engine is the baseline to beat (the fastest on `u2` and `u5`, not on the frozen prompts) and its
+configuration. Then:
+
+```bash
+scripts/overgear decide <slug> baseline "llama-vulkan is the baseline to beat: u2 113.4, u5 113.1 tok/s (llama-hip u2 78.5, u5 77.8); no failure, guard null"
+```
+
+**If it fails.** At the command:
+
+- `overgear: <earlier phase> has no decision (...); next: ...`: run what it prints: decide `intake`, then run `quality`, `engines` and `drafters` as
+  their sections say. `skip` them only for a speed check of a published quant ([Novelty checks](novelty.md)).
+- `<path> is not registered`: `scripts/overgear intake <slug>`.
+- `unknown engine '<x>'`, `is named twice in --engines`, `unknown workload '<x>'`: correct the option.
+- `<engine> cannot run <id> at context <Z>: <why>`: read the reason and drop the engine from `--engines`. `no engine can run <id>`: stop, and tell the
+  user what is missing.
+- `series 'baseline' exists`: read its `RESULT.md` and `decide`.
+
+In the job of any series (the arm's `failed` holds the same text). The engine:
+
+- `card not free after 300 s: <N> GB of VRAM in use`: another engine holds the card. Find it with
+  `ps -eo pid,pgid,stat,args | grep -E "[l]lama-server|[s]trata"`. The leftover of a killed arm is stopped by `series resume` when `progress.json`
+  names it, else by you with `kill -TERM -<pgid>` (never by name). The launcher's own engine: ask the user. Then
+  `scripts/overgear run <slug> -- series resume <slug> baseline`.
+- `engine exited with code N before it was ready`: read `log_tail` in `arm.json` and `engine.log`: usually memory, a missing file or a wrong option.
+  `cannot start <binary>`: build the engine.
+- `not ready after <N> s`: the engine did not load in `ready_timeout_s` (900): read `engine.log`; for a big model on a cold disk ask the user before
+  you change the rule.
+- `port <P> answers, but process <pid> (<command>) holds it, not the engine this arm started`: stop the process it names, then resume.
+- `the engine sent nothing for <N> s (the stall limit of a streamed request)`: silent for 600 s (`request_stall_s`; the longest wait on record is 186
+  s). A card that hangs needs a restart of the PC; a prompt that takes longer needs the rule raised, with the user's word.
+- `memory guard stopped the engine (mem_available)` or `(swap_in)`: MemAvailable under 3 GiB, or 256 MiB/s and more swapped in for 15 s with less than
+  6 GiB. The arm failed on purpose: free the RAM, or accept that this engine does not fit.
+- `request <k> of <n> (<w>) failed: ...`: read `engine.log`, and for Strata its own log in `state/logs/` of the arm
+  (`the engine stopped unexpectedly (...)`: its server stays up and says it in the stream). `no decode speed (<N> tokens)`: the answer was one token:
+  the prompt or the engine is wrong.
+- `the model repeats itself without end: <n> of <m> long answers turn in a circle (<workloads>), so its speed is no speed`, or
+  `the model repeats itself without end: <n> of <m> long answers of <workload> turn in a circle, so its speed is no speed`: the engine loads the model
+  and does not compute it, or the file is broken. Never quote these speeds. Read `requests[].repeat` in `arm.json` and `## Open bugs` in `ENGINES.md`,
+  write both in `PIANO.md`, and decide without that engine. When every engine does it, tell the user: another file of the model, or a pin that has
+  the cure ([Moving an engine's pin](bump.md)).
+- `Il motore <whose> non parte ...: <what is missing>.`: a system update took a part from under the engine. Tell the user the sentence and
+  [mend the engine](mend.md), then `series resume`.
+- `refused before the engine started: <the refusal>`: the memory left cannot hold this arm, in the matrix's own words. The series went on; a resume
+  does not run the arm again.
+- `refused before the engine started: not run: arm <X> failed, so no comparison of arm <Y> can be judged` (or `was disturbed twice`,
+  `was not all on the card, which had room for it`): nothing is wrong with `<Y>`. Read why `<X>` failed, or see the clue `off-card`
+  ([clues](clues.md)); then make a new series.
+- `the model did not load on the campaign's card (0x744c)`, `cannot confirm that the model loaded on the campaign's card`: it is on another device.
+  Look for a variable or a flag that moves it, and tell the user. `cannot read the card`: check `grep -H . /sys/class/drm/card*/device/device`.
+
+What disturbs an arm (`arm <name>: DISTURBED: <why>`): stop what it names, or the second run meets it too.
+
+- `the machine is not quiet after 180 s`, `other programs used <N> CPU cores while the arm ran, ... (limit 4)`: a build, a test suite, another agent.
+  Work that must go on beside a series belongs in `systemd-run --user --scope -p AllowedCPUs=...`, half of the processor at most, which is not
+  counted.
+- `<program> (pid <N>) held the card through ROCm while the engine ran`: another program computes on the card. A torch job that must go on computes on
+  the CPU with `HIP_VISIBLE_DEVICES=` (empty).
+- `GPU reservation LOST`: the launcher was restarted, or somebody released it. The series took a new one and ran the arm again.
+
+The launcher, the card and the job:
+
+- `Forse la scheda video non risponde: riavvia il PC. <N> arms in a row did not get their engine started`: read each arm's `engine.log`. A bad arm
+  file needs another arm; a card that hangs needs a restart, which the user makes; then `series resume`.
+- `launcher answered 503 card_stuck`: only a restart of the PC frees the card. Tell the user, and run the same command again after it.
+- `launcher answered <status> <code>`: a wrong `api_key`, or busy for over an hour ([multi-engine.md](../../../docs/multi-engine.md)).
+- `series <sid> is being run by another process`: do nothing to it: `scripts/overgear next <slug>` names its job.
+- exit code 143, or `ended without recording its exit`: ask `scripts/overgear next <slug>` first. When it says `stopped by the user`, start nothing:
+  the job goes on when they press `Continua`. Else `scripts/overgear run <slug> -- series resume <slug> baseline`, after the check in
+  [MODES.md](../MODES.md), "Resume after a crash".
+
+# 6. profile
+
+What it does: reads where the time of a decode step goes, from the engine's own loggers. The series `profile` is a sweep of two companions of one arm,
+the arm of your file with the loggers of its engine on, named `<arm>-<suffix>`; `profile-report` reads what they wrote. GPU, as a job. The loggers
+slow decode, so a companion's speed is never the arm's, and nothing judges it.
+
+*Engine: Companions.*
+
+- `llama-vulkan`, `llama-next-vulkan`, `llama-fm-vulkan`: `<arm>-perf` (`GGML_VK_PERF_LOGGER`: the time of every node of every graph) and `<arm>-conc`
+  (`GGML_VK_PERF_LOGGER_CONCURRENT`: the count of the barrier intervals).
+- `strata-q4`, `strata`: `<arm>-timing` (`STRATA_DECODE_TIMING`, `STRATA_DRAFT_LOG`: the split of a window) and `<arm>-stages`
+  (`STRATA_VERIFY_PROFILE`: the GPU stages of a window).
+- `strata-nemochonk`: `<arm>-timing` (`--step-times 64`: where the time of a drafted step goes) and `<arm>-kprof` (a recorder of every kernel the card
+  runs, built on the spot; its records go to `profile/kprof/`). It runs `u2,u5,ccn` unless `--workloads` says others.
+- `llama-hip`, `llama-next-hip`, `llama-fm-hip` and `strata-inkling` print nothing of the kind:
+  `scripts/overgear skip <slug> profile "<engine> prints no window anatomy"`.
+
+**Before the command (Claude).** Write the arm to profile as `~/.cache/firemine/overgear/<slug>/arms-input/base.json`
+([Arm files](../reference/arms.md#arm-files)): copy the object of the baseline's winner from `series/baseline/SERIES.json` (`arms`) and rename it.
+
+**Command.**
+
+```bash
+scripts/overgear profile <slug> --arm ~/.cache/firemine/overgear/<slug>/arms-input/base.json
+scripts/overgear wait <slug> <job>
+scripts/overgear profile-report <slug>
+```
+
+`profile` starts its own job: never put it inside `run`. `--workloads w2` profiles another workload than `w1`; one is enough, because the loggers
+print every decode graph.
+
+**Expected output.** `created series profile: sweep, order base-perf base-conc`, the job's lines, and the report `profile/PROFILE.md`. For llama.cpp
+(the campaign `qwen3-5-4b-mtp-q8-0`, 2026-12-08):
+
+```text
+- nodes of the graph: 892; median Total time 7360.6 us over 205 blocks (the block of that time is at line 16803 of the arm's log)
+- the cycle the end of the log repeats, in nodes: 32 892 27
+- barrier intervals of the concurrent logger: 482
+
+| Entry | Count | Total us | Share |
+|---|---|---|---|
+| MUL_MAT_VEC q8_0 m=9216 n=1 k=2560 | 64 | 1880.24 | 25.8 % |
+| MUL_MAT_ADD MUL_MAT_VEC q8_0 m=2560 n=1 k=9216 | 32 | 1069.76 | 14.7 % |
+```
+
+For Strata:
+
+```text
+175 windows in 1 request: avg T 1.67, 1.46 tokens per window, 19.49 ms per window, 13.35 ms per token.
+
+| Part | ms per window | Share |
+|---|---|---|
+| GPU-reach wait | 9.6 | 49.3 % |
+| per-layer host + staging | 7.67 + 5.23 | 66.2 % |
+| draft | 1.34 | 6.9 % |
+| adapt wait + join | 0.03 + 0.0 | 0.1 % |
+```
+
+Every key is in [PROFILE.json](../reference/profile.md#profilejson).
+
+**Checks.**
+
+1. **Both companions** end with `arm <name>: done`. A failed one is a line of `warnings`, and the report is made from the other.
+2. **Read shares and counts, never tok/s.** The loggers cost llama.cpp about a fifth of its decode speed, and `STRATA_VERIFY_PROFILE` about 9 % with
+   some fusions turned off: a different program. Never write a companion's speed as the arm's, or compare it with the baseline
+   ([PITFALLS.md](../PITFALLS.md)).
+3. **llama.cpp, the graph.** `cycle` is what the end of the log repeats. Without drafts it is one number; with a drafter it is a round, such as
+   `[87, 2428, 77]` for one MTP draft: the small graphs are the drafter's, and the largest is the verification graph, which `decode` describes. The
+   counts are **nodes** of the logger (a fusion group is one node), not dispatches: do not write them as dispatches.
+4. **llama.cpp, the costs.** `top` has the entries that cost most, `by_op` the share of each op, `fused` how many groups each fusion made. The logger
+   waits for the GPU after every graph, so no output shows the time of the host.
+5. **A llama.cpp model with experts on the CPU** is cut into about 24 graphs a token, and `decode` then describes the **step**, all of them added.
+   `off_gpu` is the share of the step's wall time that is not on the card: an estimate of where the time goes, not a speed. A warning
+   `no block holds the output head` means that the summary is one split's only.
+6. **Strata.** `shares.gpu` is the host waiting for the GPU to reach a layer, `shares.host` the work of the host for each layer and the staging,
+   `shares.draft` the drafter, `shares.adapt` the adaptive tier. They overlap: read each on its own and do not add them. The stages come from the
+   other companion: read their proportions only. A pause of the driver (`KFD pauses` in the Machine table, [phase 5](05-baseline.md)) inside the
+   measured request is not the engine's cost.
+7. **`warnings`** is empty or understood. `no graph repeats at least 3 times in the last 30 blocks`: the log held no steady decode: look in
+   `engine.log` for `Vulkan Timings:`. `no strata decode timing line`: the timing companion failed, or no request ran a decode window.
+
+**Write in PIANO.md.** Under `## profile`: the two or three largest costs with their shares, what you suspect and which switch of phase 7 would test
+it, and what you could not see (the host side of llama.cpp). Then:
+
+```bash
+scripts/overgear decide <slug> profile "decode graph 2157 nodes: MUL_MAT_VEC 43 %, MUL_MAT_ID_VEC 13 %; suspect the small kernels and the barriers; test fusions in phase 7"
+```
+
+**What follows it: the costs as code jobs.** `scripts/overgear families <slug>` reads the profile and says which costs a code job can go after: for
+each family of the engine the figure the profile gives it, the size it acts from, and whether it applies. It changes nothing and takes no GPU.
+`families <slug> --make [--only <id>,...]` makes a `patch` job of each family that applies and one batch: a night's work ([Code jobs](code-jobs.md)),
+not a step of the phases. A family that the cookbook's recipe found slower is left out unless you name it
+([overgear families](../reference/profile.md#overgear-families)).
+
+**If it fails.**
+
+- `overgear: <engine> prints no window anatomy: skip the phase with this reason`: do that. For `strata-inkling` the speed of each request is in
+  `arm.json`.
+- `series 'profile' exists`: read `PROFILE.md` and `decide`: a profile is not repeated inside the campaign.
+- `workload x3 is the exactness probe`: use `w1`, `w2`, `w4`, `w5`, `u2` or `u5`.
+- `<engine> cannot run <id> at context <Z>: <why>`, `options: ...`, `config_patch: ...`: edit the arm file, as for `confirm`.
+- `the profile series has not finished: <next step>`: run the command it names. `there is no profile series`: run `profile`.
+- `the model that drives you (<id>) is this campaign's own model`: drive the campaign from another model ([MODES.md](../MODES.md)).
+
+In the job the failures are those of [phase 5](05-baseline.md). A failed companion cannot be run again inside the series: if the other has what you
+need, read the report; else write the failure in `PIANO.md` and `decide`.
+
+# 7. screen
+
+What it does: tries every switch of the knob catalog ([KNOBS.md](../KNOBS.md)) that applies to the base arm, one change each, and says what each does
+to speed and to the answers. The series `screen` is a sweep: `base1`, the knob arms in catalog order, `base2` (the base twice, before and after them).
+Each knob arm is judged against both base arms, on the workloads the engine has not seen (`u2` and `u5`); a knob that acts at a filled context (the
+K/V type, the micro-batches, the prefill chunk) also on the long prompt `w4`, when the campaign's context holds it (98,304 tokens or more). GPU, as a
+job.
+
+A screen finds candidates: a faster arm is not an adoption, it goes to phase 8.
+
+Every llama.cpp arm first runs the exactness probe `x3`: six greedy answers, compared with `base1`'s token by token
+([probe.json](../reference/series.md#probejson)). It judges no speed. A Strata arm has no probe, because its answers differ from run to run.
+
+**What is not run, and why.** Nothing of the catalog is missing silently:
+
+- `not applicable: <knob> (needs mtp)`: the model or the base arm does not allow it (the predicates are in KNOBS.md).
+- `left out: <value> (<knob>): <why>`: it applies and cannot be tested here: the matrix refuses it, or the arm would start the engine in the same way
+  as `base1`, so its name would say what it does not test.
+- `left out by the recipe: <value> (<knob>): <reason>`: the newest entry of the [cookbook](cookbook.md) that judges this model (same build, card, file
+  type, context and traits) found it slower or without effect. It was not measured here and has no verdict: write it as left out by the recipe, not as
+  "no difference". `recipe hint:` lines tell what an entry that does not judge this model found; they leave nothing out. The recipe is read only for a
+  plain base arm (no option but the context) and a screen of every knob.
+
+What else an arm moved beyond its own change is `## Also moved` in the report: `kvf16` on a full card also moves layers to the host, which is two
+changes in one arm. How each of these is decided is in [overgear screen](../reference/screen.md#overgear-screen).
+
+**In an install** (`upgrade`) the loop of `improve` runs before this phase, and the command gets `--without <ids>`, the knobs that the loop tried. By
+hand do the same after a loop.
+
+**Before the command (Claude).** Write the base arm as `~/.cache/firemine/overgear/<slug>/arms-input/base.json`
+([Arm files](../reference/arms.md#arm-files)): copy the object of the baseline's winner from `series/baseline/SERIES.json` (`arms`) and rename it. The
+knobs that apply depend on this arm, so screen the arm you mean to confirm. For `llama-vulkan` or `llama-hip` with a base that is whole on the card,
+run `scripts/overgear steps <model id> --engine <engine> --context <tokens>` first ([overgear steps](../reference/machine.md#overgear-steps)): the
+knob `short_ubatch` tries what it measured. To see the recipe first: `scripts/overgear cookbook list`, then `cookbook show <name>`.
+
+**Command.**
+
+```bash
+scripts/overgear screen <slug> --base ~/.cache/firemine/overgear/<slug>/arms-input/base.json
+scripts/overgear wait <slug> <job>
+scripts/overgear screen-report <slug>
+```
+
+`screen` starts its own job: never put it inside `run`. `--knobs ub,kv` tries only those knobs, `--workloads w2,u2` judges other workloads,
+`--rule runs=3` changes a rule, and `--no-recipe` screens every value whatever the recipe says: decide it before the command, because the first series
+of a screen is made once.
+
+**Expected output.** `screen` prints `created series screen: sweep, order base1 ub128 ub256 ... base2`, the lines of what is not run, and the job's
+three lines. The report `screen/SCREEN.md`, from the campaign `nvidia-nemotron-3-nano-4b-q8-0` (2026-12-08):
+
+```text
+| arm | knob | class | probe | u2 | u5 | survivor | needs numerics |
+|---|---|---|---|---|---|---|---|
+| kvf16 | kv | changes | differs at token 0 | no difference measured (159.5 to 157.5 tok/s, -1.2 %) | no difference measured (159.3 to 155.2 tok/s, -2.5 %) | no | no |
+| nodes50 | vk_nodes | bitwise | identical | faster (159.5 to 170.7 tok/s, +7.1 %) | faster (159.3 to 170.6 tok/s, +7.1 %) | yes | no |
+
+## Survivors
+
+- `nodes50` (knob `vk_nodes`, bitwise): u2 faster, u5 faster
+```
+
+A Strata screen says `No probe decides (Strata arms are not probed, or a base probe is missing).` and `not probed` for every arm. The last cell of a
+survivor is `yes` (it needs the KL gate of phase 9), `no`, or `not measured`
+(`needs numerics: numerics for strata-inkling is not built: the engine has no STRATA_FOLLOW`).
+
+`## Switches of the engine that nothing uses` counts the options of the engine that no knob covers and names their list, `FLAGS.md`. The catalog is
+what overgear knows to try, so a screen that finds nothing is not a proof that the engine has nothing to give. Read the top of that list for the
+cache, the experts, the threads, the batch and the chunk, and write in `PIANO.md` what is worth a measurement; a new knob is a change of the catalog
+([MAINTAIN.md](../MAINTAIN.md)), never a flag in an arm's `extra_argv`.
+
+**Checks.**
+
+1. Every line of what is not run is one you understand. A knob you expected that is not there did not apply: look at the base arm.
+2. `base_probe` in `SCREEN.json` is `identical`: the engine is deterministic here, and the probe can decide. `differs`: no probe decides
+   (`not decidable`), so read the speed and write no exactness class from this screen. `null`: a Strata screen, or a base that failed.
+3. No arm has a `contradiction` (below).
+4. A **survivor** has a workload `faster` and none `slower`. One whose class is not `bitwise`, or whose probe differs, must pass the KL gate when its
+   `numerics` is `kl`. When its `numerics` is a sentence, the class decides: a `rounding` knob whose sentence says that the target verifies every
+   draft is adopted on the speed alone, with its class written down; for a `changes` knob write "unchecked numerically: <knob>".
+5. **`next_arms` is empty.** When a knob's fastest arm was the last of its values, the best may lie past the end, and `## Next values to try` names
+   the next numbers. `next` prints the command that makes them:
+
+   ```bash
+   scripts/overgear screen <slug> --base ~/.cache/firemine/overgear/<slug>/arms-input/base.json --again p --knobs promote
+   ```
+
+   It makes the series `screen-p` with the same base. Wait, run `screen-report` again, and repeat until it is empty, or write in the decision why the
+   rest is not run. A screen that was decided is set back with `reopen <slug> screen "<why>"` first, while `confirm` is not done.
+6. The classes say how the answers move: `bitwise` (token for token the base's), `rounding` (the same model computed in another order: the text may
+   part at a near-tie), `changes` (they change on purpose). `differs` on a `rounding` or `changes` knob is expected.
+7. `warnings` is empty or understood. An arm that failed, or whose machine was not quiet (`(DISTURBED)`), has `not evaluated` verdicts and is no
+   survivor; before you take such a knob to `confirm`, read the sample's `why` and `top` in its `arm.json`.
+
+**A contradiction stops the campaign.** `STOP: <arm> (knob <k>): the catalog says bitwise and the probe differs at token N`: either the class is
+wrong, or the engine's build changed under it. Do not take the arm to `confirm`, and do not `decide`. Read the first divergence with
+`scripts/overgear exact <slug> screen/base1 screen/<arm>` (a small gap between the top two candidates is a tie broken the other way, a large one a
+different computation). Then correct the knob's `exact` in `overgear/knobs/<catalog file>.json` with the `evidence` that says why, regenerate KNOBS.md
+(`scripts/overgear knobs --markdown`), run the tests, commit the class with its evidence, and run `screen-report` again. A catalog that is edited
+without that evidence defeats the probe.
+
+**Write in PIANO.md.** Under `## screen`: the survivors with their class, their probe word and whether they need numerics; what was left out and why;
+the values left out by the recipe, each with the campaign that judged it; the knobs not applicable that you would want. Then:
+
+```bash
+scripts/overgear decide <slug> screen "survivors: ub256 (rounding, needs numerics) and t12 (bitwise); both go to confirm; moe_nocache not applicable (no expert cache)"
+```
+
+Each survivor goes to phase 8 as its own `confirm`: `--old` is the base arm file, `--new` the survivor's arm, copied from `series/screen/SERIES.json`
+(`arms`; `series/screen-<word>/` for one that `--again` made) without `workloads`: a step of Claude's.
+
+With no survivor, `decide` the screen so, then close the two phases that follow: `scripts/overgear skip <slug> confirm "no survivor"` and
+`scripts/overgear skip <slug> numerics "no survivor"`. The campaign then adopts the baseline's winner ([phase 10](10-adopt.md)).
+
+**If it fails.** The line you see, then what to do:
+
+- `<engine> has no knob catalog`: `scripts/overgear skip <slug> screen "<engine> has no knob catalog"`.
+- `no knob arm to try on <engine>: ...`: nothing is left to screen for this base. Give another base or other `--knobs`, else `skip` the phase with the
+  reasons.
+- `Every value that applies was left out by <the recipe>`: run the `skip` line that the message prints, then `skip` `confirm` and `numerics` with
+  `no survivor`. To measure them anyway (the driver or the kernel changed, which the recipe cannot see), `--no-recipe`.
+- `<path> is not a recipe`, `the recipe entry of <campaign> is malformed`, `is not a build stamp`: somebody changed or cut a file that only overgear
+  writes: tell the user. `--no-recipe` screens without reading it.
+- `'<x>' is not a knob of <engine>`: use the ids of `scripts/overgear knobs --engine <engine>`. `workload x3 is the exactness probe`: the screen adds
+  it itself.
+- `<engine> cannot run <id> at context <Z>: <why>`, `options: ...`, `config_patch: ...`: the base arm is refused: read the reason and edit the file.
+- `series 'screen' exists`: read the report. For the next numbers of a knob use `--again` (check 5), else `decide`.
+- `the screen series has not finished: <next step>`: run the command it names. `there is no screen series`: run `screen`.
+- `arm <a> was made from knob <k>, which has no such value in the catalog now`: restore the knob, or write the screen off in `PIANO.md` and `decide`.
+- `the model that drives you (<id>) is this campaign's own model`: drive the campaign from another model ([MODES.md](../MODES.md)).
+
+In the job the failures are those of [phase 5](05-baseline.md), and `probe request <n> of 6 (<label>) failed: ...`. A failed arm cannot be run again
+inside the series: if the other arms have what you need, read the report; else write the failure in `PIANO.md` and `decide`.
+
+# 8. confirm
+
+What it does: makes an A-B-B-A series of two arms, the old one and the new one, with a fresh engine for each of the four runs (`A1 B1 B2 A2`), freezes
+the rules at the first arm, runs it as a job, and judges each workload with the verdict rule. GPU. One `confirm` tries one change; the phase stays
+open until you decide, so you may run several in a row, each with a new series name.
+
+**Before the command (Claude).** Write the two arms as JSON files in the campaign's own directory, never in the repository
+([Arm files](../reference/arms.md#arm-files)). The old arm is the baseline's winner: copy its object from `series/baseline/SERIES.json` (`arms`),
+remove `workloads`, and rename it. The new arm is the same with one change. Both keep `max_context` at Z:
+
+```bash
+mkdir -p ~/.cache/firemine/overgear/<slug>/arms-input
+cat > ~/.cache/firemine/overgear/<slug>/arms-input/A.json <<'EOF'
+{"name": "base", "model_id": "<id>", "engine": "llama-vulkan", "options": {"max_context": 131072}}
+EOF
+cat > ~/.cache/firemine/overgear/<slug>/arms-input/B.json <<'EOF'
+{"name": "kvf16", "model_id": "<id>", "engine": "llama-vulkan", "options": {"max_context": 131072}, "config_patch": {"llama": {"llama-vulkan": {"kv_type": "f16"}}}}
+EOF
+```
+
+The K/V type of an arm is its `config_patch`: `-ctk` and `-ctv` in `extra_argv` are refused, because the launcher plans the memory for the configured
+type.
+
+**Command.**
+
+```bash
+scripts/overgear confirm <slug> <sid> --old ~/.cache/firemine/overgear/<slug>/arms-input/A.json --new ~/.cache/firemine/overgear/<slug>/arms-input/B.json --workloads w1,u2,u5
+scripts/overgear wait <slug> <job>
+```
+
+`confirm` starts its own job: never put it inside `run`. `--target u2=100` adds a target in tok/s. Use the workloads that `next` prints, and do not
+choose others from what the change should help:
+
+- `u2` and `u5`, prose and code that the engine has not seen, are the judges: `confirm` refuses a set without them (`--without-primary "<why>"` is for
+  a drafter that only code shows);
+- `w4`, the long prompt, when the context holds it (98,304 tokens or more): a `slower` there is a loss that counts;
+- `w1`, the prompt that the launcher's calibration asks: `adopt` holds the calibration to it.
+
+**Expected output.** `created series s2: abba, order base1 kvf161 kvf162 base2` and the job's lines at once; at the end of the job the verdicts (the
+campaign `gemma-4-e4b-it-q8-0`, K/V `q4_0` against `f16`):
+
+```text
+series s2 finished: ~/.cache/firemine/overgear/gemma-4-e4b-it-q8-0/series/s2/RESULT.md
+compare 1: old base1+base2, new kvf161+kvf162
+  u2: faster (new minus old +4.09 tok/s = +3.6 %; arm gap old 0.42, new 0.04)
+  u5: faster (new minus old +3.97 tok/s = +3.5 %; arm gap old 0.21, new 0.07)
+next: scripts/overgear decide gemma-4-e4b-it-q8-0 confirm "<what you decided>"
+```
+
+The same configuration under two names (an A/A) read -0.2 % to -0.0 %, `no difference measured` on every workload: that is what noise looks like.
+`RESULT.md` has the medians, ranges and worst runs of each arm, the Machine table and the Prompt reading section, which [phase 5](05-baseline.md) says
+how to read.
+
+**Checks.**
+
+1. **One change.** The `starting` line of the new arm differs from the old one's by the change and by nothing else.
+2. **One word for each workload:**
+   - `faster`: every new arm median is above every old arm median, and the pooled difference is larger than the old arm gap, larger than the new arm
+     gap, and more than 3 % of the old value.
+   - `slower`: the same, the other way round.
+   - `no difference measured`: anything else. It is not a gain. Never call it one, and never write "a little faster".
+   - `not evaluated (<why>)`: an arm failed, was disturbed twice, was `not all on the card, which had room for it` (the clue `off-card` says what to
+     correct), or has no timed run. Make a new `confirm` with a new series name once the cause is gone.
+
+   **A `not evaluated` that says `N of M answers ended before the token limit more often in <arm> than in <arm> ...`, or
+   `the share of drafts accepted moved ...`, is no speed problem**: the engine may not compute the model any more (on 2026-12-19 a variant that
+   dropped the output of eight attention blocks read +24 % and passed every unit test of its kernel). The next step is the arm's numerics (`numerics`,
+   or `ncnumerics` for strata-nemochonk), never a new series ([The verdict](../rules/series.md#the-verdict)).
+3. **A target** is no verdict: `reached` means that every new arm median is at or above it.
+4. **The decision rule.** Keep the change only when the verdict is `faster` on a primary workload (`u2` or `u5`) or on a prompt reading (`w4.read`,
+   `cc.read`: the wait before the first token), and nothing else that was compared is `slower`. `faster` on `w5` alone is the frozen prompt flattering
+   the change: not adopted. `adopt` applies the same rule. A `faster` is about speed only: a change that alters the answers must pass phase 9 first.
+5. **The worst runs and the Machine table**, as in phase 5. A slowdown that you cannot explain is reported, not dismissed. That the old arm that ran
+   first is a little faster than the one that ran last is normal
+   ([why](../pitfalls/measuring.md#the-old-arm-that-runs-last-drifts-below-the-one-that-runs-first)).
+6. **The exit code** is 0 when every verdict is evaluated and no arm failed or was disturbed, 3 otherwise.
+
+**Write in PIANO.md.** Under `## confirm`: for each series the change, the workloads, the verdict words with the numbers (medians, gaps, worst),
+whether a target was reached, and adopt or not. Then close the phase once you have decided which configuration wins:
+
+```bash
+scripts/overgear decide <slug> confirm "s2 K/V f16 faster on u2 and u5 (+3.5 to +3.6 %): it changes the answers, so it goes to phase 9; s1 -ub 256 and s3 K/V q8_0 no difference measured"
+```
+
+**If it fails.** At the command, the message names the field or the option that is wrong; correct the arm file or the option and run it again. The
+ones that need more:
+
+- `names workloads [...], --workloads says [...]: give them in one place`: remove `workloads` from the arm file.
+- `arm '<name>': <word> is refused: <why>`: a flag or a variable that would break the campaign's model, context or device: take it out
+  ([Arm files](../reference/arms.md#arm-files) has the list).
+- `extra_argv reaches the Strata server, not the engine`, `<KEY> is set by the <engine> adapter`: put it in `config_patch`, as the message says.
+- `config_patch key '<path>' is refused: <why>`: patch only `kv_type`, `extra_args` or `env` of the arm's own engine section.
+- `series '<sid>' exists`: use another name. `no usable registered model '<id>'`: take the id from `intake.json` (`model.id`).
+- `<engine> cannot run <id>: <why>`: the launcher cannot start the arm with these options: change the arm.
+
+In the job, the failures of [phase 5](05-baseline.md), and these:
+
+- `context: options max_context is <N>, the campaign's context is <Z>`: put `"max_context": Z` in `options`; make a new series.
+- `quantization: ...`, `model: the arm would run <file>`: the arm's `model_id` names another file: use the campaign's.
+- `files: <path> changed since intake`: the campaign's numbers belong to another file. Tell the user, and make a new campaign for the file as it is.
+  `the model files are not recorded`: run `intake`.
+- `already has a result`, `series <sid> already started`: `scripts/overgear run <slug> -- series resume <slug> <sid>`.
+- `rules changed after the first arm: frozen <a>, now <b>`: put `RULES.json` back as it was (`sha256sum` gives `<a>`), or make a new series.
+  `unknown rules key <key>`: the series has not started: correct the `--rule` or the file
+  ([RULES.json](../reference/dossier.md#rulesjson-and-ruleslock)).
+- `workloads: <file> differs from SHA256SUMS`: a frozen prompt changed: `git status overgear/prompts`. Never edit a prompt; ask the user before
+  discarding a change.
+
+# 9. numerics
+
+What it does: judges the changes that alter the answers. Every run is forced through the same text, 24 prompts of the frozen set with a reference's
+own continuation (64 tokens each), and prints the distribution it gives the next token at every position. KL20 is how far that distribution is from
+the reference's, over the reference's 20 most likely tokens. The gate compares each arm with the base on the same positions; the **floor** is two
+correct runs of the same file, and says how much of a difference is noise. What passes is in
+[The answer-changing gate](../rules/answers.md#the-answer-changing-gate).
+
+Which command, by the engine of the arm:
+
+| Engine | Command | Reference |
+|---|---|---|
+| llama.cpp (pinned or a variant) | `numerics` | the file's own run on the CPU, by `ref_tool` |
+| strata-q4 (pinned or a variant) | `numerics` | the base arm itself ([below](#strata-q4)) |
+| strata-nemochonk | `ncnumerics` | llama.cpp's run of the file on the CPU ([below](#strata-nemochonk)) |
+| strata, strata-inkling | none: `numerics for <engine> is not built: the engine has no STRATA_FOLLOW` | the change stays unchecked numerically |
+
+When no adopted candidate alters the answers (every survivor is `bitwise`, or a `rounding` knob whose catalog sentence says KL does not apply, or none
+survived), there is nothing to judge: `scripts/overgear skip <slug> numerics "no change alters the answers"`. Never skip it for a strata-nemochonk
+arm: `adopt` asks for its record.
+
+**Before the command.**
+
+1. **(Claude)** Build the tool, once and again after every llama.cpp build: `scripts/build-ref-tool.sh llama vulkan` (or `hip`; `llama-next` or
+   `llama-fm` in place of `llama` for an engine of those builds). The command refuses a tool that is missing or older than the engine, and prints this
+   line.
+2. **(Claude)** Write the base arm and the arms as JSON files in `~/.cache/firemine/overgear/<slug>/arms-input/`
+   ([Arm files](../reference/arms.md#arm-files)). The base is the baseline's winner: copy its object from `series/baseline/SERIES.json`, `arms`. Each
+   arm is the base with one change: copy the survivor's object from `series/screen/SERIES.json`. The names become file names and must differ.
+3. A knob whose `numerics` in the catalog is a sentence, not `kl`, is not run here: the sentence says why. Adopt it on the speed verdict alone, and
+   write its class in `PIANO.md`.
+
+What an arm can change here: the K/V type (`config_patch` `kv_type`), flash attention, `-ub`, `--n-cpu-moe` and the environment. Any other word of the
+command line is refused (`<flag> is not measurable by teacher forcing`): a draft length changes the batches that the target verifies, not the
+distribution of the answers, and the exactness probe of phase 7 is its check.
+
+**Command.**
+
+```bash
+scripts/overgear numerics <slug> --base ~/.cache/firemine/overgear/<slug>/arms-input/base.json --arm ~/.cache/firemine/overgear/<slug>/arms-input/kvq8.json --arm ~/.cache/firemine/overgear/<slug>/arms-input/ub256.json
+scripts/overgear wait <slug> <job>
+```
+
+`numerics` checks everything, writes `numerics/PLAN.json` and `numerics/RULES.json` and starts its own job: never put it inside `run`. The job takes
+the GPU for the floor and the arms, and for the CPU steps too when the model does not fit in the RAM beside the launcher's. When it was killed or
+failed, `scripts/overgear run <slug> -- numerics-run <slug>` goes on: each step writes one file and is skipped when its file exists. A reference that
+another plan of the same file made with the engine of now is copied, and the log says so
+([overgear numerics-run](../reference/numerics.md#overgear-numerics-run)). To make a step again, **(Claude, with the user's yes: it is a deletion)**
+delete its file and the files after it.
+
+A 37 GB file with 60 prompts took about 11 minutes for the CPU reference and 1 to 3 minutes for each GPU run (2026-12-05); a 6 GB one took 1 min 51 s
+in all.
+
+**Expected output.** `planned numerics: base <base>, arms <names>`, the job's three lines, then in its log a line for each step
+(`numerics: the floor, token by token, on the GPU`, `waiting for the card to be free: 5.48 GB of VRAM in use`: it goes on by itself) and the report
+`numerics/NUMERICS.md`. From the campaign `minicpm5-15b-a2-5b-i1-iq3-s` (2026-12-09), whose base had the launcher's K/V cache `q4_0` and whose one arm
+had `f16`:
+
+```text
+| run | mean KL20 | p95 | top-1 % | confident flips |
+|---|---|---|---|---|
+| **floor** (the two) | 0.02832 | 0.14283 | 95.01 |  |
+
+`base`: mean KL20 0.11981, p95 0.56367, top-1 88.03 % over 1512 continuation positions, 89 confident flips; against the floor it is **degraded**.
+
+| arm | mean KL20 | ratio | p95 ratio | top-1 points | confident flips, difference (95 % interval) | floor | verdict |
+|---|---|---|---|---|---|---|---|
+| kvf16 | 0.02820 | 0.235 | 0.245 | +7.21 | -80 (-110 to -52) | within | PASS |
+```
+
+An arm that does not pass says why: `FAIL: the mean KL20 is 1.429 times the baseline's (at most 1.1); ...`. The exit code of the job is 0 when every
+arm passes, 5 when one does not (the job is recorded `failed`, and the report is written) and 1 on an error.
+
+**Checks.**
+
+1. **The floor.** `floor.top1` in `NUMERICS.json` is above 90 %, and a base with the library's defaults (K/V `f16`) is `within`. If not, the reference
+   or the build is wrong, not the arm: read no arm until `ref_tool` is rebuilt, and look at the `device N:` lines of its `.log`, which say which GPU
+   it used. A base with a quantized K/V cache is `worse` or `degraded` by that cache: its own cost, not an error. A floor whose top-1 is under 90 %,
+   or a base with the floor's own flags that is not `within`, means that the reference or the build is wrong, not the arm.
+2. **Each arm**: `pass` and `reasons`. A PASS is "not worse than the base beyond the rules", not "the same answers". Where the arm lies against the
+   floor is reported and decides nothing.
+3. **An arm that runs a variant its base does not** is judged on five long texts too, and passes only when both paths are `no loss`. A reason that
+   begins `not settled: ` carries nothing, and is no failure of the build.
+4. **The memory.** `cpu_steps` says where the CPU steps ran (`outside the hold` or `inside the hold`), and the log says why. A guard stops a step when
+   the memory runs short, and the next run makes it again: run the phase when the machine is quiet.
+
+**A change claimed exact is probed, then compared.** An engine patch, an environment variable or a variant that no screen probed is checked on the
+answers: `scripts/overgear probe <slug> <arm.json> --name <name>`, then `scripts/overgear exact <slug> <baseline series>/<arm> probes/<name>`. The
+probe is a job that holds the GPU, and saves six greedy answers of the workload `x3`. The arm it is compared with must have run `x3` too
+(`screen/base1` did). `verdict: identical (6 of 6 prompts identical)`, exit code 0: the change is bitwise on these prompts, the numerics phase has
+nothing to judge, and `scripts/overgear skip <slug> numerics "bitwise: the x3 probe probes/<name> is identical to <the arm>'s"` closes the phase.
+`verdict: differs`, exit code 4: `numerics` judges it. `verdict: not comparable`, or exit code 1, is no answer yet: read the line
+([overgear probe](../reference/series.md#overgear-probe)).
+
+**Thinking.** A template with a switch (`enable_thinking`) is asked for thinking off. A model that always thinks (`mode` `forced` in
+`numerics/THINKING.json`: Mistral 5 Nano) cannot be asked: its reference runs past the closing marker, up to 1024 tokens of thought and then 64 of
+answer, and `NUMERICS.md` scores the thought and the answer as two groups. A thought that has not closed by then is closed by `ref_tool`, and the
+report says for how many prompts. The comparison is fair, because every arm is forced through the same text; it says nothing of how a model ends a
+thought by itself.
+
+**A variant.** An arm may run a llama.cpp variant (`"variant": "<id>"`: the `c<N>` of a passed [code job](code-jobs.md)). The tool then loads the
+variant's libraries; the reference stays the pinned build's, and the floor the base's. A variant that changes a public header gets a `ref_tool` of its
+own, compiled from its tree, and is refused only when that does not compile. A batch makes the numerics of a faster variant by itself, in
+`<campaign>/numerics-<code id>/`: read its `NUMERICS.md` before the variant is adopted.
+
+## strata-q4
+
+No second program reads its pack, so the engine is its own reference: the base answers the 24 prompts, then every scored run is the same engine made
+to write those tokens. A plan of the base and N arms is `3 + N` starts of the engine, in one hold of the GPU. The first scored run of the base is the
+reference, its second is the floor.
+
+- Every run is in the **reproducible mode** of [engines/README.md](../../../engines/README.md#how-to-verify-a-change), put under the arm's own words:
+  a flag that the arm sets itself is measured with its value, and a change that acts only on what the mode switches off is not exercised. Pin
+  `expert_cache` to a number in the base and the arms: the log's `expert cache M slots` must be the same in every run. The number is a condition of
+  this measurement: phase 10 is given the arm file that `confirm` took, without it.
+- When the base reproduces itself exactly there is no noise, so absolute limits judge: a mean KL20 of at most 0.01 and a top-1 agreement of at least
+  97 % (`kl.zero_floor_kl_max`, `kl.zero_floor_top1_min_pct`). A change that is claimed bitwise must read exactly 0 (`bitwise`: `exact`): passing
+  inside the limits says only that it is small.
+- Those limits are for a change that alters the answers on purpose. On Qwen4-35B-A3B Q8 (2026-12-17) every change in the order of the sums read 0.035
+  to 0.039 and 95.6 to 95.9 %, and two correct runs of llama.cpp differ by as much there: the limits fail every change that is not bitwise. What limit
+  a model has is the user's to set, with the reason: `--rule kl.zero_floor_kl_max=<x> --rule kl.zero_floor_top1_min_pct=<y> --rule notes="<why>"`.
+
+## strata-nemochonk
+
+The engine of Mistral 5 Nano has a command of its own, and `next` prints it:
+
+```bash
+scripts/overgear ncnumerics <slug> --arm <arm.json>
+scripts/overgear wait <slug> <job>
+scripts/overgear decide <slug> numerics "<what you decided>"
+```
+
+Give it the arm that `adopt` will be given: the record is made for its options, and `adopt` takes it only for them. The engine must have firemine's
+patches (`scripts/build-strata-nemochonk.sh`), and the tools of `llama-next` must be built (`scripts/build-llama-next.sh --backend hip`,
+`scripts/build-ref-tool.sh llama-next hip`): the command refuses with the one to run. It takes about 15 minutes of the CPU for a reference (none when
+another check of the file has it) and nine minutes of the card.
+
+It makes the reference with llama.cpp on the CPU at `f16`, and again at the arm's quantized K/V type: the second is the floor, what llama.cpp itself
+does with that cache. Then it starts the engine twice and gives it every prompt on two paths: the one that reads and the one that generates, with the
+arm's own drafts. A record passes when both paths are within the floor, the confident flips are not above it, and enough rows were judged; a prompt of
+34,500 tokens has no reference and is a check of the engine against itself. Every limit is in
+[The answer-changing gate](../rules/answers.md#the-answer-changing-gate), every figure in
+[overgear ncnumerics](../reference/engine-numerics.md#overgear-ncnumerics).
+
+- **Read `engine-numerics/ENGINE-NUMERICS.md` before you decide**: each path against its floor, the distance of run 2 from run 1 (the engine does not
+  repeat itself: read it before a difference between two records), the drafts' windows, the worst rows, and
+  `the mean log-probability that the read gives to the text's own next token`, which must not fall past `--kv-init`.
+- **A record that did not pass is not a reason to move a limit.** One thing lets `adopt` take a record that failed by its figures alone: the user's
+  own words (`adopt --engine-numerics-ok "<the user's words>" --engine-numerics-of <made>`). Tell them the figures against their limits, ask them, and
+  quote them: a driver never writes them itself. They are about one record: `<made>` is the time that `ENGINE-NUMERICS.md` prints, and a record that
+  was made again needs their words again.
+- **To make a record again** (`adopt` said that it was made with other options, by another engine, or with another command line):
+  `scripts/overgear ncnumerics <slug> --arm <arm.json> --again "<why>"`. It moves the old directory to `engine-numerics-<n>` and deletes nothing.
+  After `decide`, `scripts/overgear reopen <slug> numerics "<why>"` comes first.
+- **After an adoption** the phase cannot be made again. Run the check as a trial, `--name <word>`: the same figures, which `adopt` does not take. A
+  trial with `--prompts 2` shows that the machinery works.
+
+## The decision and the failures
+
+**Write in PIANO.md.** Under `## numerics`: for each change PASS or FAIL with the ratio, the p95 ratio, the top-1 points and the flips; the floor's
+and the base's numbers; the changes that were not run and why ("unchecked numerically: <change>" for strata-inkling). Then:
+
+```bash
+scripts/overgear decide <slug> numerics "kvq8 PASS (ratio 1.005, top-1 -0.07 points); ub256 FAIL (mean 1.43 times, p95 1.32 times); floor 0.0199, base within"
+```
+
+A FAIL removes the change from the adoption, whatever its speed was.
+
+**If it fails.** The line you see, then what to do. Where the message says what to do, do that.
+
+At the command:
+
+- `numerics for <engine> is not built: the engine has no STRATA_FOLLOW`: for strata-inkling or strata leave the change out of the adoption, or `skip`
+  the phase when every change is theirs. For strata-nemochonk run `ncnumerics` and **do not `skip` the phase**: a skipped phase cannot be reopened.
+- `arm '<a>': STRATA_FOLLOW_DIR is set by the numerics themselves`: take the variable out of the arm.
+- `arm '<a>' differs from the base in --pcie-mode alone, and the reproducible mode runs both at --pcie-frac 0`: give the base and the arm the same
+  `--pcie-frac 0.15` in the `extra_args` of their `config_patch`, for this phase only.
+- `arm '<a>' runs <e>, the base runs <b>`: one numerics for each backend.
+- `ref_tool is missing: rebuild it`, `is older than`: **(Claude)** run the command it prints.
+- `<flag> is not measurable by teacher forcing`: take the change out of the arm, or leave it to the probe of phase 7.
+- `K/V type <t> is not one ref_tool takes`, `arm name '<n>' is used twice`: correct the arm file.
+- `PLAN.json exists: numerics is planned once`: `scripts/overgear run <slug> -- numerics-run <slug>` continues it.
+- `the model that drives you (<id>) is this campaign's own model`: drive the campaign from another model ([MODES.md](../MODES.md)).
+- `kl.max_ratio ... differ(s) from the defaults and the rules say no reason`: the user decides the limit; give the reason with `--rule notes="..."`.
+
+In the job:
+
+- `the ids would not be what the model sees`: stop and report. The numbers would score a text that the model never sees; look at
+  `numerics/ids.jsonl.log` and the template.
+- `the reference's continuation starts with <think> ... although the request turned thinking off`: stop and report the model and its template.
+- `THINKING.json is missing`, or `the reference's thought has no [/THINK]`: the files are from an older overgear. **(Claude, with the user's yes: a
+  deletion)** delete `ids.jsonl` (in the first case), `ref-gen.tsv`, `ref.tsv` and what was made from them, and run the job again.
+- `its ubatch (N) and the base's (M) are both at least as long as the longest prompt`, or
+  `need a prompt of L tokens to be told apart, which does not fit ref_tool's context`: the change is invisible to these prompts. Do not measure this
+  arm here.
+- `the reference wrote an empty continuation (the model ended at once)`: the prompt is no input for this model: report it.
+- `<file>: stopped by the memory guard: ...`: free the memory, then run the job again: it makes only the step that is missing.
+- `ref_tool exited with code N`: 2 an unknown option, 3 no GPU matches `--gpu-match 7900`, 4 the model did not load, 5 no context, 6 a decode failed.
+  Read the log and run the job again.
+- `the ids server exited with code N before it was ready`, `was not ready after 1800 s`: read `numerics/ids.jsonl.log`.
+- `Il motore <whose> non parte ...: <what is missing>.`: a system update took a part from under an engine, and no arm is at fault. Tell the user the
+  sentence, [mend the engine](mend.md), then run the job again.
+- `changed since intake`, `changed since the plan was made`: restore the file; a new campaign if the model really changed.
+- `changed since the run began: <files> of <directory> were made by another engine than the one that is there now`, or
+  `has <files> and no ENGINE.json`: move the directory away (nothing is deleted) and plan the numerics again with the printed command.
+- `rules changed after the first arm`: restore `numerics/RULES.json`.
+- `card not free after ...`: another engine holds the GPU: as for a series ([phase 5](05-baseline.md)).
+- `<run>: the engine run failed: <reason> (<path>)` (strata-q4): read `arms/<run>/arm.json` (`failed`, `log_tail`) and the engine's log beside it,
+  then run the job again: only that run is made again.
+- `position <n> follows position <m>`, `tokens in the dump, <b> in <run>` (strata-q4): the rows are not those of the forced text. Do not read the arm;
+  report it with the files.
+
+# 10. adopt
+
+What it does: ends the install. It has the launcher calibrate the model with the start that is adopted, makes that start the model's own in the
+launcher, writes the record in `docs/amd-rdna3.md`, teaches the cookbook what the campaign measured, and commits it, locally, once. It checks
+everything before it writes anything, and it is **not a job**: it runs in the foreground for some minutes, under the GPU lock and the launcher's
+reservation. What each step writes is in [overgear adopt](../reference/adopt.md#overgear-adopt).
+
+**Which arm.** `<arm.json>` is:
+
+- the arm file that `confirm` took as `--new`, the arm that won;
+- or, when nothing was confirmed (no survivor, or no change was `faster`), **the baseline's winner**: copy its object from
+  `series/baseline/SERIES.json` (`arms`), remove `workloads`, and keep every other field as it is. Which arm is the winner is your reading of
+  `series/baseline/RESULT.md`: the highest tok/s on the primary workloads. Its record says `baseline only: nothing was compared`, with no old side and
+  no change.
+
+`adopt` takes the arm's speed from a finished series of the campaign that ran the start **as the launcher would build it now**. An engine that was
+rebuilt, or a variable that the launcher sets since, is refused with the field that differs: measure the start as it is (`baseline`, or a `confirm`
+with it as the new side).
+
+A start is an engine, its options and its `config_patch`, and nothing more: an arm with a `variant`, an `env`, `extra_argv` or a `draft_route` is
+refused (check 5).
+
+**An arm of strata-nemochonk** needs the record of phase 9, `engine-numerics/ENGINE-NUMERICS.json`, made for this arm and passed. When it has none,
+run `scripts/overgear ncnumerics <slug> --arm <arm.json>`. One that did not pass by its figures alone is taken only with the user's own words:
+
+```bash
+scripts/firemine stop && scripts/overgear adopt <slug> --arm <arm.json> --engine-numerics-ok "<the user's words>" --engine-numerics-of <made>
+```
+
+The words are the user's: a driver never writes them itself. Tell them the figures against their limits and the time of the record (`made`), ask them,
+and quote them. The record says `NOT PASSED`, the check that failed and their words, and `ADOPT.json` has them under `engine_numerics_ok`. The flag is
+refused for an arm of another engine, for a record that passed (it needs no words) and when empty; words that were given for one record do not accept
+another.
+
+**Command.** Before it: no overgear job runs, `git status --porcelain -- docs/amd-rdna3.md overgear/recipes` prints nothing (a change there is
+somebody's own work: the user commits or undoes it), and the user does not need the card, which the calibration takes. In mode 2 this step is
+**(Claude)**.
+
+The calibration needs the card, and `adopt` does not stop an engine itself, because the engine may be the model that drives you. So stop the engine
+and adopt **in one shell call**, with `&&`:
+
+```bash
+scripts/firemine stop && scripts/overgear adopt <slug> --arm <arm.json>
+```
+
+`next` prints `adopt` alone: type the stop before it. When the launcher serves the model that drives you, this is the only form that works: after a
+stop in a call of its own, your next request loads your model again. When `firemine stop` says `the queue of pictures and clips waits: ...`, tell the
+user, who lets them go on with "Riprendi" on the Immagini or Video page.
+
+**Expected output.**
+
+```text
+GPU reserved at the launcher: its engine is stopped
+calibration: <engine> loading
+calibration: <engine> measuring
+calibration: <engine> measured, <tok/s> tok/s
+GPU released at the launcher
+the launcher serves <model id> with the start that was adopted
+recipe: overgear/recipes/<arch>--<engine>--<memory>.json, what campaign <slug> learned, committed with the record
+Installato <model name>: <workload> <tok/s> tok/s, commit <8 digits> (locale, nessun push).
+file: ~/.cache/firemine/overgear/<slug>/adopt/ADOPT.json
+file: ~/.cache/firemine/overgear/<slug>/adopt/CALIBRATION.json
+next: scripts/overgear brain check <model id>
+```
+
+A line that says why the launcher does not serve the model is no failure: the adoption is whole, and the next request that names the model starts it.
+`--not-loaded` leaves the card free (a night adopts so).
+
+**After it, one real tool call.** The command of the last line loads the adopted model and has a session on it use one tool
+([overgear brain](../reference/exams.md#overgear-brain)). It is a job: wait with the `brain wait` that it prints, in the background, and make no
+request before it has ended, because yours would load another model over this one. In mode 2 both commands are (Claude). Exit code 0: it used the
+tool. 5: it did not, in two sessions, or its engine did not start: tell the user why, the last line says it in Italian. 1: nothing was judged, and
+`next` asks again; after two such ends tell the user and leave it. The model stays installed whatever the job ends with.
+
+Then `next` says `scripts/overgear improve <slug>` ([Making an adopted engine faster](improve.md)), and `campaign complete` when that loop has
+finished and nothing it kept is left to adopt.
+
+**Checks.**
+
+1. **The commit.** `git log -1`: author `overgear`, subject `docs(models): <model name> installed by overgear, <best workload> <tok/s> tok/s`.
+   `git show --stat HEAD` lists `docs/amd-rdna3.md`, the `repo_files` of the campaign (the draft vocabulary of phase 4), the recipe file and **nothing
+   else**. Nothing was pushed: do not push.
+2. **The record**, the new section of `docs/amd-rdna3.md`: the model, its file, the start, the quality, the speed table, the numerics verdict and the
+   calibration. It is made from the campaign's files; add nothing by hand without saying so.
+3. **The start.** `GET /api/models` shows it as `start`. Every start of the model that names no engine or the adopted one begins with it, and a
+   request's own options win key by key ([multi-engine.md](../../../docs/multi-engine.md#adopted-start-options)).
+4. **The recipe.** `scripts/overgear cookbook show <slug>` prints the campaign's entry. `recipe: none, <why>` is right for a campaign with no screen
+   and no patch series; a file that cannot be read is a damaged dossier: tell the user. A campaign that is not adopted is learned with
+   `scripts/overgear cookbook learn <slug>` ([The cookbook](cookbook.md)).
+5. **An arm that carries a `config_patch`** is adopted like any other, **with the same arm file that `confirm` took as `--new`**. The change goes into
+   `options.start.config_patch` of the model's entry, for the starts of this model alone: the launcher's configuration is not written and nothing is
+   restarted. In `adopt/ADOPT.json`, `arm.config_patch` is what the arm carried and `start.config_patch` what the start has of it (`null` when the
+   configuration holds all of it already). What no start holds goes elsewhere, and the arm that comes of it is another arm, which `confirm` judges
+   first:
+   - a code change (a `variant`) goes into `scripts/*-patches` with the user's yes: [Carry a change that measured faster](bump.md);
+   - an `env` or an `extra_argv` goes into the arm's `config_patch` ([Arm files](../reference/arms.md#arm-files));
+   - a `draft_route` is of the requests of a series: take it out.
+
+**Write in PIANO.md.** Under `## adopt`: the arm adopted (its file, engine, options and `config_patch`), the numbers that justify it, what was left to
+do by hand and why, and the commit. The command has decided the phase already; write the line anyway (the second is for a baseline arm):
+
+```bash
+scripts/overgear note <slug> "adopted <arm name> (<engine>, <options>): <workload> <old> -> <new> tok/s (<change> %); commit <8 digits>, local"
+scripts/overgear note <slug> "adopted <arm name> (<engine>, <options>), the baseline's winner: <workload> <tok/s> tok/s; commit <8 digits>, local"
+```
+
+Then tell the user, in Italian: the model, the engine and its options, the speed, the commit (local, not pushed), and what stays for them (the push,
+the deletion of what the campaign made on the disk, a code change you proposed).
+
+**A faster arm for a model that is adopted already.** When `next` prints it, in one shell call as above:
+
+```bash
+scripts/firemine stop && scripts/overgear adopt <slug> --again --arm <campaign>/improve/ARM.json
+```
+
+The arm that the loop kept takes the place of the start that the launcher has: the same calibration, a record of its own, one local commit, and the
+loop goes on from there ([An adoption in the place of another](../reference/adopt.md#an-adoption-in-the-place-of-another)). Its last line,
+`Più veloce <name>: ... (prima ...)`, is for the user. It never needs a `reopen`, and nobody writes a start into the registry by hand.
+
+**If it fails.** A refusal before the phase starts has written nothing. A failure after it puts back what was done and leaves the phase `running`:
+remove the cause and run the command again. A kill or a power-off leaves a model that can be used, and the same `adopt`, run again, carries the
+adoption to its end ([An adoption that was cut](../reference/adopt.md#an-adoption-that-was-cut)). The line you see, then what to do; a message that is
+not here says itself what to do.
+
+- `overgear: ...: an engine runs at the launcher, and a calibration needs the card`: run exactly
+  `scripts/firemine stop && scripts/overgear adopt <slug> --arm <arm.json>`, as one call; never `scripts/firemine stop` in one call and `adopt` in the
+  next. The stop also ends a picture, a clip or a benchmark: wait for the end of that first.
+- `launcher answered 409 gpu_reserved`: another job held the GPU for an hour: wait for it. `409 reservation_lost`: the launcher was restarted
+  meanwhile and everything is put back: run the command again, with the stop.
+- ``arm <name> has <variant, env, ...>: a start in the registry holds an engine, its options and its config_patch, and nothing else``: check 5.
+- `docs/amd-rdna3.md has uncommitted changes`, or the same of the recipe file: tell the user: they commit it or put it aside, and you run the command
+  again. Never commit, stash or revert it yourself.
+- `docs/amd-rdna3.md already has the record <heading>`: another campaign adopted this model today. Tell the user; the heading has the date, so
+  tomorrow the command is not refused for it.
+- `no finished A-B-B-A series of campaign <slug> judged arm <name> as its new side`, or `whose fields differ from the arm file's (<fields>)`: give the
+  file that `confirm --new` took, or the baseline's arm as `series/baseline/SERIES.json` has it.
+- `the baseline's arm <name> failed, so it has no speed to record`, `has no workload that was evaluated with a speed of the arm`: repeat the series,
+  or take another arm.
+- `it does not keep the arm under the decision rule of the campaign`: the series says `slower` on a workload, or `faster` on nothing that counts
+  ([phase 8](08-confirm.md)). Confirm it again once the cause is gone, or adopt the baseline's winner.
+- `<path> does not gate arm <name>`, `the numerics of arm <name> were made on another launch than the start as the launcher would build it now`: phase
+  9 judged something else. Give the arm as the numerics had it, when a series judged that one; what changed in the launcher is the user's to undo;
+  else the arm needs a new campaign: tell the user. `numerics`, `skip` and `reopen` refuse a phase that is decided.
+- `<path> is missing`: put the file back. `NUMERICS.json` is made again with `scripts/overgear run <slug> -- numerics-run <slug>`, `QUALITY.json` by
+  its command after `scripts/overgear reopen <slug> quality "<why>"`.
+- `the engine's numerics record <path> did not pass: <reasons>`: the user's words, as above. When it is of another arm, model, engine or rules, or
+  names a reference that changed, no words lift that: make it again, `scripts/overgear ncnumerics <slug> --arm <arm.json> --again "<why>"` (`reopen`
+  the phase `numerics` first when it is decided).
+- `<slug> is not adopted while its loop runs`: wait for the job of `improve-run`, or stop the loop with the printed command.
+- `the adoption was cut before its end` (at `decide` or `skip`): run that `adopt` again, with the stop before it.
+- `the adoption of <slug> was cut ... before its commit: what it had written ... is taken back`,
+  `... after its commit <hash>: the model is adopted, and what was left to write of it is written`: lines of the progress, no errors. Tell the user
+  that the PC went off, or what killed the command.
+- `<file> is neither as the last commit has it nor as the adoption wrote it`: somebody worked there after the cut: tell the user, then run the
+  command again.
+- `the machine went off at <time> (...) with this step under way`: tell the user, with the figures of the message; with their yes, in one shell call:
+  `scripts/firemine stop && scripts/overgear --after-power-off adopt <slug> --arm <arm.json>`.
+- `the launcher's calibration ran another launch than the start as it would build it now`: the launcher runs since before its configuration or its
+  code changed. With the engine stopped, `systemctl --user restart firemine-serve`, then the same `adopt`.
+- `could not be measured with the adopted options`, `400 invalid_start`: the engine did not load with this start. Nothing is adopted; tell the user.
+  `502 calibration_failed`: somebody pressed Stop: run the command again. With `La scheda video non risponde: riavvia il PC.` the PC has to be
+  restarted first.
+- With `--again`: `arm <name> is not adopted yet. ... What is left to do: ...`,
+  `judged arm <name>, on the engine as it is now, in the place of the start`: run the printed commands in their order, then the adoption.
+  `the launcher starts <model> with ..., which this campaign neither adopted nor measured`: tell the user both starts; with their yes run the printed
+  `improve --base`. `is of a first adoption that was cut and whose phase a person closed then`: tell the user.
+- `git <command> failed in <repo>`: read git's words. After a kill, git may find its own `index.lock`, which no process holds any more: do what its
+  words say.
+
+# Moving an engine's pin
+
+What it does: moves the `PIN=` of an engine's build script (`llama`, `llama-next`, `strata` or `strata-q4`; `llama-fm` never moves) to a newer commit
+of its upstream, with firemine's patches following. The move is adopted only after the new commit, with the patches on it, built, passed the family's
+checks and the adapter check, was measured against the pinned engine (an A-B-B-A series of each model you name) and passed the numerics. `bump undo`
+takes an adoption back.
+
+A bump is no phase of a campaign, because a pin moves for every model of the engine: its dossier is `<lab root>/bumps/<pN>/`
+([Files of a bump](../reference/bump-run.md#files-of-a-bump)). You come here from:
+
+- the stop of [phase 3](03-engines.md): no pinned engine reads the model's architecture (`bump new llama --for-arch <arch>`);
+- the merges in a scout's `SCOUT.md`: a research night brings commits one by one, and only a bump brings merges;
+- the user's "e uscito il nuovo aggiornamento" of an engine (no `--for-arch`: the newest tag).
+
+[`upgrade`](../reference/upgrade.md#overgear-upgrade) makes the whole bump by itself for a model that no engine reads. Every option and output is in
+[overgear bump](../reference/bump.md#overgear-bump) and [bump-run](../reference/bump-run.md#overgear-bump-run); the rules are in
+[Code jobs](../rules/code-jobs.md).
+
+**Say the limits first, before anything starts.**
+
+- `bump new` uses the network: the first time it clones the upstream's history, some minutes.
+- `bump run` holds the GPU for hours, in turns that each stop the launcher's engine: two builds, the checks and, for each model, a file hash, a series
+  and the numerics. One batch runs at a time in the lab, and the card serves nobody else meanwhile: start it at the hours that the user gives,
+  a night for example.
+- A patch that conflicts is a `port` code job: the brain tries first, then Claude where the user's configuration lists it, against their Claude usage
+  (`--driver local` gives Claude none).
+- `bump adopt` rebuilds the launcher's engine and replaces its patch files, for every model of the family from its next start: **adopt only with the
+  user's yes.** The sentence that asked for the bump is that yes; a bump you started from a scout's merges waits for their word.
+- `bump commit` makes a local commit, which the user's yes to the bump covers ([RULES.md](../RULES.md)): do not ask again. Nothing is pushed.
+
+**Command.** The first form of `new` is for a model that no pinned engine reads, the second for a new release (`--to <tag>` names one that is not the
+newest).
+
+```bash
+scripts/overgear bump new llama --for-arch <arch>
+scripts/overgear bump new strata-q4
+scripts/overgear bump show <pN>
+scripts/overgear bump run <pN> --model <id> [--model <id> ...] [--driver local]   # (Claude) in mode 2
+scripts/overgear bump run <pN>                                               # the same, for an engine that no model uses (check 3)
+scripts/overgear bump wait <pN> <jN> [--max-minutes N]                       # (Claude) in mode 2
+scripts/overgear bump show <pN>
+scripts/overgear bump repair <pN> [--flavour vulkan|hip] [--driver local]    # (Claude) in mode 2; only for a final job that failed (check 5)
+scripts/overgear bump adopt <pN>                                              # (Claude) in mode 2
+scripts/overgear bump commit <pN>
+scripts/overgear bump undo <pN> [--why "<the reason>"]                       # (Claude) in mode 2; only to take the adoption back
+```
+
+`bump run` starts a detached job and prints the command that waits for it. `scripts/overgear wait` opens campaigns only, so a bump has its own:
+`bump wait <pN> <jN>` prints the job's log as it arrives and returns its exit code. Start it with `run_in_background`.
+
+| Exit code | After `bump run` | After `bump repair` |
+|---|---|---|
+| `0` | every patch has an answer and the final batch is done; `show` says whether it passed | the repair is in the record: `bump run` makes the next final |
+| `4` | it stopped (a time budget, a pause, a brain that was loaded in a GPU turn): the same command goes on | the same |
+| `1` | an error or a failed bump | an error, or a repair that did not pass |
+| `124` | the time of `--max-minutes` (30) ran out and the job runs on: `wait again: scripts/overgear bump wait <pN> <jN>` | the same |
+
+**In mode 2** `bump run`, `bump wait` and `bump adopt` are **(Claude)**, and so are `bump repair` and `bump undo` ([MODES.md](../MODES.md)). The
+executor sends a request to its model after every tool call (a `wait` that returns `124` included), and one that arrives during a GPU turn loads that
+model under the batch, which stops with `a brain that was loaded` (exit code `4`) again and again. In mode 2 it is Claude's, never the mode 2
+executor's: run `bump run` and `bump wait` with no executor running, and give the executor the step that follows.
+
+**Expected output.** `new` says what became of each patch and where the dossier is:
+
+```text
+bump p1 made: <lab root>/bumps/p1
+bump p1: llama <12 digits> -> b<N> (<12 digits>, <date>): conflict
+  0001-<subject>.patch: clean
+  0002-<subject>.patch: upstream: upstream has this change: the patch applies in reverse (`git apply -R --check`), so it is dropped
+  0003-<subject>.patch: conflict: <what git said>
+  0004-<subject>.patch: pending
+```
+
+`run` ends with `next: scripts/overgear bump wait <pN> <jN>`; the job's state is in `<lab root>/bumps/<pN>/jobs/<jN>.json` (a job that ended with `4`
+is `failed` there, and is no failure of the bump). After it, `show` has `final: batch <bM>; vulkan job <cM> passed, hip job <cK> passed` and, for each
+model, its series (`<workload>: faster|slower|no difference measured|not evaluated ...`) and `numerics passed|failed|skipped`. `adopt` prints a line
+for each step and `next: rewrite the lines that BUMP.md lists, then scripts/overgear bump commit <pN>`.
+
+**Checks.**
+
+1. **The target.** The first line of the bump says the tag it goes to and its date: tell the user before `run`. The default is the newest tag of the
+   family's pattern (`^b\d+$` for `llama` and `llama-next`; `^v\d+\.\d+\.\d+$` for the Strata families) that descends from the pin; `--for-arch` is
+   the oldest tag whose `src/llama-arch.cpp` lists the architecture; `--to <ref>` is a tag, a branch or a commit. For a Strata family read the release
+   notes first (`gh api repos/Niko1221/Strata/releases/tags/<tag> --jq .body`): a changed flag, a new required option or a moved file is what the
+   adapters may need.
+2. **The patches**, one answer each:
+   - `clean`: it applies with its context exactly as it is, no fuzz and no three-way merge.
+   - `upstream`: it does not apply, but applies in reverse: the new commit has the change, so the patch is dropped.
+   - `conflict`: neither. The replay stops there, and the later patches are `pending`, because they may depend on it.
+   - `ported`, after `run`: a port job made it apply. Of a patch that upstream has only in part, the hunks that applied are the port, when the session
+     ended with the exit code 0 and wrote a note that says where the new commit has the rest. A whole patch is `upstream` after a port job on the same
+     evidence; the same tree with no such evidence fails the bump, because a patch is never dropped on no evidence.
+   - `repair`: a patch of firemine's own that `bump repair` added (check 5), after all the others.
+
+   A ported patch is judged by the family's checks only. Its own row of the patch README may name others (a kernel's own test, a KL against a
+   reference): run those on the new base too before you call the port right ([AGENTS.md](../../../AGENTS.md)). The bump's state is `replaying`
+   (patches are still to try), `conflict`, `replayed` (every patch has an answer), `failed` (a port job ended with no port: tell the user and make
+   the bump again), `adopting`, `adopted`, `undoing` or `undone`. A bump whose every patch is `upstream`, or whose family has none, still has its
+   final: the bare new commit is built, checked and measured.
+3. **The models of `run`.** Name with `--model <id>` the model that needs the bump and, when the user asks for it, the others of the engine:
+   registered models that the launcher starts on an engine of the family. Each is measured at its adopted start, or else at the start that the
+   launcher makes of it now, and each costs hours of the GPU. Every later `run` of this bump names the same models. A final job has no driver at all:
+   no session ever edits its tree, so what is measured is exactly the patch files that `adopt` installs.
+
+   **An engine that no model uses.** Name none for a llama.cpp family with no patch of firemine's on which no registered model runs (`llama-next`,
+   before the model that needs its new version is installed): `scripts/overgear bump run <pN>`. The two final jobs are built and pass their checks, or
+   do not, and nothing is measured: `show`, `BUMP.md` and the record say `not measured: no model runs on this engine`, never `passed`. You need not
+   know whether a model runs there: `run` refuses an empty list when one does, and names it. It also refuses one for a family that has patches,
+   because a patch is judged by a model, and for a Strata family, whose adapter check starts from the run configuration of a model.
+4. **The verdict**, in `show`. The bump is **adoptable** when the final batch is `done`, every final job is `passed`, every workload of every series
+   says `faster` or `no difference measured`, and every numerics is `passed`. `adopt` refuses any other, with one reason for each. No switch takes a
+   pin that is slower: say so to the user and stop. A `numerics` that is `skipped` is accepted in two ways only:
+   - on the user's own words: `--numerics-skipped-ok "<their words>"`, recorded as they are: never write those words yourself. `strata` has no
+     numerics (its engine has no `STRATA_FOLLOW`), so there only their words accept it;
+   - for llama.cpp, when the reason is `its numerics needs a ref_tool built from its tree, and it does not compile: <line>`, on `--probe`: the pinned
+     build and the bumped one answer six prompts identically ([below](#the-probe-in-place-of-a-numerics)).
+5. **A final job that failed** (`show`: `<build> job <cM> failed`) is no dead end. `scripts/overgear bump repair <pN> --flavour <build>` (`vulkan` or
+   `hip` for llama.cpp, no flavour for Strata) makes a `port` job on the new commit with the whole series, and a driver fixes it. When it passes, its
+   change is the patch `<NNNN>-repair-<build>.patch`, the failed final is put aside, and `bump run <pN> --model <id> ...` makes a new one: a hash, a
+   series and the numerics for each model again. When both builds failed, repair one and let the new final show whether the other still fails. A
+   `refused` final did not build or pass on the bare new commit: that is upstream's to fix, not firemine's. Tell the user that the pin now carries a
+   patch that firemine never had, and what it repairs.
+6. **After `adopt`**, `BUMP.md` lists the lines that still name the old version and the data that is coupled to the pin (a table of refused flags, a
+   revision, a requirements file, an exam). Make each true for the new version: `adopt` writes the record, the patch table and nothing else in prose.
+   Run the launcher's tests (`python3 -m unittest discover -s tests/launcher -t .`) and overgear's. Then `commit` takes the files the adoption wrote
+   and, whole, each listed file that you changed: no other change may be in those files. Do not restart the launcher: tell the user which engines
+   changed.
+7. **What the adoption does to the trees of the lab**: it leaves them alive
+   ([The two folders of an engine](../../../docs/multi-engine.md#the-two-folders-of-an-engine)). A code job that did not finish keeps its tree and its
+   work, at the old commit. Two things do not go on by themselves: an exam is verified again with `scripts/overgear exams verify <id>`, and a job
+   whose base variant no batch had built yet is made again with `scripts/overgear code new`. Tell the user which ones.
+
+`adopt` does its steps in this order: `pin`, `patches`, `readme` (the patch table), `build` (the real build script), `record` (`docs/amd-rdna3.md`)
+and `notes` (the two lists of check 6). When one fails, the next `adopt` goes on from it, or `bump undo` takes back what was written. Both `adopt` and
+`undo` are refused while a batch, a series or a job of a campaign or a duel runs, and no batch can start beside them.
+
+**Back an adoption out.** When a model does not start on the new build, or shows a regression that the series did not,
+`scripts/overgear bump undo <pN> --why "<the reason>"` takes the adoption back, whether it was committed or not. It needs the user's yes, because it
+changes the engine that the launcher starts. Its steps; when one fails, the same command goes on with the step that is left:
+
+1. `files`: the `PIN=` of `scripts/build-<family>.sh`, the patches of `scripts/<family>-patches` and their table (the README beside them, or
+   `docs/multi-engine.md` for `llama`) are those of before again. What an adoption that was not committed wrote is kept in `<dossier>/undone.patch`.
+2. `build`: the build script with `--back` leads the engine to the folder of before in seconds, with no compile and no network; only when no folder
+   holds a build that is provably of the old pin does it compile the old commit. After an adoption whose build failed it says
+   `the engine is at <the old ref> already: the build script is not run`. The logs are `<dossier>/undo-back.log` and `<dossier>/undo-build.log`.
+3. `record`, only for an adoption that was committed: a record of the return in `docs/amd-rdna3.md` and one local commit.
+
+It refuses, before anything is written, when going back would lose what was made since: a patch that was added or changed in the patch directory, a
+model that the old engine does not read, a later move of the pin, or uncommitted work in the files that it writes. After it:
+
+- `not taken back, read it again: <file> ...` names what only a reader can judge: make each true for the old version.
+- `<engine> still runs from the build that was undone: it changes at its next start`: tell the user, and do not stop it.
+- `<id> (<arch>) runs on <family>, and <the old ref> does not read it: ...`: tell the user; the bump that the line names gives the model its engine
+  again.
+- The bump is `undone`: `run`, `adopt` and `commit` refuse it. The next try is `scripts/overgear bump new <family> [--to <ref>]`.
+
+**Carry a change that measured faster.** A code job that passed, whose series says `faster` and whose numerics passed, is in no engine yet. The same
+commands bring it into the launcher, with the pin where it is and one patch more:
+
+```bash
+scripts/overgear bump new llama-next --carry <cN>
+scripts/overgear bump run <pN>                                               # (Claude) in mode 2
+scripts/overgear bump wait <pN> <jN>                                         # (Claude) in mode 2
+scripts/overgear bump adopt <pN>                                             # (Claude) in mode 2
+scripts/overgear bump commit <pN>
+```
+
+- `new` uses no network. `run` needs no `--model`: the change is judged by the model that it was measured on, the brain and the model of the chat,
+  those of them that this engine runs.
+- The series is today's engine against the same engine with the patch. `bump wait` ends with `0` when the bump can be adopted, and with `5` when the
+  change was measured and is given up: a result, not an error. Tell the user and stop.
+- After `adopt` there is no line to rewrite: `commit` follows at once. A carry takes no words of the user in place of a measure, and is not repaired.
+- A correction for the clue `off-card` is not carried, because no series beside today's engine can judge it: see [Clues of a campaign](clues.md).
+
+## The probe in place of a numerics
+
+Only for a numerics that no `ref_tool` can compute (check 4). The final batch made a campaign for each model: `bump-<pN>-<id>`, or
+`bump-<pN>-<K>-<id>` after repairs (`K` is one more than the number of `final put aside:` lines of `show`). Copy the arms `old` and `new` from
+`series/bump/SERIES.json` of that campaign into two files and remove `workloads` ([Arm files](../reference/arms.md#arm-files)). Change nothing else:
+`adopt` refuses two arms that differ in more than their variant, or a probe at another start than the series. It does not see an option or a variable
+that both files add: such a probe is taken and says nothing of the start.
+
+```bash
+scripts/overgear probe bump-<pN>-<id> <pinned-arm.json> --name pinned             # (Claude) in mode 2
+scripts/overgear probe bump-<pN>-<id> <bumped-arm.json> --name bumped             # (Claude) in mode 2
+scripts/overgear bump adopt <pN> --probe bump-<pN>-<id> probes/pinned probes/bumped
+```
+
+**Write in PIANO.md.** Under `## engines` of the campaign that sent you here, when there is one: the bump's id, the ref and its date, what each patch
+became, the series and numerics of each model and how the numerics was accepted, the commit, and the user's yes. A bump with no campaign has
+`BUMP.md` as its record. After the adoption run `scripts/overgear engines <slug>` again, because it reads the pin that the build made, and then
+`decide`:
+
+```bash
+scripts/overgear decide <slug> engines "llama.cpp b<N> reads <arch> (bump p1 adopted and committed); llama-vulkan runs it, llama-hip is not built"
+```
+
+**If it fails.** The line you see, then what to do. Where the message itself says what to do, do that.
+
+`bump new`:
+
+- `the upstream has nothing newer that is tagged`, or `none of the <n> tags of <family> after <12 digits> has an entry for it in src/llama-arch.cpp`:
+  nothing to bump to. Tell the user.
+- `there is nothing newer to bump to`, `a bump moves forward on the history of the pin`, `is not a tag, a branch or a commit of the mirror`: name a
+  tag of the mirror that follows the pin.
+- `--for-arch is for the llama.cpp families`, `give either a target or an architecture, not both: the architecture picks the tag`: take the wrong
+  option away.
+- `overgear: git ... failed` in `new`: the network. Before the line `bump <pN> made: <dossier>` no dossier was made, so run `new` again; after it use
+  `bump run` (a second `new` would make a second bump beside it).
+- `the family llama-fm is frozen`: for a model that a later release reads, bump `llama-next`.
+- `only a change that passed its checks is carried` (`--carry`): nothing to carry. `scripts/overgear batch new --codes <cN>` measures a job that was
+  never measured.
+- `run scripts/build-<family>.sh, and carry the change then`: the engine that is there is not the one that the script pins. Run the script with no
+  batch, series or job running.
+
+`bump run`:
+
+- `only a bump that is replaying, in conflict or replayed is run`: a `failed` bump is made again; the others are past `run`. Its twin in `adopt` is
+  `only a bump that is replayed (or begun to be adopted) is adopted`.
+- `no registered model '<id>' that the registry can read`, `has no adopted start, and the launcher would not start it as it is: <reason>`,
+  `name a model of that family`, `the models of a bump are registered ids, each named once, not ...`: name each model once, one that the launcher
+  starts on an engine of the family. A reason that names the memory means that the machine is short now: free it and run again.
+- `for the models that run on it: --model <id>`, `carries firemine's patches, and a patch is judged by a model: name one with --model`,
+  `is checked with the run configuration of a model: name one with --model`: there is something to measure. Name the models of the message.
+- `bump <pN> has its final batch <bM> already, which measures <models> ... so name the same models`, or
+  `so name none, or make the bump again to measure one`: do that. Other models need a new bump.
+- `the lab runs one batch at a time`: wait for that batch (`batch show <bM>`), then the same command; what was made is gone on with.
+- `is being run by another process: wait for its job`: `bump wait <pN> <jN>` for that job.
+- `is not provably <family> <pin> with its patches`, or `has no build stamp`: the launcher's own build is not what the repository says. Run the script
+  that the message names, then the command again.
+- `why: batch <bM> is paused`: `scripts/overgear batch resume <bM>` when the user is done with the GPU; when `batch show <bM>` says `done`,
+  `bump run` again takes the result.
+- `why: batch <bM> is <state>: ...` and exit code `4`: the same command goes on.
+- `the port job <cM> of <name> is failed|refused|escaped: <why>`: read `scripts/overgear code show <cM>`, tell the user, make the bump again.
+- `ended with no change and a tree equal to its base, and nothing says that the new commit has the change (...): the patch is not dropped`, or
+  `no driver has attempts left; the last attempt: no change`: the port session crashed, was cut, or wrote no note. Read the attempt's `driver.log`
+  (`<lab root>/code/<cM>/attempts/<n>/`), remove the cause, make the bump again.
+
+`bump repair`:
+
+- `only a final job that failed is repaired`, `a final job is repaired when every patch has an answer (replayed) and the final batch has ended`,
+  `name it with --flavour vulkan or hip`, `leave --flavour out`: do what the message says.
+- `there is nothing of firemine's to repair: tell the user`: the bare new commit fails, and that is upstream's.
+- `why: the repair job <cM> of <build> is failed|refused|escaped`, or `passed, and it cannot be taken: <error>`: the bump is as it was. Read the job;
+  `bump repair` again is another try (`--driver claude` after `local`).
+- `a carried change that does not build is given up: nothing depends on it`: nothing to do.
+
+`bump adopt` and `bump commit`:
+
+- `overgear: bump <pN> is not adoptable: ...`: read each reason. A batch that is not done: `run`. `slower`, `failed`, `not evaluated`: tell the user.
+  A skipped numerics: check 4. A `no difference measured` whose medians lose more than 1 %, or a patch that a port job's note alone dropped: only the
+  user's words (`--loss-ok`, `--drops-ok`), after they have read the medians or the patch.
+- `and the final batch measured none: make the bump again ... and name it`: a model was installed on the engine since. After
+  `first take back what the adoption wrote`, `bump undo` comes before.

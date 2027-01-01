@@ -1,0 +1,63 @@
+From: firemine
+Subject: [PATCH] cuda: RDNA3 WMMA flash attention without mask and GQA
+
+A diffusion transformer's self-attention (no mask, no GQA, thousands of tokens) fell to the tile
+kernel on RDNA3: 19.5 TFLOP/s at head size 128 and 31248 tokens. The WMMA kernel's wide tiles take it
+(device code for ncols2 == 1 at head sizes up to 128), and its ncols2 == 1 path checks bounds only on
+a block's last K/V tile, the only one that can be partial: 53 TFLOP/s (38 with the check on every
+tile).
+---
+diff -ruN a/src/ggml-cuda/fattn.cu b/src/ggml-cuda/fattn.cu
+--- a/src/ggml-cuda/fattn.cu	2026-11-11 08:42:56.098219360 +0100
++++ b/src/ggml-cuda/fattn.cu	2026-11-11 09:25:50.610618856 +0100
+@@ -711,6 +711,22 @@
+         return BEST_FATTN_KERNEL_MMA_F16;
+     }
+ 
++    // RDNA3 without a mask and without GQA (a diffusion transformer's self-attention over thousands of tokens): the
++    //     queries alone fill the WMMA kernel's wide tiles, 2.4 to 2.7 times the tile kernel's speed at head sizes 64
++    //     and 128; the kernel takes the last K/V rows with its bounds check.
++    if (GGML_CUDA_CC_IS_RDNA3(cc) && mask == nullptr && gqa_ratio == 1 && max_bias == 0.0f &&
++            Q->ne[0] <= 128 && Q->ne[0] % 16 == 0 && Q->ne[0] == V->ne[0] && Q->ne[1] >= 32) {
++        bool aligned = true;
++        for (const ggml_tensor * t : {Q, K, V}) {
++            for (size_t i = 1; i < GGML_MAX_DIMS; ++i) {
++                aligned = aligned && t->nb[i] % 16 == 0;
++            }
++        }
++        if (aligned) {
++            return BEST_FATTN_KERNEL_MMA_F16;
++        }
++    }
++
+     // If there are no tensor cores available, use the generic tile kernel:
+     if (can_use_vector_kernel) {
+         if (!ggml_is_quantized(K->type) && !ggml_is_quantized(V->type)) {
+diff -ruN a/src/ggml-cuda/fattn-mma-f16.cuh b/src/ggml-cuda/fattn-mma-f16.cuh
+--- a/src/ggml-cuda/fattn-mma-f16.cuh	2026-11-11 08:42:56.100219340 +0100
++++ b/src/ggml-cuda/fattn-mma-f16.cuh	2026-11-11 09:25:50.611765287 +0100
+@@ -1350,11 +1350,13 @@
+     // kb0_start is always < kb0_stop so the last iter can be executed unconditionally.
+     if constexpr (ncols2 == 1 || use_sparse) {
+         constexpr bool oob_check = true;
++        // every K/V tile before a block's last is whole: only the sparse gather needs the bounds check there
++        constexpr bool oob_check_whole = use_sparse;
+         for (; kb0 < kb0_stop-1; ++kb0) {
+             constexpr bool last_iter = false;
+             constexpr int  k_VKQ_sup = nbatch_fa;
+             flash_attn_ext_f16_iter
+-                <DKQ, DV, ncols1, ncols2, nwarps, use_logit_softcap, V_is_K_view, use_sparse, needs_fixup, is_fixup, last_iter, oob_check,
++                <DKQ, DV, ncols1, ncols2, nwarps, use_logit_softcap, V_is_K_view, use_sparse, needs_fixup, is_fixup, last_iter, oob_check_whole,
+                  T_A_KQ, T_B_KQ, T_C_KQ, T_A_VKQ, T_B_VKQ, T_C_VKQ>
+                 (Q_f2, K_h2, V_h2, mask_h, indices, dstk, dstk_fixup, scale, slope, logit_softcap,
+                  ne01, ne02, stride_K, stride_V, stride_mask, tile_Q, tile_K, tile_V, tile_mask, Q_B, VKQ_C,
+@@ -1860,7 +1862,8 @@
+ #endif // __CUDA_ARCH__ == GGML_CUDA_CC_TURING
+ 
+ #if defined(AMD_WMMA_AVAILABLE)
+-    if (ncols1*ncols2 < 16 || ncols2 == 1 || DKQ > 256) {
++    // without GQA only the wide tiles of head sizes up to 128 (the self-attention of diffusion transformers)
++    if (ncols1*ncols2 < 16 || (ncols2 == 1 && (DKQ > 128 || ncols1 < 32)) || DKQ > 256) {
+         NO_DEVICE_CODE;
+         return;
+     }

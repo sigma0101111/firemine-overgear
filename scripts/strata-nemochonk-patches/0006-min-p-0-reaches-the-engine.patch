@@ -1,0 +1,76 @@
+firemine patch 0006 for strata-nemochonk: a request's `min_p` 0 reaches the engine
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied after 0001 to 0005 by scripts/build-strata-nemochonk.sh with
+`git apply`; the lines before the first diff are this note, which `git apply` skips. It touches terminal/serve/server.py (one condition) and adds terminal/serve/test_nemochonk_sampling.py. No engine code changes.
+
+What was found (2026-12-24)
+
+  The engine samples with a min_p of its own, 0.005, when its GEN line names none (nc_main.cpp, `run_serve`). The server left `min_p` 0 off the line (`> 0.0`), so a request that turned the cut off was sampled with it,
+  and nothing said so. Every other sampling key that the engine reads (temperature, top_p, top_k, seed) arrives as the request names it.
+
+What it changes
+
+  `min_p` 0 is written on the line. A request that names no min_p, and a greedy one, get what they got.
+
+What it costs
+
+  Only a request that asks for min_p 0: the sampler then sorts the whole vocabulary for each row it verifies (131,072 made-up logits on this machine's CPU: 8.7 ms a row, 0.09 with the default). `top_k` does not avoid the sort.
+
+How it was checked
+
+  Without a card. The new test fails on the server without the change. The launcher's rewrites of a body, this server and the engine's real nc_main.cpp and nc_sampling.hpp around an NcEngine with made-up logits, compiled
+  with stub CUDA headers, run as one chain over /v1/messages and /v1/chat/completions: the line has `min_p=0.0`, and the requests that name nothing or temperature, top_p and seed have the line they had.
+
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index 4a9fabe..8a756e3 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -1554,7 +1554,7 @@ class StrataEngine:
+             if isinstance(tp, (int, float)) and not isinstance(tp, bool) and float(tp) < 1.0:
+                 keys += f" top_p={float(tp)!r}"
+             mp = sampling.get("min_p")
+-            if isinstance(mp, (int, float)) and not isinstance(mp, bool) and float(mp) > 0.0:
++            if isinstance(mp, (int, float)) and not isinstance(mp, bool) and float(mp) >= 0.0:  # 0 turns it off: the engine's own is 0.005
+                 keys += f" min_p={float(mp)!r}"
+             tk = sampling.get("top_k")
+             if isinstance(tk, int) and not isinstance(tk, bool) and tk > 0:
+diff --git a/terminal/serve/test_nemochonk_sampling.py b/terminal/serve/test_nemochonk_sampling.py
+new file mode 100644
+index 0000000..80883ac
+--- /dev/null
++++ b/terminal/serve/test_nemochonk_sampling.py
+@@ -0,0 +1,34 @@
++"""The sampling keys that strata-nemochonk's GEN line carries for a request (firemine's patch 0006)."""
++from __future__ import annotations
++
++import sys
++import unittest
++from pathlib import Path
++
++TERMINAL = Path(__file__).resolve().parents[1]
++if str(TERMINAL) not in sys.path:
++    sys.path.insert(0, str(TERMINAL))
++
++import serve.server as S  # noqa: E402
++
++
++def keys(**request) -> str:
++    return S.StrataEngine.sampling_keys(request, nemochonk=True)
++
++
++class NemochonkSamplingKeysTest(unittest.TestCase):
++    def test_what_a_request_names_is_on_the_line(self):
++        self.assertEqual(keys(temperature=1.0, top_p=0.95, min_p=0.05, top_k=40, seed=7), " temperature=1.0 top_p=0.95 min_p=0.05 top_k=40 seed=7")
++
++    def test_min_p_0_is_sent_because_the_engine_has_a_default_of_its_own(self):
++        self.assertEqual(keys(temperature=1, min_p=0), " temperature=1.0 min_p=0.0")
++        self.assertEqual(keys(temperature=1, min_p=0.0), " temperature=1.0 min_p=0.0")
++
++    def test_what_a_request_does_not_name_is_not_on_the_line(self):
++        self.assertEqual(keys(), "")
++        self.assertEqual(keys(temperature=0), " temperature=0.0")
++        self.assertEqual(keys(temperature=1, min_p=None), " temperature=1.0")
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,0 +1,169 @@
+From aea78950dd98f1027a87b9feb3c22defa19033da Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 29 Oct 2026 17:37:03 +0100
+Subject: [PATCH 5/8] vulkan: fuse RMS_NORM and SCALE (the gated delta net's L2
+ norm)
+
+build_gdn_l2_norm is a SCALE of an RMS_NORM, a dispatch and a barrier each, twice
+per delta-net layer. The rms_norm shader now applies the scale itself
+(pipeline_rms_norm_scale_f32, spec constant do_post_scale) with scale.comp's own
+x * s + b, so the results are the same; graph_optimize keeps the SCALE right
+after its RMS_NORM.
+
+Ported to 1579b025: upstream rebuilt rms_norm.comp (block sizes of 128, 256 and 512
+picked by row length, subgroup reductions, bf16). The scale pipelines are three too
+(pipeline_rms_norm_scale, picked by ggml_vk_rms_norm_pipeline like pipeline_rms_norm),
+do_post_scale is specialization constant 5 (3 is BLOCK_SIZE now), and they share the
+reduction of the unfused rms_norm of the same row length, so the sum of squares and
+the results are the same as before the fusion.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan-types.h      |  3 ++
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          | 35 +++++++++++++++++--
+ .../ggml-vulkan/vulkan-shaders/rms_norm.comp  |  8 ++++-
+ 3 files changed, 43 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 1f4e6c2..31725c1 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -691,6 +691,7 @@ enum rms_norm_mode {
+     RMS_NORM_MUL_ROPE,
+     RMS_NORM_MUL_ROPE_VIEW_SET_ROWS,
+     RMS_NORM_VIEW_SET_ROWS,
++    RMS_NORM_SCALE,
+     RMS_NORM_COUNT,
+ };
+ 
+@@ -949,6 +950,8 @@ struct vk_device_struct {
+     vk_pipeline pipeline_group_norm_f32;
+     // [src/dst 0=fp32,1=bf16][mul]
+     std::array<vk_pipeline, 3> pipeline_rms_norm[2][2];
++    // RMS_NORM fused with a SCALE (fp32 only), by row length
++    std::array<vk_pipeline, 3> pipeline_rms_norm_scale;
+     // [src/dst 0=fp32,1=bf16][residual 0=fp32,1=bf16][post mul]
+     std::array<vk_pipeline, 3> pipeline_rms_norm_mul_add[2][2][2];
+     vk_pipeline pipeline_rms_norm_mul_add_partials_f32;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 28975d5..effd31c 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3902,6 +3902,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         ggml_vk_create_pipeline2(device, device->pipeline_rms_norm[0][1][i], "rms_norm_mul_f32" + suffix, RMS_SHADER(rms_norm_f32), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 1, 0, block_size, rms_unroll}, 1, true, rms_subgroups);
+         ggml_vk_create_pipeline2(device, device->pipeline_rms_norm[1][0][i], "rms_norm_bf16" + suffix, RMS_SHADER(rms_norm_bf16), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 0, 0, block_size, rms_unroll}, 1, true, rms_subgroups);
+         ggml_vk_create_pipeline2(device, device->pipeline_rms_norm[1][1][i], "rms_norm_mul_bf16" + suffix, RMS_SHADER(rms_norm_bf16), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 1, 0, block_size, rms_unroll}, 1, true, rms_subgroups);
++        ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_scale[i], "rms_norm_scale_f32" + suffix, RMS_SHADER(rms_norm_f32), "main", 4, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 0, 0, block_size, rms_unroll, 1}, 1, true, rms_subgroups);
+         for (uint32_t pm : {0, 1}) {
+             const std::string name = pm ? "rms_norm_mul_add_mul" : "rms_norm_mul_add";
+             ggml_vk_create_pipeline2(device, device->pipeline_rms_norm_mul_add[0][0][pm][i], name + "_f32" + suffix, RMS_SHADER(rms_norm_mul_add_f32), "main", 5, sizeof(vk_op_binary_push_constants), {1, 1, 1}, {0, 1, pm, block_size, rms_unroll}, 1, true, rms_subgroups);
+@@ -10753,6 +10754,9 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const
+         return nullptr;
+     case GGML_OP_RMS_NORM:
+         if (src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
++            if (ctx->fused_rms_norm_mode == RMS_NORM_SCALE) {
++                return ggml_vk_rms_norm_pipeline(ctx->device->pipeline_rms_norm_scale, src0->ne[0]);
++            }
+             if (ctx->do_add_rms_partials) {
+                 return ctx->fused_rms_norm_mode == RMS_NORM_MUL ? ctx->device->pipeline_rms_norm_mul_partials_f32 : ctx->device->pipeline_rms_norm_partials_f32;
+             }
+@@ -12965,7 +12969,10 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+     ggml_tensor * dst;
+     const ggml_tensor * src1;
+ 
+-    if (ctx->fused_rms_norm_mode != RMS_NORM_COUNT) {
++    if (ctx->fused_rms_norm_mode == RMS_NORM_SCALE) {
++        dst = cgraph->nodes[node_idx + 1];
++        src1 = src0;
++    } else if (ctx->fused_rms_norm_mode != RMS_NORM_COUNT) {
+         ggml_tensor * mul = cgraph->nodes[node_idx + 1];
+         dst = mul;
+         src1 = mul->src[0] == rms ? mul->src[1] : mul->src[0];
+@@ -12976,6 +12983,11 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+ 
+     const uint32_t num_partials = ctx->do_add_rms_partials ? ggml_vk_rms_num_partials(ctx, dst) : 0;
+     vk_op_binary_push_constants bin = ggml_vk_rms_norm_push_constants(src0, src1, dst, op_params[0], num_partials);
++    if (ctx->fused_rms_norm_mode == RMS_NORM_SCALE) {
++        const float * scale_params = (const float *) dst->op_params;
++        bin.param2 = scale_params[0];
++        memcpy(&bin.param3, &scale_params[1], sizeof(float));
++    }
+ 
+     if (ctx->fused_rms_norm_mode == RMS_NORM_MUL_ROPE ||
+         ctx->fused_rms_norm_mode == RMS_NORM_MUL_ROPE_VIEW_SET_ROWS) {
+@@ -13059,7 +13071,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+                 ggml_vk_subbuffer(ctx, buf[6], offset[6]),
+             }, pc, elements);
+     } else {
+-        GGML_ASSERT(ctx->fused_rms_norm_mode == RMS_NORM_MUL || ctx->fused_rms_norm_mode == RMS_NORM_COUNT);
++        GGML_ASSERT(ctx->fused_rms_norm_mode == RMS_NORM_MUL || ctx->fused_rms_norm_mode == RMS_NORM_SCALE ||
++                    ctx->fused_rms_norm_mode == RMS_NORM_COUNT);
+         ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_RMS_NORM, std::move(bin));
+     }
+ 
+@@ -15991,6 +16004,16 @@ bool ggml_vk_can_fuse(const ggml_backend_vk_context * ctx, const struct ggml_cgr
+     return true;
+ }
+ 
++// RMS_NORM followed by a SCALE of it (the gated delta net's L2 norm, build_gdn_l2_norm): the rms_norm shader applies
++// the scale itself (pipeline_rms_norm_scale). Several rows only, so the ADD+RMS_NORM partials never apply.
++static bool ggml_vk_can_fuse_rms_norm_scale(const struct ggml_cgraph * cgraph, int node_idx) {
++    const ggml_tensor * rms   = cgraph->nodes[node_idx];
++    const ggml_tensor * scale = cgraph->nodes[node_idx + 1];
++    return scale->src[0] == rms && rms->type == GGML_TYPE_F32 && scale->type == GGML_TYPE_F32 &&
++           ggml_nrows(rms) > 1 && ggml_is_contiguous(rms) && ggml_is_contiguous(scale) &&
++           ggml_are_same_shape(rms, scale);
++}
++
+ bool ggml_vk_can_fuse_ssm_conv(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph,
+                                       int node_idx, int num_extra) {
+     const ggml_tensor * conv = cgraph->nodes[node_idx];
+@@ -16763,6 +16786,13 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+                 ctx->fused_rms_norm_mode = RMS_NORM_VIEW_SET_ROWS;
+                 fusion_string = "RMS_NORM_VIEW_SET_ROWS";
+                 std::fill_n(op_srcs_fused_elementwise, 3, false);
++            } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_SCALE }) &&
++                       ggml_vk_can_fuse_rms_norm_scale(cgraph, i)) {
++                ctx->num_additional_fused_ops = 1;
++                ctx->fused_rms_norm_mode = RMS_NORM_SCALE;
++                fusion_string = "RMS_NORM_SCALE";
++                op_srcs_fused_elementwise[0] = true;
++                op_srcs_fused_elementwise[1] = true;
+             } else if (ggml_vk_can_fuse(ctx, cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL })) {
+                 ctx->num_additional_fused_ops = 1;
+                 ctx->fused_rms_norm_mode = RMS_NORM_MUL;
+@@ -17245,6 +17275,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph,
+                 if (!used[c] &&
+                     is_src_of(graph->nodes[j], graph->nodes[c]) &&
+                     !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_RMS_NORM && graph->nodes[j]->op == GGML_OP_MUL && empty_or_scheduled_between(c+1, j)) &&
++                    !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_RMS_NORM && graph->nodes[j]->op == GGML_OP_SCALE && empty_or_scheduled_between(c+1, j)) &&
+                     !(c == current_set.back() && graph->nodes[c]->op == GGML_OP_UNARY && graph->nodes[j]->op == GGML_OP_MUL && empty_or_scheduled_between(c+1, j)) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT && graph->nodes[j]->op == GGML_OP_ADD) &&
+                     !(j == c+1 && c == current_set.back() && graph->nodes[c]->op == GGML_OP_MUL_MAT_ID && graph->nodes[j]->op == GGML_OP_ADD_ID) &&
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+index b73fdec..9e65875 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+@@ -51,6 +51,8 @@ layout (binding = 3) readonly buffer I {uvec2 data_i[];};
+ #endif
+ 
+ layout (constant_id = 1) const bool do_multiply = false;
++// a fused SCALE (the gated delta net's L2 norm): x * s + b as scale.comp does it, s in param2, b's bits in param3
++layout (constant_id = 5) const bool do_post_scale = false;
+ #if RMS_NORM_ADD_FUSION
+ layout (constant_id = 2) const bool do_post_multiply = false;
+ #endif
+@@ -182,7 +184,11 @@ void rms_norm(uint num_iters) {
+                     if (col >= ncols) {
+                         continue;
+                     }
+-                    data_d[d_offset + col] = FLOAT_TO_D(scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col])));
++                    FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col]));
++                    if (do_post_scale) {
++                        value = value * FLOAT_TYPE(p.param2) + FLOAT_TYPE(intBitsToFloat(p.param3));
++                    }
++                    data_d[d_offset + col] = FLOAT_TO_D(value);
+                 }
+             }
+ #endif
+-- 
+2.56.0
+

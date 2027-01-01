@@ -1,0 +1,77 @@
+{
+ "id": "vk-unary-mul-strided",
+ "kind": "patch",
+ "family": "llama",
+ "flavour": "vulkan",
+ "base_patches": [
+  "0001-mtp-draft-among-a-list-of-token-ids-LLAMA_MTP_DRAFT_.patch",
+  "0002-vulkan-one-mat-vec-id-dispatch-for-every-token.patch",
+  "0003-vulkan-gated-delta-net-writes-its-snapshots-straight.patch",
+  "0004-vulkan-fuse-MUL_MAT-and-ADD-for-up-to-mul_mat_vec_ma.patch",
+  "0005-vulkan-fuse-RMS_NORM-and-SCALE-the-gated-delta-net-s.patch",
+  "0006-vulkan-RMS_NORM-MUL-writes-the-q8_1-quantization-its.patch",
+  "0007-mtp-the-qwen35-MTP-head-drafts-among-the-draft-vocab.patch",
+  "0008-mtp-the-qwen4exp-MTP-head-drafts-among-the-draft-voc.patch",
+  "0009-vulkan-fuse-SIGMOID-SCALE-and-DSV4_HC_POST-into-one-.patch",
+  "0010-vulkan-graph_optimize-keeps-a-UNARY-next-to-the-MUL-.patch",
+  "0011-qwen4exp-build-the-shared-expert-before-the-routed-e.patch"
+ ],
+ "answer": "scripts/llama-patches/0012-vulkan-fuse-UNARY-and-MUL-when-the-unary-s-input-has.patch",
+ "change": null,
+ "files_hint": [
+  "ggml/src/ggml-vulkan/ggml-vulkan.cpp",
+  "tests/test-backend-ops.cpp"
+ ],
+ "checks": [
+  {
+   "name": "unary-mul-numerics",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "SILU_MUL,SIGMOID_MUL,SOFTPLUS_MUL"
+   ],
+   "gpu": true,
+   "took_effect": false,
+   "timeout_s": 600,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}"
+   },
+   "expect": {
+    "exit": 0
+   }
+  },
+  {
+   "name": "mul-dispatch-gone",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "SILU_MUL",
+    "-p",
+    "type=f32,ne=\\[128,2,2,2\\],swap=0,layout=strided_dim1"
+   ],
+   "gpu": true,
+   "took_effect": true,
+   "timeout_s": 600,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}",
+    "GGML_VK_PERF_LOGGER": "1"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "(^| )SILU: \\d+ x ",
+    "count": {
+     "pattern": "^MUL: \\d+ x ",
+     "max": 0
+    }
+   }
+  }
+ ],
+ "speed": null,
+ "verified": null
+}

@@ -1,0 +1,182 @@
+diff --git a/loader.py b/loader.py
+index 673a814..7af447a 100644
+--- a/loader.py
++++ b/loader.py
+@@ -136,7 +136,8 @@ def gguf_sd_loader(path, handle_prefix="model.diffusion_model.", is_text_model=F
+         # add to state dict
+         if tensor.tensor_type in {gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16}:
+             torch_tensor = torch_tensor.view(*shape)
+-        state_dict[sd_key] = GGMLTensor(torch_tensor, tensor_type=tensor.tensor_type, tensor_shape=shape)
++        # firemine: the file view stays the weight's CPU home (ops.GGMLTensor)
++        state_dict[sd_key] = GGMLTensor(torch_tensor, tensor_type=tensor.tensor_type, tensor_shape=shape, home=torch_tensor)
+ 
+         # 1D tensors shouldn't be quantized, this is a fix for BF16
+         if len(shape) <= 1 and tensor.tensor_type == gguf.GGMLQuantizationType.BF16:
+@@ -505,14 +506,16 @@ def gemma4_comfy_tensors(sd):
+     change comes back: uint8 data stored as I8 (tokenizer_json, hf_asset__*), and the bf16 tensors (norms, biases,
+     token embeddings, the unused vision and audio towers), which the loader above turned into float32 (1D) or left
+     packed: plain bf16 holds them exactly, as ComfyUI's safetensors path does, and no packed token table is expanded
+-    whole at every call. Only the Q8_0 weights stay GGML tensors.
++    whole at every call. Only the Q8_0 weights stay GGML tensors. The packed bf16 tensors are the file's bytes viewed as
++    bf16, with the view as their home (ops.GGMLTensor): no anonymous copy of the 1.9 GiB token table.
+     """
+     for key, tensor in list(sd.items()):
+         qtype = getattr(tensor, "tensor_type", None)
+         if qtype == gguf.GGMLQuantizationType.I8:
+             sd[key] = tensor.as_subclass(torch.Tensor).view(torch.uint8)
+         elif qtype == gguf.GGMLQuantizationType.BF16:
+-            sd[key] = dequantize_tensor(tensor, dtype=torch.bfloat16)
++            view = tensor.as_subclass(torch.Tensor).view(torch.bfloat16).reshape(tensor.tensor_shape)
++            sd[key] = GGMLTensor(view, tensor_type=None, tensor_shape=view.shape, home=view)
+         elif qtype is None and tensor.dtype == torch.float32:
+             sd[key] = tensor.to(torch.bfloat16)
+     return sd
+diff --git a/nodes.py b/nodes.py
+index 4683514..8ccbb9b 100644
+--- a/nodes.py
++++ b/nodes.py
+@@ -13,7 +13,7 @@ import comfy.model_patcher
+ import comfy.model_management
+ import folder_paths
+ 
+-from .ops import GGMLOps, move_patch_to_device
++from .ops import GGMLOps, move_patch_to_device, on_home
+ from .loader import gguf_sd_loader, gguf_clip_loader
+ from .dequant import is_quantized, is_torch_compatible
+ 
+@@ -79,46 +79,19 @@ class GGUFModelPatcher(comfy.model_patcher.ModelPatcher):
+ 
+ 
+     def pin_weight_to_device(self, key):
+-        op_key = key.rsplit('.', 1)[0]
+-        if not self.mmap_released and op_key in self.named_modules_to_munmap:
+-            # TODO: possible to OOM, find better way to detach
+-            self.named_modules_to_munmap[op_key].to(self.load_device).to(self.offload_device)
+-            del self.named_modules_to_munmap[op_key]
++        # firemine: a weight on its GGUF file view (ops.GGMLTensor.home) is never registered with the GPU: the view is a
++        # read-only shared mapping of the file. ComfyUI's pin_memory refuses GGMLTensor by type name today; this keeps
++        # it so whatever that list becomes
++        weight, _, _ = comfy.model_patcher.get_key_weight(self.model, key)
++        if on_home(weight):
++            return
+         super().pin_weight_to_device(key)
+ 
+-    mmap_released = False
+-    named_modules_to_munmap = {}
+-
+     def load(self, *args, force_patch_weights=False, **kwargs):
+-        if not self.mmap_released:
+-            self.named_modules_to_munmap = dict(self.model.named_modules())
+-
+         # always call `patch_weight_to_device` even for lowvram
++        # firemine: the weights left on the CPU stay on their file views (ops.GGMLTensor.home), with no copy
+         super().load(*args, force_patch_weights=True, **kwargs)
+ 
+-        # make sure nothing stays linked to mmap after first load
+-        if not self.mmap_released:
+-            linked = []
+-            if kwargs.get("lowvram_model_memory", 0) > 0:
+-                for n, m in self.named_modules_to_munmap.items():
+-                    if hasattr(m, "weight"):
+-                        device = getattr(m.weight, "device", None)
+-                        if device == self.offload_device:
+-                            linked.append((n, m))
+-                            continue
+-                    if hasattr(m, "bias"):
+-                        device = getattr(m.bias, "device", None)
+-                        if device == self.offload_device:
+-                            linked.append((n, m))
+-                            continue
+-            if linked and self.load_device != self.offload_device:
+-                logging.info(f"Attempting to release mmap ({len(linked)})")
+-                for n, m in linked:
+-                    # TODO: possible to OOM, find better way to detach
+-                    m.to(self.load_device).to(self.offload_device)
+-            self.mmap_released = True
+-            self.named_modules_to_munmap = {}
+-
+     def clone(self, *args, **kwargs):
+         src_cls = self.__class__
+         self.__class__ = GGUFModelPatcher
+@@ -127,7 +100,6 @@ class GGUFModelPatcher(comfy.model_patcher.ModelPatcher):
+         self.__class__ = src_cls
+         # GGUF specific clone values below
+         n.patch_on_device = getattr(self, "patch_on_device", False)
+-        n.mmap_released = getattr(self, "mmap_released", False)
+         if src_cls != GGUFModelPatcher:
+             n.size = 0 # force recalc
+         return n
+diff --git a/ops.py b/ops.py
+index 88a352e..d6a8654 100644
+--- a/ops.py
++++ b/ops.py
+@@ -41,24 +41,56 @@ def get_torch_compiler_disable_decorator():
+ 
+ torch_compiler_disable = get_torch_compiler_disable_decorator()
+ 
++def parse_to(args, kwargs):
++    """(device, dtype, copy) of a Tensor.to(...) call; torch._C._nn._parse_to refuses `copy`, so it is taken out first."""
++    args, kwargs = list(args), dict(kwargs)
++    copy = kwargs.pop("copy", False)
++    flags = [i for i, a in enumerate(args) if isinstance(a, bool)]
++    if len(flags) == 2: # positional non_blocking, copy
++        copy = args.pop(flags[1])
++    device, dtype, _, _ = torch._C._nn._parse_to(*args, **kwargs)
++    return device, dtype, copy
++
++def on_home(tensor):
++    """True if the tensor's storage is its read-only view of the GGUF file."""
++    home = getattr(tensor, "home", None)
++    return home is not None and tensor.device.type == "cpu" and tensor.data_ptr() == home.data_ptr()
++
+ class GGMLTensor(torch.Tensor):
+     """
+     Main tensor-like class for storing quantized weights
++
++    firemine: `home` is the tensor's read-only view of the GGUF file mapping (set by the loader, None for anything
++    computed). It is the weight's only CPU copy: a move to the CPU (an unload, a partial unload, the LoRA toggle) puts the
++    weight back on it instead of allocating anonymous memory, so a long-running ComfyUI holds the GGUF bytes once, as
++    reclaimable page cache. The bytes are the same: a weight on the card is a plain copy of its file bytes (LoRA patches
++    and dequantization happen at use). A move with copy=True or to another dtype makes a real copy, without a home.
+     """
+-    def __init__(self, *args, tensor_type, tensor_shape, patches=[], **kwargs):
++    def __init__(self, *args, tensor_type, tensor_shape, patches=[], home=None, **kwargs):
+         super().__init__()
+         self.tensor_type = tensor_type
+         self.tensor_shape = tensor_shape
+         self.patches = patches
++        self.home = home
+ 
+-    def __new__(cls, *args, tensor_type, tensor_shape, patches=[], **kwargs):
++    def __new__(cls, *args, tensor_type, tensor_shape, patches=[], home=None, **kwargs):
+         return super().__new__(cls, *args, **kwargs)
+ 
+     def to(self, *args, **kwargs):
++        home = getattr(self, "home", None)
++        if home is not None:
++            device, dtype, copy = parse_to(args, kwargs)
++            same_dtype = dtype is None or dtype == self.dtype
++            if device is not None and device.type == "cpu" and same_dtype and not copy and not on_home(self):
++                return GGMLTensor(home, tensor_type=getattr(self, "tensor_type", None), tensor_shape=getattr(self, "tensor_shape", home.shape),
++                                  patches=getattr(self, "patches", []).copy(), home=home)
++            if not same_dtype or copy:
++                home = None
+         new = super().to(*args, **kwargs)
+         new.tensor_type = getattr(self, "tensor_type", None)
+         new.tensor_shape = getattr(self, "tensor_shape", new.data.shape)
+         new.patches = getattr(self, "patches", []).copy()
++        new.home = home
+         return new
+ 
+     def clone(self, *args, **kwargs):
+@@ -70,7 +102,9 @@ class GGMLTensor(torch.Tensor):
+     def copy_(self, *args, **kwargs):
+         # fixes .weight.copy_ in comfy/clip_model/CLIPTextModel
+         try:
+-            return super().copy_(*args, **kwargs)
++            out = super().copy_(*args, **kwargs)
++            self.home = None # firemine: new bytes, the file view no longer holds them
++            return out
+         except Exception as e:
+             logging.warning(f"ignoring 'copy_' on tensor: {e}")
+ 

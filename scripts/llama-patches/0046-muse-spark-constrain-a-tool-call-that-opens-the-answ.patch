@@ -1,0 +1,180 @@
+From a031562352631181c4d94744b7209f9460772671 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 13:23:39 +0100
+Subject: [PATCH] muse-spark: constrain a tool call that opens the answer
+
+With tools and "tool_choice": "auto" the grammar of a call is lazy: it starts where its trigger matches, and the only
+trigger was "<|start|>assistant to=TOOL<|message|>". The first message of an answer has its "<|start|>assistant" in the
+generation prompt, and common_sampler_init feeds the generation prompt only to a grammar that is not lazy. So an answer
+that opens with a call never met the trigger and the call was written with no grammar. When the model wrote it wrong, the
+parser refused the whole answer: http 500, "The model produced output that does not match the expected peg-native format".
+
+The handlers of the two formats that are built the same way (harmony-xml, llm-jp-harmony) have a second trigger for the
+start of the answer. This adds it here: the header of a message to a tool, and nothing before it. It is compared with
+the whole text so far (^...$), so it fails at the first characters of an answer that opens in another way, whatever its
+length, and a line of text that looks like a header cannot meet it. Every answer that does not open with a call is
+sampled as before. After a call that opens the answer only another call may follow, as after a call that the first
+trigger caught; before, a message to another recipient could follow it, and the parser left it out.
+
+Upstream cured the same fault in another way in 5e6424ef90 (#35283, 2026-12-21): one handler for both Muse formats, whose
+grammar is never lazy. This patch goes when the pin has that commit.
+
+The new test asks the sampler what it takes of an answer. test_peg_parser cannot see the fault, because it looks for the
+triggers in the generation prompt too. Before, a call with its attribute name written twice was taken whole; now it is
+refused at the second name. A right call is taken: at the start, after reasoning, after a commentary, after both, and
+after another call, the cases of upstream's own test. Reasoning, commentary and the final answer stay free text.
+
+Evidence, on a 28B model of this format in Q4_K_M at temperature 0: of 47 recorded steps of an agent 4 were answered
+with a call at once, and 3 of these had `<atem:invoke name name="...">`. With K/V in f16 and no grammar the model wrote
+it too in one of the two prompts that were read so, with probability 0.99; in the other it wrote the call right. With
+"tool_choice": "required", whose grammar is not lazy, four prompts of this kind gave four right calls; with no grammar
+the same server wrote two of the four wrong.
+---
+ common/parsers/muse-spark.cpp |   5 ++
+ tests/test-chat.cpp           | 100 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 105 insertions(+)
+
+diff --git a/common/parsers/muse-spark.cpp b/common/parsers/muse-spark.cpp
+index 74a393f..db3705a 100644
+--- a/common/parsers/muse-spark.cpp
++++ b/common/parsers/muse-spark.cpp
+@@ -146,6 +146,11 @@ common_chat_params common_chat_params_init_muse_spark(const common_chat_template
+             data.parser.build_grammar(builder, data.grammar_lazy);
+         });
+         data.grammar_triggers = {
++            // A call that opens the answer. The generation prompt already has its "<|start|>assistant", and a lazy grammar is
++            // not fed the generation prompt (common_sampler_init), so the text that is searched for a trigger starts at " to=".
++            { COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN,
++              "^( to=(?!self<\\|message\\|>)(?!commentary<\\|message\\|>)(?!user<\\|message\\|>)[^<]*?<\\|message\\|>)$" },
++            // A call after another message of the answer.
+             { COMMON_GRAMMAR_TRIGGER_TYPE_PATTERN,
+               "<\\|start\\|>assistant( to=(?!self<\\|message\\|>)(?!commentary<\\|message\\|>)(?!user<\\|message\\|>)[^<]*?<\\|message\\|>)" },
+         };
+diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
+index fcd9bde..2afe930 100644
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -15,6 +15,7 @@
+ #include "common.h"
+ #include "ggml.h"
+ #include "log.h"
++#include "sampling.h"
+ 
+ #include <algorithm>
+ #include <exception>
+@@ -9792,6 +9793,104 @@ static void test_chat_json_depth() {
+     assert_equals(true, rejected([&] { common_chat_templates_apply(tmpls.get(), json_schema); }));
+ }
+ 
++// A lazy grammar starts where its trigger matches, and the sampler looks for the trigger in what the model generates: it feeds
++// the generation prompt only to a grammar that is not lazy (common_sampler_init). test_peg_parser looks for the triggers in the
++// generation prompt too, so it cannot tell whether a call that opens the answer is constrained. This test asks the sampler.
++static void test_muse_spark_call_opens_the_answer() {
++    LOG_DBG("%s\n", __func__);
++    auto mparams       = llama_model_default_params();
++    mparams.vocab_only = true;
++    llama_model_ptr model(llama_model_load_from_file("models/ggml-vocab-llama-bpe.gguf", mparams));
++    assert_equals(true, model != nullptr);
++    const auto * vocab = llama_model_get_vocab(model.get());
++
++    auto tmpls = read_templates("models/templates/muse-spark.jinja");
++
++    common_chat_templates_inputs inputs;
++    inputs.messages            = { message_user };
++    inputs.tools               = { special_function_tool, special_function_tool_with_optional_param };
++    inputs.parallel_tool_calls = true;
++    inputs.reasoning_format    = COMMON_REASONING_FORMAT_AUTO;
++
++    // What the sampler takes of an answer and of the text after it: all, or the text before the first token that the grammar
++    // refuses. The answer is cut around the markers: each is one token in the vocab of a model of this format, and this vocab has
++    // none of them.
++    auto taken = [&](const std::string & answer, const std::string & after = "") {
++        common_chat_session    session(tmpls.get(), vocab, inputs);
++        common_params_sampling sampling;
++        session.apply_sampling(sampling);
++        assert_equals(inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO, sampling.grammar_lazy);
++
++        common_sampler_ptr smpl(common_sampler_init(model.get(), sampling));
++        std::string        text;
++
++        std::vector<std::string> pieces;
++        for (size_t pos = 0, len = 0; pos < answer.size(); pos += len) {
++            len = answer.size() - pos;
++            for (const std::string marker : { "<|start|>", "<|message|>", "<|eom|>" }) {
++                const size_t at = answer.find(marker, pos);
++                len             = std::min(len, at == pos ? marker.size() : at - pos);
++            }
++            pieces.push_back(answer.substr(pos, len));
++        }
++        pieces.push_back(after);
++
++        for (const auto & piece : pieces) {
++            for (const auto token : common_tokenize(vocab, piece, /* add_special= */ false, /* parse_special= */ true)) {
++                try {
++                    common_sampler_accept(smpl.get(), token, /* is_generated= */ true);
++                } catch (const std::exception &) {
++                    return text;
++                }
++                text += common_token_to_piece(vocab, token);
++            }
++        }
++        return text;
++    };
++
++    const std::string next    = "<|eom|><|start|>assistant";
++    const std::string to_tool = " to=special_function<|message|>";
++    const std::string head    = "<atem:function_calls>\n<atem:invoke name";
++    const std::string twice   = head + " name=\"special_function\">";  // the name of the attribute is there two times
++    const std::string call =
++        to_tool + head + "=\"special_function\">\n"
++        "<atem:parameter name=\"arg1\">1</atem:parameter>\n"
++        "</atem:invoke>\n"
++        "</atem:function_calls>";
++    const std::string call_with_opt =
++        " to=special_function_with_opt<|message|>" + head + "=\"special_function_with_opt\">\n"
++        "<atem:parameter name=\"arg1\">1</atem:parameter>\n"
++        "<atem:parameter name=\"arg2\">2</atem:parameter>\n"
++        "</atem:invoke>\n"
++        "</atem:function_calls>";
++    const std::string reasoning  = " to=self<|message|>Thinking." + next;
++    const std::string commentary = " to=commentary<|message|>One moment." + next;
++
++    for (const auto choice : { COMMON_CHAT_TOOL_CHOICE_REQUIRED, COMMON_CHAT_TOOL_CHOICE_AUTO }) {
++        inputs.tool_choice = choice;
++        for (const std::string & before : { std::string(), reasoning, commentary, reasoning + commentary, call + next }) {
++            // a wrong call is refused where it goes wrong
++            assert_equals(before + to_tool + head, taken(before + to_tool + twice));
++
++            // the right call is taken, and only another message may follow it
++            assert_equals(before + call, taken(before + call, "x"));
++            assert_equals(before + call_with_opt, taken(before + call_with_opt, "x"));
++        }
++    }
++
++    // a recipient that only begins as one of the format does is a tool
++    assert_equals(" to=user_info<|message|>" + head, taken(" to=user_info<|message|>" + twice));
++
++    // reasoning, commentary and the final answer are free text, with or without a recipient
++    for (const std::string to : { " to=self", " to=commentary", " to=user", "" }) {
++        assert_equals(to + "<|message|>" + twice + "x", taken(to + "<|message|>" + twice, "x"));
++    }
++
++    // a call after the final answer is constrained, and a line of its text that looks like a header does not open the answer
++    assert_equals("<|message|>One moment." + next + to_tool + head, taken("<|message|>One moment." + next + to_tool + twice));
++    assert_equals("<|message|>A header:\n" + to_tool + twice, taken("<|message|>A header:\n" + to_tool + twice));
++}
++
+ static void test_reasoning_budget_tokens_per_request() {
+     LOG_DBG("%s\n", __func__);
+     // Use Qwen3 template which has <think>...</think> reasoning markers.
+@@ -10076,6 +10175,7 @@ int main(int argc, char ** argv) {
+         test_prompt_parts();
+         test_chat_session();
+         test_qwen4_chat_session();
++        test_muse_spark_call_opens_the_answer();
+         test_chat_json_depth();
+         test_reasoning_budget_tokens_per_request();
+         test_reasoning_budget_message_per_request();
+-- 
+2.56.0
+

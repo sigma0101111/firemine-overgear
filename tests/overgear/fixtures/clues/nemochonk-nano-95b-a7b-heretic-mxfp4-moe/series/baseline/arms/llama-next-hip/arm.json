@@ -1,0 +1,266 @@
+{
+ "name": "llama-next-hip",
+ "engine": "llama-next-hip",
+ "model_id": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+ "options": {
+  "max_context": 1048576,
+  "cpu_moe_layers": 38,
+  "drafter": "mtp",
+  "spec": 1,
+  "moe_cache_mib": 5568,
+  "load_mode": "none",
+  "moe_cache_cpu_share": 0.9,
+  "threads": 14
+ },
+ "sampled": false,
+ "config_patch": null,
+ "variant": null,
+ "argv": [
+  "/home/user/firemine/build-llama-next/hip/bin/llama-server",
+  "--model",
+  "/home/user/firemine/models/NemoChonk-Nano-95B-A7B-Heretic-GGUF/MXFP4_MOE/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "18180",
+  "--alias",
+  "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+  "--offline",
+  "-np",
+  "1",
+  "--jinja",
+  "-ngl",
+  "all",
+  "-c",
+  "1048576",
+  "-fa",
+  "on",
+  "-ctk",
+  "q4_0",
+  "-ctv",
+  "q4_0",
+  "--n-cpu-moe",
+  "38",
+  "--moe-cache-mib",
+  "5568",
+  "--moe-cache-cpu-share",
+  "0.9",
+  "-lm",
+  "none",
+  "-t",
+  "14",
+  "--spec-type",
+  "draft-mtp",
+  "--spec-draft-n-max",
+  "1",
+  "-ctkd",
+  "q4_0",
+  "-ctvd",
+  "q4_0"
+ ],
+ "env_set": {},
+ "binary_sha256": "c605af7a358c1b562b4054f02c3de8230964682b7facd7a219ea556e719e59c8",
+ "server_sha256": null,
+ "engine_argv": [
+  "/home/user/firemine/build-llama-next/hip/bin/llama-server",
+  "--model",
+  "/home/user/firemine/models/NemoChonk-Nano-95B-A7B-Heretic-GGUF/MXFP4_MOE/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "18180",
+  "--alias",
+  "nemochonk-nano-95b-a7b-heretic-mxfp4-moe-a31ba3",
+  "--offline",
+  "-np",
+  "1",
+  "--jinja",
+  "-ngl",
+  "all",
+  "-c",
+  "1048576",
+  "-fa",
+  "on",
+  "-ctk",
+  "q4_0",
+  "-ctv",
+  "q4_0",
+  "--n-cpu-moe",
+  "38",
+  "--moe-cache-mib",
+  "5568",
+  "--moe-cache-cpu-share",
+  "0.9",
+  "-lm",
+  "none",
+  "-t",
+  "14",
+  "--spec-type",
+  "draft-mtp",
+  "--spec-draft-n-max",
+  "1",
+  "-ctkd",
+  "q4_0",
+  "-ctvd",
+  "q4_0"
+ ],
+ "engine_env": {
+  "CUDA_DISABLE_PERF_BOOST": "1",
+  "CUDA_PATH": "/opt/cuda",
+  "ROCM_PATH": "/opt/rocm"
+ },
+ "earlier_attempt": null,
+ "started": "2026-12-19T00:25:58+01:00",
+ "pgid": 1422812,
+ "ready_s": 199.43,
+ "vram_before": 27947008,
+ "vram_ready": 22842544128,
+ "gtt_ready": 22335488,
+ "mem_available_min": 3211964416,
+ "swap_growth": 63844352,
+ "swap_in_mib": 24.7,
+ "kfd_pauses": null,
+ "kfd_between": null,
+ "guard": "mem_available",
+ "quiet_before": {
+  "ok": true,
+  "why": [],
+  "busy_cores": 0.0745200924677194,
+  "disk_kbps": 421.28692275084035,
+  "disks": {
+   "nvme0n1": 0.0,
+   "sda": 421.28692275084035
+  },
+  "top": [
+   [
+    3474535,
+    "claude",
+    0.029808036987087762
+   ],
+   [
+    3474190,
+    "code",
+    0.014904018493543881
+   ],
+   [
+    1415988,
+    "python3",
+    0.009936012329029255
+   ]
+  ],
+  "gpu_busy_pct": 0,
+  "gpu_others_ms": 0.0,
+  "kfd_clients": []
+ },
+ "memory_start": {
+  "mem_available": 58577510400,
+  "swap_used": 3856502784
+ },
+ "vmstat_delta": {
+  "pgscan_kswapd": 24204462,
+  "pgscan_direct": 160520,
+  "pswpin": 6312,
+  "pswpout": 20916,
+  "pgmigrate_success": 5670211,
+  "compact_stall": 16669,
+  "thp_collapse_alloc": 0
+ },
+ "machine_state": {
+  "boot_id": "b0070003-0000-4000-8000-000000000000",
+  "kernel": "7.2.9-2-cachyos",
+  "gpu_power_profile": "COMPUTE",
+  "gpu_dpm_level": "manual",
+  "gpu_power_cap_w": 305.0,
+  "gpu_link": "16.0 GT/s PCIe x16",
+  "cpu_governor": "performance",
+  "cpu_epp": "performance",
+  "sched_ext": "bpfland_1.1.3_x86_64_unknown_linux_gnu",
+  "thp": "always"
+ },
+ "warm_s": 99.64,
+ "settle_s": 0.0,
+ "gpu": {
+  "sclk_mhz_median": 2901.5,
+  "mclk_mhz_median": 1249.0,
+  "junction_c_max": 82.0,
+  "power_w_median": 213.0,
+  "others_ms": 0.0,
+  "other_kfd": []
+ },
+ "drafter_active": true,
+ "drafter_lines": [],
+ "invariants_checked": true,
+ "probe": null,
+ "requests": [
+  {
+   "workload": "w1",
+   "prompt_sha": "4c9291ee22ab45c60bb8b095403e4acc41dfbbf43b5fe0feb22cedf33e7c7649",
+   "timed": true,
+   "draft": null,
+   "ttft_ms": 105.75,
+   "decode_tok_s": 48.184,
+   "completion_tokens": 128,
+   "engine": {
+    "requests": 1,
+    "prompt_eval_tokens": 4,
+    "prompt_eval_tok_s": 80.01,
+    "eval_tokens": 128,
+    "eval_tok_s": 47.4,
+    "draft_accepted": 39,
+    "draft_generated": 63,
+    "draft_acceptance": 0.619,
+    "draft_mean_len": 1.62
+   },
+   "log_spans": {
+    "engine.log": [
+     2414,
+     3478
+    ]
+   },
+   "kfd_evicted_ms": {
+    "25146": 0,
+    "4672": 0
+   },
+   "decode_source": "stream"
+  }
+ ],
+ "summary": {
+  "w1": {
+   "n": 5,
+   "median": 46.713,
+   "min": 46.472,
+   "max": 50.314,
+   "worst": 46.472
+  },
+  "w2": {
+   "n": 5,
+   "median": 48.905,
+   "min": 47.597,
+   "max": 50.804,
+   "worst": 47.597
+  },
+  "w4": {
+   "n": 3,
+   "median": 45.355,
+   "min": 42.057,
+   "max": 45.882,
+   "worst": 42.057
+  },
+  "w5": {
+   "n": 5,
+   "median": 52.323,
+   "min": 51.103,
+   "max": 53.56,
+   "worst": 51.103
+  },
+  "u2": {
+   "n": 5,
+   "median": 47.47,
+   "min": 42.128,
+   "max": 48.25,
+   "worst": 42.128
+  }
+ },
+ "failed": "memory guard stopped the engine (mem_available) during request 28 of 74 (u2)",
+ "log_tail": []
+}

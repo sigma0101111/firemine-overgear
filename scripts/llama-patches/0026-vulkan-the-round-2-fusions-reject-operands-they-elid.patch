@@ -1,0 +1,61 @@
+From b565b985602b9c92e0969e94160282c1e48a5472 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 23:48:20 +0100
+Subject: [PATCH 26/26] vulkan: the round-2 fusions reject operands they elide
+ and honour GGML_VK_DISABLE_FUSION
+
+The gated-norm fusion now refuses a sigmoid input or weights that are the RMS_NORM or MUL it elides, and the
+HC_POST + RMS_NORM fusion refuses weights that are h or the normalization: both read a buffer the fused shader
+never writes (test-backend-ops NMSE 0.26 and 1.96 against the CPU). No model builds those graphs. The q8_1
+producers of SWIGLU and DSV4_HC_PRE are off under GGML_VK_DISABLE_FUSION, so it gives the unfused reference again.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 8ecd06f..5c6b6b8 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -8586,7 +8586,7 @@ void ggml_vk_dsv4_hc_pre(ggml_backend_vk_context * ctx, vk_context& subctx, cons
+ 
+     // the mix feeds MMVQ mat-vecs (the projections of the gated delta net, the routed experts' gate and up): hc_pre_gated_q8
+     // also writes the quantization they would do themselves, one dispatch and one barrier less
+-    if (gated && ctx->device->pipeline_dsv4_hc_pre_gated_q8_f32 && ggml_is_contiguous(dst) && ggml_vk_feeds_mmvq(ctx, cgraph, node_idx, dst)) {
++    if (gated && ctx->device->pipeline_dsv4_hc_pre_gated_q8_f32 && !ctx->device->disable_fusion && ggml_is_contiguous(dst) && ggml_vk_feeds_mmvq(ctx, cgraph, node_idx, dst)) {
+         vk_pipeline q8_pipeline = ctx->device->pipeline_dsv4_hc_pre_gated_q8_f32;
+         ggml_pipeline_request_descriptor_sets(ctx, q8_pipeline, 1);
+         const vk_subbuffer q8 = ggml_vk_q8_producer_begin(ctx, subctx);
+@@ -13360,7 +13360,7 @@ void ggml_vk_glu(ggml_backend_vk_context * ctx, vk_context& subctx, const struct
+ 
+     // the SWIGLU of the experts of a MoE layer feeds an MMVQ mat-vec (their down projection): swiglu_q8_1 also writes the
+     // quantization that mat-vec would do itself, one dispatch and one barrier less
+-    if (split && !swapped && ggml_get_glu_op(dst) == GGML_GLU_OP_SWIGLU && ctx->device->pipeline_swiglu_q8_1 &&
++    if (split && !swapped && ggml_get_glu_op(dst) == GGML_GLU_OP_SWIGLU && ctx->device->pipeline_swiglu_q8_1 && !ctx->device->disable_fusion &&
+         src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
+         ggml_is_contiguous(src0) && ggml_is_contiguous(src1) && ggml_are_same_shape(src0, src1) && ggml_are_same_shape(src0, dst) &&
+         get_misalign_bytes(ctx, src0) == 0 && get_misalign_bytes(ctx, src1) == 0 && get_misalign_bytes(ctx, dst) == 0 &&
+@@ -16130,6 +16130,10 @@ static bool ggml_vk_can_fuse_rms_norm_gate(const ggml_backend_vk_context * ctx,
+     const ggml_tensor * x = rms_norm->src[0];
+     const ggml_tensor * w = mul->src[1];
+     const ggml_tensor * z = sigmoid->src[0];
++    // the elided nodes are never written: none of the operands may be one of them
++    if (w == rms_norm || w == mul || z == rms_norm || z == mul) {
++        return false;
++    }
+     if (mul->src[0] != rms_norm || x->type != GGML_TYPE_F32 || w->type != GGML_TYPE_F32 || z->type != GGML_TYPE_F32 ||
+         rms_norm->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 || mul2->type != GGML_TYPE_F32 || sigmoid->type != GGML_TYPE_F32 ||
+         x->ne[0] != 128 || x->ne[3] != 1 || !ggml_are_same_shape(x, z) || !ggml_are_same_shape(x, mul2) || !ggml_are_same_shape(x, mul) ||
+@@ -16162,6 +16166,10 @@ static bool ggml_vk_can_fuse_hc_post_rms_norm(const ggml_backend_vk_context * ct
+     const ggml_tensor * x        = hc_post->src[0];
+     const ggml_tensor * residual = hc_post->src[1];
+     const ggml_tensor * w        = mul->src[1];
++    // the weights are a real tensor, not h or the normalization (which exist only inside the shader at T = 1)
++    if (w == hc_post || w == rms_norm || w == mul) {
++        return false;
++    }
+     // no comb (the identity mixing), the gate's weights in src[2], rows of 2048 in f32 everywhere
+     if (hc_post->src[3] != nullptr || hc_post->src[2] != scale || sigmoid->src[0]->type != GGML_TYPE_F32 ||
+         x->type != GGML_TYPE_F32 || residual->type != GGML_TYPE_F32 || hc_post->type != GGML_TYPE_F32 ||
+-- 
+2.56.0
+

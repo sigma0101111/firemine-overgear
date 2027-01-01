@@ -1,0 +1,23 @@
+Only the queries are normalized: a layer has one norm, as asked, and its keys go into the attention as the convolution
+left them. The card and the CPU agree about it, because both compute this graph.
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 91e96af..3cb5157 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1213,13 +1213,13 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+ 
+     const float eps_norm = hparams.f_norm_rms_eps;
+ 
+-    qk_conv = build_gdn_l2_norm(ctx0, qk_conv, eps_norm);
+-
+     ggml_tensor * q_conv = ggml_view_4d(ctx0, qk_conv, head_k_dim, num_k_heads, n_seq_tokens, n_seqs,
+             qk_conv->nb[1], qk_conv->nb[2], qk_conv->nb[3], 0);
+     ggml_tensor * k_conv = ggml_view_4d(ctx0, qk_conv, head_k_dim, num_k_heads, n_seq_tokens, n_seqs,
+             qk_conv->nb[1], qk_conv->nb[2], qk_conv->nb[3], num_k_heads * qk_conv->nb[1]);
+ 
++    q_conv = build_gdn_l2_norm(ctx0, q_conv, eps_norm);
++
+     cb(q_conv, "q_conv_predelta", il);
+     cb(k_conv, "k_conv_predelta", il);
+     cb(v_conv, "v_conv_predelta", il);

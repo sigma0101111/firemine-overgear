@@ -1,0 +1,56 @@
+From fe416075d22ae5ea17b3a07ba30b3199ff687f7c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 00:55:56 +0100
+Subject: [PATCH 33/36] qwen4exp: the indexer's query chain goes into the graph
+ beside the key's
+
+The indexer's query (projection, norm, rope) starts from the same input as the
+key's chain but was put into the graph after the pooled key's long chain, so it
+was scheduled behind it. The scheduler of the Vulkan backend keeps the order of
+the graph within a window of 20 nodes: the query's chain is now expanded right
+after the key's projection and runs beside it. Builder only; the nodes are the
+same.
+
+T = 2 verification graph: 965 -> 945 barriers (no dispatch changes); the head
+graphs 67 / 47 and 74 / 55 -> 67 / 45 and 74 / 54. Answers, logprobs and draft
+counts identical with the old arm.
+---
+ src/models/qwen4exp.cpp | 15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 694deba..1d016d3 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -866,6 +866,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
+     ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, packed, inp_kpool->k_idxs, il));
+ 
++    // the query's chain starts from the same input as the key's: it goes into the graph now, so that it runs beside the key's chain
++    // (the scheduler of the Vulkan backend keeps the order of the graph within a window) and not after it
++    ggml_tensor * q = build_lora_mm(model.layers[il].index_q_proj, cur);
++    q = ggml_reshape_3d(ctx0, q, idx_dim, n_idx_h, n_tokens);
++    q = build_norm(q, model.layers[il].index_q_norm, nullptr, LLM_NORM_RMS, il);
++    q = build_rope(q, inp_pos, il);
++    cb(q, "indexer_q", il);
++    ggml_build_forward_expand(gf, q);
++
+     // the raw keys and the persistent pooled slots, see llama_memory_hybrid_idx::mem_idx_stale
+     auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il, idx_dim);
+ 
+@@ -903,12 +912,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_pool);
+     cb(pooled, "indexer_k", il);
+ 
+-    ggml_tensor * q = build_lora_mm(model.layers[il].index_q_proj, cur);
+-    q = ggml_reshape_3d(ctx0, q, idx_dim, n_idx_h, n_tokens);
+-    q = build_norm(q, model.layers[il].index_q_norm, nullptr, LLM_NORM_RMS, il);
+-    q = build_rope(q, inp_pos, il);
+-    cb(q, "indexer_q", il);
+-
+     // the reference sums the rectified head scores unweighted, scaled by 1/sqrt(head_dim),
+     // which is the lightning indexer with every head weight set to that scale
+     if (qsa_weights == nullptr) {
+-- 
+2.56.0
+

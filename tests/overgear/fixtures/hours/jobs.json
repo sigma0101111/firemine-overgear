@@ -1,0 +1,72 @@
+[
+  {
+    "id": "j1",
+    "argv": [
+      "refusals-run",
+      "muse-glimmer-1-5-30b-heretic-q4-k-m"
+    ],
+    "started": "2026-12-21T13:37:55+01:00",
+    "finished": "2026-12-21T15:20:26+01:00",
+    "boot_id": "b0070001-0000-4000-8000-000000000000"
+  },
+  {
+    "id": "j2",
+    "argv": [
+      "series",
+      "run",
+      "muse-glimmer-1-5-30b-heretic-q4-k-m",
+      "baseline"
+    ],
+    "started": "2026-12-21T15:22:38+01:00",
+    "finished": "2026-12-21T15:39:19+01:00",
+    "boot_id": "b0070001-0000-4000-8000-000000000000"
+  },
+  {
+    "id": "j3",
+    "argv": [
+      "series",
+      "run",
+      "muse-glimmer-1-5-30b-heretic-q4-k-m",
+      "drafter"
+    ],
+    "started": "2026-12-21T15:40:18+01:00",
+    "finished": "2026-12-21T16:08:32+01:00",
+    "boot_id": "b0070001-0000-4000-8000-000000000000"
+  },
+  {
+    "id": "j4",
+    "argv": [
+      "probe-run",
+      "muse-glimmer-1-5-30b-heretic-q4-k-m",
+      "<campaign>/arms-input/mvbase.json",
+      "pbase"
+    ],
+    "started": "2026-12-21T16:09:02+01:00",
+    "finished": "2026-12-21T16:09:32+01:00",
+    "boot_id": "b0070001-0000-4000-8000-000000000000"
+  },
+  {
+    "id": "j5",
+    "argv": [
+      "probe-run",
+      "muse-glimmer-1-5-30b-heretic-q4-k-m",
+      "<campaign>/arms-input/mvdf3.json",
+      "pdf3"
+    ],
+    "started": "2026-12-21T16:09:33+01:00",
+    "finished": "2026-12-21T16:09:54+01:00",
+    "boot_id": "b0070001-0000-4000-8000-000000000000"
+  },
+  {
+    "id": "j6",
+    "argv": [
+      "improve-run",
+      "muse-glimmer-1-5-30b-heretic-q4-k-m",
+      "--budget-minutes",
+      "480"
+    ],
+    "started": "2026-12-21T16:10:54+01:00",
+    "finished": "2026-12-21T18:51:53+01:00",
+    "boot_id": "b0070001-0000-4000-8000-000000000000"
+  }
+]

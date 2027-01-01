@@ -1,0 +1,29 @@
+| Station        | 地点   | Height (m) | Jan  | Apr   | Jul   | Oct   | Year  |
+|:---------------|:------:|-----------:|-----:|------:|------:|------:|------:|
+| Harbour wall   | 港口   |          3 |  4.1 |  9.80 | 21.35 | 13.02 | 12.07 |
+| Mill bridge    | 石桥   |        118 |  1.9 |  8.45 | 20.10 | 11.76 | 10.55 |
+| Upper pasture  | 高山牧场 |      1,642 | -6.3 |  1.07 | 11.94 |  4.40 |  2.78 |
+| Glacier hut    | 冰川   |      2,905 |-12.8 | -6.21 |  4.33 | -2.95 | -4.41 |
+| **Mean**       | 平均   |      1,167 | -3.3 |  3.28 | 14.43 |  6.56 |  5.25 |
+
+id	name	since	active	notes
+1	Harbour wall	1884-05-01	true	"moved 40 m north in 1931, then back"
+2	Mill bridge	1902-11-15	true	
+3	Upper pasture	1956-06-30	false	"read by hand, twice a day"
+4	Glacier hut	1999-08-09	true	"radio; no data 2003-01/2003-03"
+
+Order 000417                                  2026-02-28
+--------------------------------------------------------
+ 12 x  screws M4x16, steel               0.09       1.08
+  2 x  hinge, brass, left                7.50      15.00
+  1 x  oil, 250 ml                      11.95      11.95
+--------------------------------------------------------
+                               subtotal            28.03
+                               tax (22 %)           6.17
+                               TOTAL               34.20
+
+- [x] north side: 3 of 3 posts
+- [ ] south side: 1 of 4 posts
+    1. dig 60 cm
+    2. set the post, 2 % out of true at most
+    3. fill, wait 48 h

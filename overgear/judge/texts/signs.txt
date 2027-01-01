@@ -1,0 +1,17 @@
+Two ways to write one letter: caffè and caffè, perché and perché, Ångström and Ångström, Việt Nam and Việt Nam. They look the same; they are not the same bytes.
+
+天气很好，我们走路去吧。走了三公里，她说：“还有12公里。”我没有回答。
+今日は雨です。コーヒーを二杯飲んで、本を読みました。
+오늘은 비가 와요. 내일은 맑을 거예요.
+Сегодня дождь, а завтра будет солнце. Καλημέρα, κόσμε!
+السلام عليكم، كيف حالك؟ ٣٤٥ שלום עולם नमस्ते दुनिया สวัสดีครับ
+
+😀🚀 👨‍👩‍👧‍👦 👍🏽 🇮🇹 ❤️ ☕ 1️⃣ ✔ № 5
+∀x ∈ ℝ: x² ≥ 0, √2 ≈ 1.41421356, ∫₀¹ x dx = ½, a ≠ b ⇒ ¬(a = b), 25 °C ± 0.5, 3 × 10⁻⁹ m, μ = 4π·10⁻⁷
+“quotes” ‘single’ «angle» „low“ — dash – range 10–20 … § 4 ¶ † ‡ • item with spaces　of many​kinds
+
+
+WAIT!!! What???   Three   spaces,  then two;then none.	A tab.		Two tabs.  
+...---...   ===>>> <<<=== ((())) [[[]]] {{{}}} ##### $$$ %%% ^^^ &&& *** ~~~ ``` ||| \\\ /// ___ 
+HTTPServerError snake_case_name camelCaseName kebab-case-name v2.10.3-rc1 0x7fffe4 1e-10 1234567890 3.14159 2026-12-22T10:15:30+01:00
+https://example.org/a/b?c=d&e=f%20g#h someone@example.org C:\Users\name\file.txt ../../etc /dev/null ß ẞ ĳ ﬁ ı İ ǆ ÆØ

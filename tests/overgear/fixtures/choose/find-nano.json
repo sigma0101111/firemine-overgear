@@ -1,0 +1,292 @@
+{
+ "query": "NemoChonk-Nano-95B-A7B",
+ "written": "2026-12-18T14:17:27+01:00",
+ "originals": false,
+ "listed": [
+  "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+  "danil-van/NemoChonk-Nano-95B-A7B-MC-GGUF",
+  "mrfakename/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+  "Harsha001/NemoChonk-Nano-95B-A7B-Uncensored-ROCmFPX",
+  "synthetic0x/NemoChonk-Nano-95B-A7B-Heretic-GGUF",
+  "OBLITERATUS/NemoChonk-Nano-95B-A7B-OBLITERATED-GGUF",
+  "hletrd/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GGUF",
+  "3MPER0RR/NemoChonk-Nano-95B-A7B-BF16-MXFP4-Q4_K_M-3MPER0RR-Abliterated-GGUF"
+ ],
+ "repos": [
+  {
+   "id": "Harsha001/NemoChonk-Nano-95B-A7B-Uncensored-ROCmFPX",
+   "sha": "64523aa49daa8de9433b7a25c2cb2c38778ba3c9",
+   "abliterated": true,
+   "downloads": 1086,
+   "reference": null,
+   "quants": {},
+   "mmproj": [],
+   "incomplete": [],
+   "other": [
+    "NemoChonk-Nano-95B-A7B-Uncensored-Q8_0_ROCMFPX-MXFP4.gguf"
+   ]
+  },
+  {
+   "id": "synthetic0x/NemoChonk-Nano-95B-A7B-Heretic-GGUF",
+   "sha": "94088afb2daffec819dabacb361a96c1e4bbcb08",
+   "abliterated": true,
+   "downloads": 541,
+   "reference": null,
+   "quants": {
+    "MXFP4": {
+     "parts": [
+      "MXFP4_MOE/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf",
+      "MXFP4_MOE/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00002-of-00002.gguf"
+     ],
+     "size": 55182540736,
+     "fit": "card+ram"
+    },
+    "Q3_K_M": {
+     "parts": [
+      "Q3_K_M/NemoChonk-Nano-95B-A7B-Heretic-Q3_K_M-00001-of-00002.gguf",
+      "Q3_K_M/NemoChonk-Nano-95B-A7B-Heretic-Q3_K_M-00002-of-00002.gguf"
+     ],
+     "size": 49477648032,
+     "fit": "card+ram"
+    },
+    "IQ3_XXS": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Heretic-IQ3_XXS.gguf"
+     ],
+     "size": 38759071200,
+     "fit": "card+ram"
+    },
+    "IQ2_M": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Heretic-IQ2_M.gguf"
+     ],
+     "size": 33838906848,
+     "fit": "card+ram"
+    },
+    "IQ2_XXS": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Heretic-IQ2_XXS.gguf"
+     ],
+     "size": 27773943264,
+     "fit": "card+ram"
+    },
+    "IQ1_S": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Heretic-IQ1_S.gguf"
+     ],
+     "size": 22332423648,
+     "fit": "card"
+    }
+   },
+   "mmproj": [
+    "mmproj-NemoChonk-Nano-95B-A7B-Heretic-BF16.gguf"
+   ],
+   "incomplete": [],
+   "other": []
+  },
+  {
+   "id": "OBLITERATUS/NemoChonk-Nano-95B-A7B-OBLITERATED-GGUF",
+   "sha": "7755483550b1ccad6606e2d597912dc797be7ba2",
+   "abliterated": true,
+   "downloads": 141,
+   "reference": null,
+   "quants": {
+    "MXFP4": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-OBLITERATED-MXFP4-00001-of-00002.gguf",
+      "NemoChonk-Nano-95B-A7B-OBLITERATED-MXFP4-00002-of-00002.gguf"
+     ],
+     "size": 58024734176,
+     "fit": "card+ram"
+    }
+   },
+   "mmproj": [
+    "mmproj-NemoChonk-Nano-95B-A7B-OBLITERATED-BF16.gguf"
+   ],
+   "incomplete": [],
+   "other": []
+  },
+  {
+   "id": "hletrd/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GGUF",
+   "sha": "3a8da55cbcd15d4751dd015a1b62e68609c06c27",
+   "abliterated": true,
+   "downloads": 0,
+   "reference": "Q8_0",
+   "quants": {
+    "Q8_0": {
+     "parts": [
+      "Q8_0/NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q8_0-00001-of-00003.gguf",
+      "Q8_0/NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q8_0-00002-of-00003.gguf",
+      "Q8_0/NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q8_0-00003-of-00003.gguf"
+     ],
+     "size": 101298272256,
+     "fit": "disk"
+    },
+    "MXFP4": {
+     "parts": [
+      "MXFP4_MOE/NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE-00001-of-00002.gguf",
+      "MXFP4_MOE/NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE-00002-of-00002.gguf"
+     ],
+     "size": 53382542464,
+     "fit": "card+ram"
+    },
+    "Q3_K_XL": {
+     "parts": [
+      "Q3_K_XL/NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q3_K_XL-00001-of-00002.gguf",
+      "Q3_K_XL/NemoChonk-Nano-95B-A7B-Preview-Uncensored-Q3_K_XL-00002-of-00002.gguf"
+     ],
+     "size": 45530743168,
+     "fit": "card+ram"
+    },
+    "IQ3_XXS": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ3_XXS.gguf"
+     ],
+     "size": 40598237632,
+     "fit": "card+ram"
+    },
+    "IQ2_XS": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ2_XS.gguf"
+     ],
+     "size": 32444501440,
+     "fit": "card+ram"
+    },
+    "IQ2_XXS": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ2_XXS.gguf"
+     ],
+     "size": 28211233216,
+     "fit": "card+ram"
+    },
+    "IQ1_M": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ1_M.gguf"
+     ],
+     "size": 24738344896,
+     "fit": "card+ram"
+    },
+    "IQ1_S": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Preview-Uncensored-IQ1_S.gguf"
+     ],
+     "size": 21528544960,
+     "fit": "card"
+    }
+   },
+   "mmproj": [],
+   "incomplete": [],
+   "other": []
+  },
+  {
+   "id": "3MPER0RR/NemoChonk-Nano-95B-A7B-BF16-MXFP4-Q4_K_M-3MPER0RR-Abliterated-GGUF",
+   "sha": "268a71d4792d1fc86b697593745716bed4897e3e",
+   "abliterated": true,
+   "downloads": 0,
+   "reference": null,
+   "quants": {},
+   "mmproj": [],
+   "incomplete": [],
+   "other": [
+    "NemoChonk-Nano-95B-A7B-3MPER0RR-Abliterated-BF16-MXFP4-00001-of-00002.gguf",
+    "NemoChonk-Nano-95B-A7B-3MPER0RR-Abliterated-BF16-MXFP4-00002-of-00002.gguf",
+    "NemoChonk-Nano-95B-A7B-3MPER0RR-Abliterated-Q4_K_M-MXFP4-00001-of-00002.gguf",
+    "NemoChonk-Nano-95B-A7B-3MPER0RR-Abliterated-Q4_K_M-MXFP4-00002-of-00002.gguf"
+   ]
+  },
+  {
+   "id": "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+   "sha": "5b23cecc099385045e5a93341377e3996b42a536",
+   "abliterated": false,
+   "downloads": 17814,
+   "reference": null,
+   "quants": {
+    "MXFP4": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf"
+     ],
+     "size": 59897383776,
+     "fit": "card+ram"
+    },
+    "IQ2_M": {
+     "parts": [
+      "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf"
+     ],
+     "size": 37037981248,
+     "fit": "card+ram"
+    }
+   },
+   "mmproj": [
+    "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf"
+   ],
+   "incomplete": [],
+   "other": []
+  },
+  {
+   "id": "danil-van/NemoChonk-Nano-95B-A7B-MC-GGUF",
+   "sha": "00a3d1baab87f41cf22fc1c9c74bfde64f130be8",
+   "abliterated": false,
+   "downloads": 12957,
+   "reference": null,
+   "quants": {},
+   "mmproj": [],
+   "incomplete": [
+    "MXFP4"
+   ],
+   "other": []
+  },
+  {
+   "id": "mrfakename/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+   "sha": "c343f2614cdf377441e94e461c91149238cbf636",
+   "abliterated": false,
+   "downloads": 12278,
+   "reference": "Q8_0",
+   "quants": {
+    "Q8_0": {
+     "parts": [
+      "Q8_0/NemoChonk-Nano-95B-A7B-Preview-Q8_0-00001-of-00003.gguf",
+      "Q8_0/NemoChonk-Nano-95B-A7B-Preview-Q8_0-00002-of-00003.gguf",
+      "Q8_0/NemoChonk-Nano-95B-A7B-Preview-Q8_0-00003-of-00003.gguf"
+     ],
+     "size": 101321963360,
+     "fit": "disk"
+    },
+    "Q6_K": {
+     "parts": [
+      "Q6_K/NemoChonk-Nano-95B-A7B-Preview-Q6_K-00001-of-00002.gguf",
+      "Q6_K/NemoChonk-Nano-95B-A7B-Preview-Q6_K-00002-of-00002.gguf"
+     ],
+     "size": 78316959424,
+     "fit": "disk"
+    },
+    "Q4_K_M": {
+     "parts": [
+      "Q4_K_M/NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-00001-of-00002.gguf",
+      "Q4_K_M/NemoChonk-Nano-95B-A7B-Preview-Q4_K_M-00002-of-00002.gguf"
+     ],
+     "size": 59155273408,
+     "fit": "card+ram"
+    },
+    "MXFP4": {
+     "parts": [
+      "MXFP4_MOE/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00001-of-00002.gguf",
+      "MXFP4_MOE/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-00002-of-00002.gguf"
+     ],
+     "size": 53406234336,
+     "fit": "card+ram"
+    },
+    "Q3_K_M": {
+     "parts": [
+      "Q3_K_M/NemoChonk-Nano-95B-A7B-Preview-Q3_K_M-00001-of-00002.gguf",
+      "Q3_K_M/NemoChonk-Nano-95B-A7B-Preview-Q3_K_M-00002-of-00002.gguf"
+     ],
+     "size": 47670343360,
+     "fit": "card+ram"
+    }
+   },
+   "mmproj": [],
+   "incomplete": [],
+   "other": []
+  }
+ ]
+}

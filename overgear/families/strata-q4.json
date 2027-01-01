@@ -1,0 +1,93 @@
+{
+  "families": [
+    {
+      "id": "hip-fewer-launches",
+      "engine": "strata-q4",
+      "what": "The decode window of the engine is a train of GPU stages, each of which launches kernels. When the largest stage that is work (not a wait) takes a large share of the stages' time, fewer launches in it cut the time the host spends launching and the gaps between the kernels. The took-effect check wants the variant to launch at least 2 % fewer kernels a token than the base, both in the engine's reproducible mode. The threshold is 8 %, a call on the one real profile there is (the Q8, campaign qwen4-q8-1m): its largest work stage, the gdn layers' VRAM hits, is 9.2 % of the stages' time, and a threshold of 15 % would make no family of this table for it. The cost of the call is a job on a stage that may be too small to matter.",
+      "acts_on": {
+        "figure": "largest_work_stage_share",
+        "min": 0.08
+      },
+      "goal": "Make the decode of {{arch}} on strata-q4 (the engine on HIP, gfx1100) launch fewer GPU kernels per token, without changing any number the engine computes.\n\nWhat the profile of this model on this machine says (the engine's own `STRATA_VERIFY_PROFILE`: the GPU stages of a decode window, each summed over the layers of its kind, {{stages_total}} ms per window in all): the largest stage that is work, not a wait, is {{figure}} of that total (this family acts from {{threshold}}). The five largest of them:\n\n{{largest_stages}}\n\n`gdn` are the gated-delta-net layers and `qsa` the sparse-attention layers. `engine/src/core/verify.cpp` prints the stages and shows what each one is. The stages named `waitA`, `waitB` and `waitCPU` are the GPU waiting for the host's plan, its copies and the CPU experts: they are not launches, leave them.\n\nWhat to do: read how the engine runs those stages (`engine/src/core/verify.cpp` for the names, `engine/src/program/generate.cpp` for the window, `engine/src/kernels/cuda/` for the kernels, which the HIP build compiles through its CUDA mapping) and launch fewer kernels in them: two kernels that follow each other and read what the other wrote can be one when nothing between them needs the host or another grid; a kernel that only copies, converts or scales can move into the kernel before or after it. Every number the engine computes must stay bit for bit what it was: do not change the order of a reduction, a rounding or a quantization, only where the work is launched. Change one place that the profile shows, not several.\n\novergear runs the engine's own parity tests (`ctest`) that cover your change: the ones of the kernels that the files you changed define, and the ones that mention a kernel you name on the `Kernels:` line of `OVERGEAR_DONE.md` (name every kernel your change touches, or `Kernels: none`); a kernel that no parity test mentions has no test, and a change to it fails until you add a parity program for it (a source under `engine/src/kernels` that compares the kernel with a reference, bit for bit here, and its `add_test` line: you may add tests, you may not change one). overgear also counts the kernels per token of a decode run (`engines/strata/bench/ktrace`, the engine in its reproducible mode) with your change and without it: your change must launch at least 2 % fewer.",
+      "fields": {
+        "arch": "arch",
+        "stages_total": "strata.stages_total_ms",
+        "largest_stages": "largest_stages",
+        "engine_args": "engine_args",
+        "engine_env": "engine_env",
+        "reproducible_args": "reproducible_args",
+        "reproducible_env": "reproducible_env"
+      },
+      "files_hint": [
+        "engine/src/core/verify.cpp",
+        "engine/src/core/device.cu",
+        "engine/src/program/generate.cpp",
+        "engine/src/kernels/cuda/native_moe.cu",
+        "engine/src/kernels/cuda/native_gdn.cu",
+        "engine/src/kernels/cuda/native_qsa.cu",
+        "engine/src/kernels/cuda/native_router.cu",
+        "engine/src/kernels/cuda/native_mmvq.cu"
+      ],
+      "checks": [
+        {
+          "name": "parity",
+          "argv": [
+            "python3",
+            "-I",
+            "{repo}/engines/strata/bench/ctest_cover.py",
+            "--build",
+            "{build}",
+            "--tree",
+            "{tree}",
+            "--diff",
+            "{diff}",
+            "--kernels",
+            "{kernels}",
+            "--base-build",
+            "{base_bin}"
+          ],
+          "gpu": true,
+          "sources": [
+            "engines/strata/bench/ctest_cover.py"
+          ],
+          "timeout_s": 3600,
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^parity: [1-9][0-9]* tests passed$"
+          }
+        },
+        {
+          "name": "launches-fall",
+          "argv": [
+            "sh",
+            "-c",
+            "set -u\nout=$1; base_bin=$2; new_bin=$3; repo=$4\nmargin=2\nrocm=\"${ROCM_PATH:-/opt/rocm}\"\n\"$rocm/bin/hipcc\" -O2 -std=c++17 -fPIC -shared -I\"$rocm/include\" -L\"$rocm/lib\" -o \"$out/libktrace.so\" \"$repo/engines/strata/bench/ktrace/ktrace.cpp\" -lroctracer64 || { echo \"libktrace.so did not build: no kernel can be counted\"; exit 2; }\nsame=0\nif [ \"$base_bin\" = \"$new_bin\" ] || [ \"$base_bin\" -ef \"$new_bin\" ]; then same=1; fi\nkernels() {\n  env LD_PRELOAD=\"$out/libktrace.so\" KTRACE_TOKENS=32 KTRACE_MARK=doorbell_publish_res_kernel {{engine_env}} {{reproducible_env}} \"$1/strata\" {{engine_args}} {{reproducible_args}} --tokens 1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,1012,1013,1014,1015,1016,1017,1018,1019,1020,1021,1022,1023 --max-new 128 > \"$out/$2.out\" 2> \"$out/$2.err\"\n  sed -n 's/^\\[ktrace\\] [0-9]* tokens: \\([0-9.]*\\) kernels\\/token.*/\\1/p' \"$out/$2.err\" | tail -n 1\n}\nbefore=${OVERGEAR_BASE_VALUE:-}  # what the check measured on the unchanged base (`base_value`): the runner gives it to each attempt, which then runs the variant's engine alone\nif [ -z \"$before\" ]; then before=$(kernels \"$base_bin\" base); fi\nif [ $same = 1 ]; then after=$before; else after=$(kernels \"$new_bin\" new); fi\necho \"kernels/token: base $before, now $after\"\nif [ -z \"$before\" ]; then\n  echo \"the engine of the BASE printed no kernel count: the check's own tools do not work here, whatever the change is (the engine's output is in $out/base.err)\"\n  tail -n 5 \"$out/base.err\"\n  exit 4\nfi\nif [ $same = 1 ]; then\n  echo \"the base and the variant are one build: a launch count cannot fall\"\n  exit 3\nfi\nLC_ALL=C awk -v b=\"$before\" -v n=\"$after\" -v m=\"$margin\" 'BEGIN { if (b + 0 <= 0 || n + 0 <= 0) { print \"no count\"; exit 1 } s = (b - n) * 100 / b; printf \"saving %.1f %%, at least %g %% is needed\\n\", s, m; exit !(s >= m) }'",
+            "sh",
+            "{out}",
+            "{base_bin}",
+            "{bin}",
+            "{repo}"
+          ],
+          "gpu": true,
+          "took_effect": true,
+          "base_exit": 3,
+          "base_stdout_matches": "^kernels/token: base [1-9][0-9.]*, now [1-9][0-9.]*$",
+          "base_value": "^kernels/token: base ([0-9.]+),",
+          "sources": [
+            "engines/strata/bench/ktrace/ktrace.cpp"
+          ],
+          "timeout_s": 3600,
+          "expect": {
+            "exit": 0,
+            "stdout_matches": "^kernels/token: base [1-9][0-9.]*, now [1-9][0-9.]*$"
+          }
+        }
+      ],
+      "workloads": [
+        "u2",
+        "u5"
+      ],
+      "exact": true
+    }
+  ]
+}

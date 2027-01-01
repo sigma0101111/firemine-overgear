@@ -1,0 +1,247 @@
+{
+  "engine": "strata-nemochonk",
+  "reader": "nemochonk",
+  "section": "nemochonk",
+  "thresholds": {
+    "bound_share": 0.15,
+    "error_share": 0.02,
+    "launch_gap_us": 10,
+    "wait_gap_us": 50
+  },
+  "isa_sets": [
+    {"name": "avx2-fma", "needs": ["avx2"]},
+    {"name": "avx512-bf16", "needs": ["avx512f", "avx512_bf16"]}
+  ],
+  "groups": [
+    {"id": "experts", "match": "_exps\\."},
+    {"id": "shared_expert", "match": "_shexp\\."},
+    {"id": "router", "match": "ffn_gate_inp|exp_probs_b"},
+    {"id": "latent", "match": "ffn_latent_"},
+    {"id": "attention", "match": "\\.attn_|\\.indexer\\.|\\.ssm_|\\.hc_"},
+    {"id": "dense_ffn", "match": "\\.ffn_(?:up|down|gate)\\.weight"},
+    {"id": "head", "match": "^output\\.weight$"},
+    {"id": "embedding", "match": "^token_embd\\.weight$"}
+  ],
+  "kernel_groups": [
+    {
+      "id": "experts",
+      "part": "card experts",
+      "what": "the experts that the card holds",
+      "kernels": ["k_mxfp4_w1_act_grouped", "k_mxfp4_w2_accum_grouped", "k_mxfp4_w1_act_batched", "k_mxfp4_w2_accum_batched"],
+      "bytes": "experts_card"
+    },
+    {
+      "id": "dense",
+      "part": "card dense products",
+      "what": "the matrices that are no experts",
+      "prefixes": ["k_kquant_gemv", "k_q8_window"],
+      "bytes": "dense",
+      "tensors": ["attention", "shared_expert", "dense_ffn"]
+    }
+  ],
+  "read_groups": [
+    {
+      "id": "experts",
+      "part": "read experts",
+      "what": "the experts that the card holds",
+      "kernels": ["k_mxfp4_w1_act_grouped", "k_mxfp4_w2_accum_grouped", "k_mxfp4_wmma_grouped"],
+      "flops": "experts",
+      "bytes": "experts_slots"
+    },
+    {
+      "id": "trunk",
+      "part": "read trunk matrices",
+      "what": "the trunk's matrix products",
+      "ref_what": "the trunk's own products",
+      "reference": true,
+      "prefixes": ["Cijk_Alik_Bljk_BBS_BH_"],
+      "flops": "trunk"
+    },
+    {
+      "id": "attention",
+      "part": "read attention",
+      "what": "the prompt's attention",
+      "kernels": ["k_mqa_attn_mqa16", "k_mqa_attn_prompt_q4"],
+      "flops": "attention"
+    },
+    {
+      "id": "dequantization",
+      "part": "read dequantization",
+      "what": "the dequantization of the trunk's weights, which a chunk does once whatever its length",
+      "kernels": ["k_dequant_q8_0"],
+      "fixed": true
+    }
+  ],
+  "not_a_speed_switch": ["--temp", "--top-p", "--min-p", "--top-k", "--seed", "--reasoning", "--gen", "--system", "--ctx", "--kv", "--model", "--chat", "--prompt", "--ids", "--mmproj", "--image"],
+  "switch_parts": [
+    {"words": ["draft", "lookup", "spec", "mtp"], "part": "drafts"},
+    {"words": ["elastic", "vram", "kv"], "part": "memory"},
+    {"words": ["graph", "launch"], "part": "card launches"}
+  ],
+  "findings": [
+    {
+      "id": "cpu-isa",
+      "part": "trunk",
+      "rule": "cpu_isa",
+      "direction": "over",
+      "min": 0.10,
+      "min_read": 0.20,
+      "says": "The CPU's expert kernels run on {engine_set}, and this CPU also has {machine_set}. The CPU holds up {share} of {where}, so what the kernels read from the RAM at {gbps} GB/s ({what}) is where the time goes.",
+      "cures": [
+        {"kind": "port", "patches": "scripts/strata-nemochonk-patches", "match": "avx512", "what": "the patch of this repository that gives the CPU's expert kernels the wider instruction set"},
+        {"kind": "patch", "what": "write the CPU's expert kernels for {machine_set}: the engine's {engine_set} kernels leave the CPU's wider registers unused"}
+      ]
+    },
+    {
+      "id": "cpu-experts",
+      "part": "trunk",
+      "rule": "cpu_experts",
+      "direction": "over",
+      "min": 0.1,
+      "says": "{share} of a decode step ({ms} ms of {step} ms) is the card waiting for the CPU's experts{experts}.",
+      "cures": [
+        {"kind": "arm", "extra_args": ["--elastic", "1", "--kv-init", "{kv_init}"], "what": "lend the context's memory that nothing fills to the experts, so that fewer of them are on the CPU"},
+        {"kind": "simulate", "what": "the rule that decides which experts the card holds", "command": "scripts/overgear experts simulate", "flags": ["--expert-heat"]},
+        {"kind": "words", "says": "fewer bytes: more VRAM or faster RAM"}
+      ]
+    },
+    {
+      "id": "draft-head",
+      "part": "drafts",
+      "rule": "draft_head",
+      "direction": "over",
+      "min": 0.25,
+      "max_listed": 0.5,
+      "says": "A draft reads {head_mib} MiB of the LM head ({rows} of {vocab} rows) of {draft_mib} MiB: {share} of its bytes, for one token.",
+      "cures": [
+        {"kind": "make", "what": "the draft vocabulary: the token ids that the drafts of this model's own answers choose among", "file": "{draft_vocab}", "command": "scripts/make-mtp-vocab.py", "unless_flag": "--draft-vocab"},
+        {"kind": "arm", "extra_args": ["--draft-vocab", "{draft_vocab}"], "what": "the engine reads only those rows of the LM head for a draft"}
+      ]
+    },
+    {
+      "id": "idle-vram",
+      "part": "memory",
+      "rule": "idle_vram",
+      "direction": "over",
+      "min": 0.75,
+      "min_gib": 1.0,
+      "says": "The card reserves {context} GiB for {context_tokens} tokens of context and the longest prompt of the workloads ({prompt} tokens) fills {fill} of it: {idle} of it is idle.",
+      "cures": [
+        {"kind": "arm", "extra_args": ["--elastic", "1", "--kv-init", "{kv_init}"], "what": "the context's memory is borrowed by the experts and given back as the context grows: the whole context stays available"}
+      ]
+    },
+    {
+      "id": "card-kernels",
+      "part": "card experts",
+      "over": "kernel_groups",
+      "rule": "card_kernels",
+      "direction": "under",
+      "min": 0.75,
+      "says": "The kernels of {what} ({kernels}) read {gbps} GB/s ({bytes_mb} MB in {ms} ms a step), {share} of the {vram} GB/s that the card's memory gives: {room} ms a step are over their floor.",
+      "cures": [
+        {"kind": "patch", "what": "make {kernels} read at least {min_share} of the card's memory bandwidth", "figures": ["gbps", "vram", "ms", "bytes_mb", "room"], "faster": true}
+      ]
+    },
+    {
+      "id": "card-other-kernels",
+      "part": "card other kernels",
+      "rule": "card_other",
+      "direction": "over",
+      "min": 0.1,
+      "says": "{share} of a decode step ({ms} ms of {step} ms) is in kernels of the card that no group of this table names, so no floor and no other finding speaks of them: {kernels}.",
+      "cures": [
+        {"kind": "patch", "what": "make the largest kernels of a decode step that no group names take less of it ({ms} ms of {step} ms): {kernels}", "figures": ["ms", "share", "kernels"], "faster": true}
+      ]
+    },
+    {
+      "id": "card-launches",
+      "part": "card launches",
+      "rule": "card_launches",
+      "direction": "over",
+      "min": 0.15,
+      "says": "{count} launches a step leave a gap of under {launch_gap} us after each kernel: {ms} ms, {share} of a step, are the price of launching.",
+      "cures": [
+        {"kind": "arm", "extra_args": ["--cuda-graph", "1"], "what": "replay each block's kernels as one graph instead of launching them one by one"},
+        {"kind": "port", "patches": "scripts/strata-patches", "match": "fewer-launches", "what": "the patch of this repository that fuses kernels to launch fewer of them, written for another engine"},
+        {"kind": "patch", "what": "fuse the kernels that follow each other and read what the other wrote: {count} launches a step, the largest {kernel} {kernel_launches} a step"}
+      ]
+    },
+    {
+      "id": "few-accepted",
+      "part": "drafts",
+      "rule": "few_accepted",
+      "direction": "under",
+      "min": 1.6,
+      "says": "The drafts give {tokens} tokens a step on {workload}: {drafts} drafts a step, {accepted} of them taken, and writing them costs {draft_ms} ms of each step.",
+      "cures": [
+        {"kind": "arm", "extra_args": ["--lookup", "3"], "what": "drafts from the text that the answer repeats (suffix lookup), at no cost in the LM head"},
+        {"kind": "arm", "extra_args": ["--mtp-depth", "5", "--mtp-min-p", "0.3"], "ladder": {"flag": "--mtp-min-p", "values": ["0.3", "0.5", "0.7"]}, "what": "draft only while the product of the drafts' probabilities is at least 0.3"},
+        {"kind": "words", "says": "another drafter"}
+      ]
+    },
+    {
+      "id": "read-card-arithmetic",
+      "part": "read experts",
+      "over": "read_groups",
+      "rule": "read_card_arithmetic",
+      "direction": "under",
+      "min": 0.25,
+      "min_chunk": 0.10,
+      "says": "The kernels of {what} ({kernels}) do {flops_g} GFLOP of products in {ms} ms of a chunk of {chunk} tokens, {chunk_share} of the chunk: at most {tflops} TFLOP/s, {share} of the {ref} TFLOP/s that {ref_who} {ref_verb}. {room} ms of the chunk are over their floor.",
+      "cures": [
+        {"kind": "port", "patches": "scripts/strata-nemochonk-patches", "match": "matrix-units", "what": "the patch of this repository that runs the prompt's products on the matrix units"},
+        {"kind": "patch", "what": "run the products of {kernels} on the matrix units: they do {tflops} TFLOP/s at most, against the {ref} TFLOP/s that {ref_who} {ref_verb}", "figures": ["tflops", "ref", "ms", "flops_g", "room"], "faster": true}
+      ]
+    },
+    {
+      "id": "read-rows",
+      "part": "read experts",
+      "rule": "read_rows",
+      "direction": "under",
+      "min": 64,
+      "min_chunk": 0.10,
+      "kernel": "k_mxfp4_wmma_grouped",
+      "says": "A routed expert gets {rows} of the tokens of a chunk of {chunk} on average, and {kernel} reads and decodes its weights once for up to {group} of them: the experts take {ms} ms of the chunk, {chunk_share} of it.",
+      "cures": [
+        {"kind": "arm", "options": {"chunk": 2048}, "ladder": {"option": "chunk", "values": [2048, 4096]}, "what": "read the prompt in larger chunks: an expert gets more tokens at a time, and its weights are read and decoded fewer times for the same prompt"}
+      ]
+    },
+    {
+      "id": "read-cpu",
+      "part": "read waits",
+      "rule": "read_cpu",
+      "direction": "over",
+      "min": 0.20,
+      "says": "{share} of a chunk of {chunk} tokens ({ms} of {chunk_ms} ms) is the card waiting for the CPU's experts.",
+      "cures": [
+        {"kind": "arm", "options": {"chunk": 2048}, "ladder": {"option": "chunk", "values": [2048, 4096]}, "what": "read the prompt in larger chunks: the CPU reads each expert from the RAM once a chunk, so what it costs a token falls as the chunk grows"},
+        {"kind": "port", "patches": "scripts/strata-nemochonk-patches", "match": "avx512", "when": "isa_narrow", "what": "the patch of this repository that gives the CPU's expert kernels the wider instruction set"},
+        {"kind": "words", "says": "fewer bytes on the CPU: more VRAM for the experts, or faster RAM"}
+      ]
+    },
+    {
+      "id": "read-chunk",
+      "part": "read launches",
+      "rule": "read_chunk",
+      "direction": "over",
+      "min": 0.10,
+      "says": "{fixed_ms} ms of a chunk of {chunk} tokens ({share}) do not grow with it: the dequantization of the trunk's weights {dequant_ms} ms and the gaps between kernels {gaps_ms} ms ({waits_ms} of them the card waiting for the CPU's experts, which read their weights again for every chunk).",
+      "cures": [
+        {"kind": "arm", "options": {"chunk": 2048}, "ladder": {"option": "chunk", "values": [2048, 4096]}, "what": "read the prompt in larger chunks: what each chunk costs whatever its length is paid fewer times for the same prompt"}
+      ]
+    },
+    {
+      "id": "read-other-kernels", "part": "read other kernels", "rule": "read_other", "direction": "over", "min": 0.2, "says": "{share} of a chunk of {chunk} tokens ({ms} ms) is in kernels that no group of this table names, so no floor and no other finding speaks of them: {kernels}.{single}", "cures": [{"kind": "patch", "what": "make the largest kernels of the reading that no group names take less of a chunk ({ms} ms, {share} of a chunk of {chunk} tokens): {kernels}.{single}", "figures": ["ms", "share", "kernels", "single_ms"], "faster": true}]},
+    {
+      "id": "unused-switch",
+      "part": "any",
+      "rule": "unused_switch",
+      "direction": "over",
+      "min": null,
+      "says": "{flags} is a switch of the engine that nothing in firemine passes, and its own help recommends {value}: \"{help}\"",
+      "cures": [
+        {"kind": "arm", "extra_args": ["{flag}", "{value}"], "what": "try the value that the engine's help recommends"}
+      ]
+    }
+  ]
+}

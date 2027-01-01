@@ -1,0 +1,100 @@
+{
+ "id": "vk-mat-vec-add-columns",
+ "kind": "patch",
+ "family": "llama",
+ "flavour": "vulkan",
+ "base_patches": [
+  "0001-mtp-draft-among-a-list-of-token-ids-LLAMA_MTP_DRAFT_.patch",
+  "0002-vulkan-one-mat-vec-id-dispatch-for-every-token.patch",
+  "0003-vulkan-gated-delta-net-writes-its-snapshots-straight.patch"
+ ],
+ "answer": "scripts/llama-patches/0004-vulkan-fuse-MUL_MAT-and-ADD-for-up-to-mul_mat_vec_ma.patch",
+ "change": null,
+ "goal": "vulkan: the ADD behind a matrix product of a few columns is part of the product's dispatch\n\nMUL_MAT and the ADD that follows it (or two ADDs) are one dispatch only when the product is a single column. When the 4 tokens of an MTP verification are decoded together, every projection is a product of 4 columns, and the residual's ADD behind it is a dispatch and a barrier of its own, although the same kernel computes the product.\n\nMake the ADD part of the product's dispatch for these products too, with the residual on either side of it, and the second ADD as today. Every other product keeps its ADD: the backend has more than one way to compute a product, and a way that adds nothing would lose the residual without a word. The results are the CPU backend's, as before.",
+ "files_hint": [
+  "ggml/src/ggml-vulkan/ggml-vulkan.cpp"
+ ],
+ "checks": [
+  {
+   "name": "mat-vec-add-numerics",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "MUL_MAT_ADD"
+   ],
+   "gpu": true,
+   "took_effect": false,
+   "timeout_s": 900,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}"
+   },
+   "expect": {
+    "exit": 0
+   }
+  },
+  {
+   "name": "a-batch-of-matrices-keeps-its-add",
+   "argv": [
+    "bash",
+    "{repo}/overgear/native/llama_program.sh",
+    "{repo}/overgear/native/batched_add.cpp",
+    "{tree}",
+    "{bin}",
+    "{out}",
+    "Vulkan0"
+   ],
+   "gpu": true,
+   "took_effect": false,
+   "sources": [
+    "overgear/native/llama_program.sh",
+    "overgear/native/batched_add.cpp"
+   ],
+   "timeout_s": 600,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "^(\\d+) of \\1 graphs as on the CPU"
+   }
+  },
+  {
+   "name": "add-dispatch-gone",
+   "argv": [
+    "{bin}/test-backend-ops",
+    "test",
+    "-b",
+    "Vulkan0",
+    "-o",
+    "MUL_MAT_ADD",
+    "-p",
+    "^type_a=(q4_0|q8_0|q5_K|f16),m=1000,n=(2|3),k=1024,mode=(mm\\+res|res\\+mm)$"
+   ],
+   "gpu": true,
+   "took_effect": true,
+   "base_exit": 0,
+   "base_stdout_matches": "^ADD: \\d+ x ",
+   "timeout_s": 600,
+   "env": {
+    "DRI_PRIME": "{vulkan_device}",
+    "GGML_VK_PERF_LOGGER": "1"
+   },
+   "expect": {
+    "exit": 0,
+    "stdout_matches": "MUL_MAT_VEC \\S+ m=1000 n=[23] k=1024: \\d+ x ",
+    "count": {
+     "pattern": "^ADD: \\d+ x ",
+     "max": 0
+    }
+   }
+  }
+ ],
+ "wrong": [
+  "a-batch-too.patch"
+ ],
+ "speed": null,
+ "verified": null
+}

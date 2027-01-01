@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# overgear: per-model speed campaigns on the local GPU (overgear/, overgear/docs/README.md).
+# Runs the package from this repository while keeping the caller's working directory, so relative
+# paths given on the command line mean what the user typed. The repository is put first on sys.path,
+# ahead of the working directory, so an overgear/ directory in the caller's cwd cannot shadow it.
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "${PYTHON:-python3}" -c \
+    'import sys; sys.path.insert(0, sys.argv.pop(1)); from overgear.cli import main; sys.exit(main(sys.argv[1:]))' \
+    "$REPO" "$@"

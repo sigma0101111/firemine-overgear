@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="robots" content="noindex">
+<title>Claude Code</title>
+<link rel="stylesheet" href="/vendor/xterm/xterm.css">
+<style>
+  :root { color-scheme: dark; --bg: #14161a; --panel: #1d2026; --line: #2d323b; --text: #e8eaed; --muted: #9aa0aa; --accent: #ff8a3d; --bad: #ff6b6b; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .hidden { display: none !important; }
+  input, select, button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; min-height: 40px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #1a1208; font-weight: 600; }
+  #login { margin: auto; width: min(360px, 92vw); display: grid; gap: 12px; }
+  #login h1 { margin: 0 0 4px; font-size: 20px; }
+  #login p { margin: 0; color: var(--muted); }
+  #message { color: var(--bad); min-height: 1.4em; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: center; }
+  #bar select { max-width: 46vw; }
+  #folder { flex: 1 1 200px; min-width: 0; }
+  #top { display: flex; gap: 6px; align-items: center; padding: 4px 6px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #menu { min-height: 34px; padding: 2px 12px; }
+  #tabs { display: flex; gap: 6px; overflow-x: auto; flex: 1 1 auto; }
+  #tabs button { white-space: nowrap; min-height: 34px; padding: 4px 10px; }
+  #tabs button.current { border-color: var(--accent); }
+  #tabs button.ended { opacity: .55; }
+  #screen { flex: 1 1 auto; min-height: 0; padding: 2px 2px 0 4px; overflow: hidden; }
+  #terminal { height: 100%; }
+  #keys { display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto; background: var(--panel); border-top: 1px solid var(--line); }
+  #keys button { flex: 0 0 auto; min-width: 46px; padding: 6px 12px; }
+  .xterm .xterm-viewport { overflow-y: auto; }
+  #keys button { min-height: 36px; }
+</style>
+</head>
+<body>
+<form id="login" class="hidden">
+  <h1>Claude Code</h1>
+  <p>Scrivi la password per entrare.</p>
+  <input id="password" type="password" autocomplete="current-password" placeholder="Password" required>
+  <button class="primary" type="submit">Entra</button>
+  <div id="message" role="alert"></div>
+</form>
+
+<main id="app" class="hidden" style="display:contents">
+  <div id="top"><button id="menu" type="button" aria-expanded="false" aria-controls="bar" aria-label="Menu">☰</button><div id="tabs" role="tablist"></div></div>
+  <div id="bar" class="hidden">
+    <select id="model" aria-label="Modello"></select>
+    <input id="folder" list="recent" placeholder="Cartella del progetto" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Cartella">
+    <datalist id="recent"></datalist>
+    <button class="primary" id="new" type="button">Nuova sessione</button>
+    <button id="logout" type="button">Esci</button>
+  </div>
+  <div id="screen"><div id="terminal"></div></div>
+  <div id="keys" aria-label="Tasti">
+    <button data-k="&#27;">Esc</button>
+    <button data-k="&#9;">Tab</button>
+    <button data-k="&#27;[Z">⇧Tab</button>
+    <button data-k="&#27;[A">↑</button>
+    <button data-k="&#27;[B">↓</button>
+    <button data-k="&#27;[D">←</button>
+    <button data-k="&#27;[C">→</button>
+    <button data-k="/">/</button>
+    <button data-k="&#13;">Invio</button>
+    <button data-k="&#3;">Ctrl-C</button>
+    <button data-k="&#4;">Ctrl-D</button>
+    <button id="paste">Incolla</button>
+    <button id="close">Chiudi sessione</button>
+  </div>
+</main>
+
+<script src="/vendor/xterm/xterm.js"></script>
+<script src="/vendor/xterm/addon-fit.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const store = {
+    get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } },
+    set(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* private window */ } },
+  };
+  let term = null, fit = null, socket = null, current = null, sessions = [], resizeTimer = null;
+
+  async function call(method, path, body) {
+    const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    let data = {};
+    try { data = await response.json(); } catch (e) { /* no body */ }
+    if (response.status === 401 && path !== "/login") { show(false); throw new Error("login"); }
+    if (!response.ok) throw new Error(data.error || ("errore " + response.status));
+    return data;
+  }
+
+  function show(app) {
+    $("login").classList.toggle("hidden", app);
+    $("app").classList.toggle("hidden", !app);
+    if (!app) $("password").focus();
+  }
+
+  $("login").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("message").textContent = "";
+    try {
+      await call("POST", "/login", { password: $("password").value });
+      $("password").value = "";
+      await start();
+    } catch (error) {
+      $("message").textContent = error.message === "too many wrong passwords" ? "Troppi tentativi: aspetta qualche minuto." : "Password sbagliata.";
+    }
+  });
+  $("logout").addEventListener("click", async () => { await call("POST", "/logout", {}).catch(() => {}); detach(); show(false); });
+
+  function detach() {
+    if (socket) { socket.onclose = null; socket.close(); socket = null; }
+    current = null;
+    if (term) term.reset();
+  }
+
+  function renderTabs() {
+    const tabs = $("tabs");
+    tabs.replaceChildren();
+    for (const session of sessions) {
+      const button = document.createElement("button");
+      button.textContent = `${session.folder.split("/").filter(Boolean).pop() || "/"} · ${session.model.slice(0, 18)}${session.running ? "" : " (finita)"}`;
+      button.className = (session.id === current ? "current " : "") + (session.running ? "" : "ended");
+      button.setAttribute("role", "tab");
+      button.addEventListener("click", () => attach(session.id));
+      tabs.append(button);
+    }
+  }
+
+  async function refresh() {
+    const state = await call("GET", "/api/state");
+    sessions = state.sessions;
+    const saved = store.get("model"), shown = $("model").value;
+    $("model").replaceChildren(...state.models.map((m) => {
+      const option = new Option(`${m.name} (${Math.round(m.context / 1024)}k)`, m.id);
+      return option;
+    }));
+    // the choice shown stays; the first fill takes the brain (claude_code.model), then the model of the last session, then the one the engine runs
+    const wanted = [shown, state.brain, saved, state.ready].find((id) => id && state.models.some((m) => m.id === id));
+    if (wanted) $("model").value = wanted;
+    $("recent").replaceChildren(...state.recent.map((folder) => new Option(folder)));
+    if (!$("folder").value) $("folder").value = store.get("folder") || state.recent[0] || "";
+    renderTabs();
+    return state;
+  }
+
+  function makeTerminal() {
+    if (term) return;
+    term = new Terminal({ cursorBlink: true, fontSize: window.innerWidth < 600 ? 12 : 14, scrollback: 5000, convertEol: false, fontFamily: "ui-monospace, Menlo, Consolas, monospace",
+                          theme: { background: "#14161a" } });
+    fit = new FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open($("terminal"));
+    term.onData((data) => send({ t: "i", d: data }));
+    new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(doFit, 120); }).observe($("screen"));
+  }
+
+  function send(message) {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  }
+
+  function doFit() {
+    if (!term) return;
+    try { fit.fit(); } catch (e) { return; }
+    send({ t: "r", r: term.rows, c: term.cols });
+  }
+
+  // a session the user chose: its tab, a new one, the one a visit starts on
+  function attach(id) {
+    setMenu(false);
+    makeTerminal();
+    detach();
+    current = id;
+    renderTabs();
+    connect(true);
+  }
+
+  // `chosen`: the first link of an attach. One made again after a loss leaves the menu and the focus where the user has them
+  function connect(chosen) {
+    const id = current;
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const link = socket = new WebSocket(`${protocol}//${location.host}/ws/${id}`);
+    let opened = false;
+    link.binaryType = "arraybuffer";
+    link.onopen = () => {
+      opened = true;
+      term.reset(); // the session's last output comes again; until then the screen keeps what it had
+      doFit();
+      if (chosen) term.focus();
+    };
+    link.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        const message = JSON.parse(event.data);
+        if (message.t === "exit") { term.write(`\r\n[Claude Code è finito, codice ${message.code}]\r\n`); refresh().catch(() => {}); }
+      } else {
+        term.write(new Uint8Array(event.data));
+      }
+    };
+    // a phone that lost its connection, or a launcher that restarted. detach() takes this handler away; `socket === link` tells whether another
+    // session was chosen while this one waited
+    link.onclose = async () => {
+      if (chosen || opened) term.write("\r\n[Connessione persa: riprovo…]\r\n"); // once, not at every retry that fails
+      if (!opened) { // refused, or nobody answered: the launcher's list tells a session that is gone from a launcher out of reach
+        try {
+          await refresh();
+          if (socket === link && !sessions.some((session) => session.id === id)) return gone();
+        } catch (error) {
+          if (error.message === "login") return detach(); // the login form is on the page: start() attaches again
+        }
+      }
+      setTimeout(() => { if (socket === link) connect(false); }, 1500);
+    };
+  }
+
+  // no retry brings this session back: what it had written stays to be read, and the menu opens for a new one
+  function gone() {
+    socket = current = null;
+    term.write("\r\n[Questa sessione non c'è più (chiusa altrove o launcher riavviato): aprine una nuova dal menu.]\r\n");
+    setMenu(true);
+  }
+
+  function setMenu(open) {
+    $("bar").classList.toggle("hidden", !open);
+    $("menu").setAttribute("aria-expanded", String(open));
+  }
+  $("menu").addEventListener("click", () => setMenu($("bar").classList.contains("hidden")));
+
+  $("new").addEventListener("click", async () => {
+    makeTerminal();
+    try { fit.fit(); } catch (e) { /* not shown yet */ }
+    const folder = $("folder").value.trim() || "~";
+    store.set("folder", folder);
+    store.set("model", $("model").value);
+    try {
+      const made = await call("POST", "/api/sessions", { folder, model: $("model").value, rows: term.rows, cols: term.cols });
+      await refresh();
+      attach(made.id);
+    } catch (error) {
+      alert(error.message);
+    }
+  });
+  $("close").addEventListener("click", async () => {
+    if (!current || !confirm("Chiudere questa sessione di Claude Code?")) return;
+    const id = current;
+    detach();
+    await call("DELETE", `/api/sessions/${id}`).catch(() => {});
+    await refresh();
+    if (sessions.length) attach(sessions[sessions.length - 1].id);
+  });
+  $("keys").addEventListener("click", (event) => {
+    const key = event.target.closest("button[data-k]");
+    if (key) { send({ t: "i", d: key.dataset.k }); if (term) term.focus(); }
+  });
+  $("paste").addEventListener("click", async () => {
+    try { send({ t: "i", d: await navigator.clipboard.readText() }); } catch (e) { alert("Il browser non permette di incollare qui: tieni premuto nel terminale."); }
+  });
+
+  async function start() {
+    const state = await refresh();
+    show(true);
+    makeTerminal();
+    setTimeout(doFit, 50);
+    const running = sessions.filter((s) => s.running);
+    if (running.length) attach(running[running.length - 1].id);
+    else setMenu(true);
+  }
+
+  call("GET", "/api/state").then(start).catch(() => show(false));
+})();
+</script>
+</body>
+</html>

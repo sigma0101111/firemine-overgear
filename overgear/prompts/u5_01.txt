@@ -1,0 +1,1 @@
+Write a Python class `LRUCache` with `get(key)` and `put(key, value)` in O(1), built on `collections.OrderedDict`, with a capacity given to the constructor and a `__len__`. Include a docstring, type hints, and a pytest test file with at least six cases covering a miss, an update of an existing key, eviction order, capacity 1, and a get that refreshes recency.

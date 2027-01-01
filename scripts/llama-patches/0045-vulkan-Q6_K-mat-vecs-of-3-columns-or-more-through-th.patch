@@ -1,0 +1,236 @@
+From 47c7a5ea3418c61801948fad88abd5512f1d4c99 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 04:06:08 +0100
+Subject: [PATCH] vulkan: Q6_K mat-vecs of 3 columns or more through the
+ integer kernel on RDNA3
+
+A mat-vec with quantized weights has two shaders. The float one turns every weight into a float and multiplies it by each
+column; the integer one (MMVQ) reads the activations as 8-bit integers (Q8_1) and takes four weights a column with one dot
+product instruction. Q6_K took the float one on every GPU but Intel's, and at one column that is right: the integer shader
+is no faster, and the activations have to be quantized first. But the float shader's time grows with every column, while
+the integer one's stays close to the time it takes to read the weights, which both do once for all columns. A step of
+speculative decoding computes 2 to 6 columns or more.
+
+RDNA3 now takes the integer shader for Q6_K from 3 columns on. With 5 columns or more that shader computes 4 rows a
+workgroup, and there a matrix of few rows loses, so 5 columns or more also need 4096 rows. At 1 and 2 columns, and for
+MUL_MAT_ID (its tokens are mat-vecs of one column, each with rows of its own), nothing changes.
+
+Evidence, on a Radeon RX 7900 XTX (gfx1100, RADV), test-backend-ops perf, us of a product before -> after (old new new old):
+- 6656 x 19968: 3 columns 129 -> 116, 4 145 -> 122, 5 171 -> 129, 6 196 -> 128, 8 274 -> 174; 1 and 2 columns within 1 %;
+- 32768 x 6656: 3 columns 220 -> 221, 4 245 -> 228, 6 318 -> 261 (another run: 319 -> 245);
+- 4096 x 6656: 5 columns 35 -> 26, 6 40 -> 30, 8 50 -> 35; 256 x 6656: 3 columns 5.9 -> 3.4.
+Why the rule stops where it does, the integer path forced against the float one: 1 and 2 columns of the first two shapes take
+2 to 3 % longer; 256 x 6656 takes 2.9 times as long at 5 and 6 columns, 2048 x 6656 0.83 and 0.88 at 5 and 6 but 1.38 at 8.
+On another run, with the patches before this one: 6656 x 19968 at 6 columns 193 -> 134, 32768 x 6656 299 -> 247.
+test-backend-ops test on the card against the CPU backend: all 148 Q6_K cases judged row by row, and all 148 again with every
+mat-vec sent through the integer shader (GGML_VK_FORCE_MMVQ=1).
+By the profile of a dense model of 52 layers whose output head and half of the down projections are Q6_K, with a drafter that
+reads the same head, a step of 6 columns takes 2.1 to 2.5 ms less of 38.5 (inferred).
+The patches 0043 to 0045 together, that model in the engine at 1,048,576 tokens with 5 drafts, in the order old new new old:
+decoding of prose 67.8 -> 80.9 tok/s, of code 98.6 -> 107.0, of an agent's sessions 102.3 -> 111.5, after a prompt of 77,877
+tokens 82.6 -> 87.1; that prompt read at 604 -> 631 tok/s.
+Its numbers in steps of six tokens, blind, against a reference with the K/V in f16 and exact steps, 1,536 positions of each of
+six texts: the distance from the reference grows by 0.0009 nat a token (95 % 0.0003 to 0.0015, limit 0.005), the text's own
+token loses 0.0048 (0.0002 to 0.0094, limit 0.015). The limits were fixed before the run.
+
+Numbers: the activations of these products are now rounded to 8 bits, as those of the other quantized types already are in
+such a batch, and those of Q6_K in the products of a prompt. The answers change by rounding: adopting this takes a
+check of the answers (KL), not only of the speed.
+
+Cost: one dispatch that quantizes the activations and a barrier, where the node that makes them does not write Q8_1 itself
+(a SWIGLU and an RMS norm of up to 4096 values do). test-backend-ops perf repeats a product on the same activations, so its
+figures do not show it.
+
+New cases: 1 to 8 columns with 256 to 66001 rows of 256 to 19968 values, blocks that start at 2 bytes modulo 4, 1 to 3 rows
+after the last group of 4, a view past the first rows of a larger tensor; the same with a SCALE or an ADD after the product
+and with a SWIGLU before it (SWIGLU_MUL_MAT); perf cases of a down projection and of a part of an output head. They are judged
+row by row as well: one row not written among thousands adds 1e-5 to 4e-4 to the error of the whole output, whose limit is 5e-4;
+the error of the worst row over the energy of a mean row, whose limit is 1e-2, is then 0.04 or more from 3 columns on, and at
+most 6e-4 for a right product.
+
+Limits: measured on one card with RADV. Integrated RDNA3.5 GPUs count as RDNA3 here and were not measured. RDNA4 has the
+same shader of 4 rows and was not measured either: it keeps the float one. The integer shader finds a row by its first weight,
+in 32 bits: from 2^32 weights a matrix (3.5 GB of Q6_K) it would read other rows, as it does for the types that already use it.
+A NaN among finite activations becomes 0 in Q8_1; GGML_VK_DISABLE_MMVQ=1 keeps the float shader when one is looked for.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp | 18 +++---
+ tests/test-backend-ops.cpp           | 92 ++++++++++++++++++++++++++++
+ 2 files changed, 103 insertions(+), 7 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 701bd12..d4e7127 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -7863,7 +7863,8 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
+     }
+ }
+ 
+-static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_t n, uint32_t k, ggml_type src0_type) {
++// n: the columns of the mat-vec; for MUL_MAT_ID (mul_mat_id) the tokens, each of them a mat-vec of one column
++static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_t n, uint32_t k, ggml_type src0_type, bool mul_mat_id = false) {
+     if (device->mmvq_mode == 1) {
+         return true;
+     } else if (device->mmvq_mode == -1) {
+@@ -7871,8 +7872,13 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
+     }
+ 
+     // q6_k only has 2-byte alignment which makes it somewhat problematic,
+-    // using MMVQ is only a win on Intel.
+-    bool mmvq_q6 = device->vendor_id == VK_VENDOR_ID_INTEL;
++    // using MMVQ is only a win on Intel and, from 3 columns on, on RDNA3: there the float shader's time
++    // grows with every column, while the integer one stays close to the time it takes to read the weights.
++    // From 5 columns on the integer shader takes 4 rows a workgroup and few rows lose: against the float shader
++    // 256 rows took 2.9 times as long at 5 and 6 columns, 2048 rows 1.4 times at 8; 4096 rows took 0.7 times.
++    const bool rdna3_batch = device->architecture == vk_device_architecture::AMD_RDNA3 && !mul_mat_id &&
++                             n >= 3 && (n <= 4 || m >= 4096);
++    const bool mmvq_q6 = device->vendor_id == VK_VENDOR_ID_INTEL || rdna3_batch;
+     if (src0_type == GGML_TYPE_Q6_K && !mmvq_q6) {
+         return false;
+     }
+@@ -7943,8 +7949,6 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
+     default:
+         return true;
+     }
+-
+-    GGML_UNUSED(m);
+ }
+ 
+ static bool ggml_vk_mat_vec_folds_weight_scale(const ggml_tensor * scale, bool swap_inputs = false) {
+@@ -9258,7 +9262,7 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
+     const bool y_non_contig = !ggml_vk_dim01_contiguous(src1);
+ 
+     const bool f16_f32_kernel = src1->type == GGML_TYPE_F32;
+-    bool quantize_y = ctx->device->integer_dot_signed && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0 && ggml_vk_src1_prec_allows_q8(dst) && ggml_vk_should_use_mmvq(ctx->device, ne01, ne12, ne10, src0->type);
++    bool quantize_y = ctx->device->integer_dot_signed && src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && !y_non_contig && (ne11 * ne10) % 4 == 0 && ggml_vk_src1_prec_allows_q8(dst) && ggml_vk_should_use_mmvq(ctx->device, ne01, ne12, ne10, src0->type, true);
+ 
+     vk_pipeline to_fp16_vk_0 = nullptr;
+     vk_pipeline to_fp16_vk_1 = nullptr;
+@@ -13173,7 +13177,7 @@ static bool ggml_vk_feeds_mmvq(ggml_backend_vk_context * ctx, const ggml_cgraph
+                 return true;
+             }
+         } else if (ggml_vk_use_mul_mat_vec_id(cgraph, j) &&
+-                   ggml_vk_should_use_mmvq(ctx->device, src0->ne[1], src1->ne[2], src0->ne[0], src0->type) &&
++                   ggml_vk_should_use_mmvq(ctx->device, src0->ne[1], src1->ne[2], src0->ne[0], src0->type, true) &&
+                    ggml_vk_get_dequantize_mul_mat_vec_id(ctx, src0->type, GGML_TYPE_Q8_1, node->ne[0], src0->ne[0]) != nullptr) {
+             return true;
+         }
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index d85e54d..b87d358 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -9758,6 +9758,77 @@ struct test_mul_mat_add : public test_case {
+     }
+ };
+ 
++// GGML_GLU_OP_SWIGLU read by a quantized mul_mat of a few columns, the down projection of a feed-forward net: where that mul_mat reads
++// q8_1 activations the Vulkan SWIGLU writes them itself
++struct test_swiglu_mul_mat : public test_case {
++    const ggml_type type_a;
++    const int64_t m;
++    const int64_t n;
++    const int64_t k;
++
++    test_swiglu_mul_mat(ggml_type type_a, int64_t m, int64_t n, int64_t k) : type_a(type_a), m(m), n(n), k(k) {}
++
++    std::string vars() override {
++        return VARS_TO_STR4(type_a, m, n, k);
++    }
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "SWIGLU_MUL_MAT";
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    double max_nmse_err() override {
++        return 5e-4;
++    }
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * a    = ggml_new_tensor_2d(ctx, type_a,        k, m);
++        ggml_tensor * gate = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
++        ggml_tensor * up   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
++
++        ggml_tensor * out = ggml_mul_mat(ctx, a, ggml_swiglu_split(ctx, gate, up));
++        ggml_set_name(out, "out");
++
++        return out;
++    }
++};
++
++// A product (m rows, n columns) judged row by row too: the largest squared error of a row over the mean energy of a row. The NMSE of the
++// whole output, which keeps its limit, does not see one lost row among thousands. (Over the row's own energy no limit would do: the product
++// of some rows is close to 0)
++template <typename product>
++struct test_each_row : public product {
++    using product::product;
++    using product::max_nmse_err;
++
++    double max_nmse_err() override {
++        return 1e-2;
++    }
++
++    double err(const float * a, const float * b, size_t size) override {
++        double worst = product::err(a, b, size) * max_nmse_err() / product::max_nmse_err();
++        if (size != (size_t) (this->m * this->n)) {
++            return worst; // a guard tensor or a view, not the product
++        }
++
++        double energy = 0.0;
++        for (size_t i = 0; i < size; i++) {
++            energy += (double) a[i] * a[i];
++        }
++        for (int64_t row = 0; row < this->m; row++) {
++            double e = 0.0;
++            for (size_t i = row; i < size; i += this->m) {
++                e += ((double) a[i] - b[i]) * ((double) a[i] - b[i]);
++            }
++            worst = std::max(worst, e * this->m / energy);
++        }
++
++        return worst;
++    }
++};
++
+ struct test_mul_mat_fusion : public test_case {
+     const ggml_type type;
+     const ggml_glu_op glu_op;
+@@ -14411,6 +14482,21 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K,  GGML_TYPE_F32, 63,  5, 2304, {3, 2}, {2, 2}));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q3_K,  GGML_TYPE_F32, 64, 13, 4608, {2, 3}, {1, 1}, {0, 2, 1, 3}));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_IQ3_S, GGML_TYPE_F32, 63,  5, 4608, {3, 2}, {2, 2}));
++    // Q6_K with the columns of a decoding batch: every other block of 210 bytes starts at 2 bytes modulo 4, and with an odd number of blocks
++    // a row (k = 768 and 256) every other row does; 1, 2 and 3 rows after the last group of 4, more rows than the 65535 groups of one
++    // dimension of a dispatch, the first rows of a larger tensor left out. Few rows and many, because the choice of the shader depends on
++    // them. From 8 columns down: the SWIGLU writes the activations itself only into a buffer that an earlier mul_mat made large enough
++    for (int64_t n = 8; n >= 1; --n) {
++        for (auto [m, k] : std::vector<std::pair<int64_t, int64_t>>{{256, 6656}, {262, 19968}, {4098, 768}, {4099, 6656}, {4101, 768}, {66001, 256}}) {
++            test_cases.emplace_back(new test_each_row<test_mul_mat>(GGML_TYPE_Q6_K, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
++        }
++        test_cases.emplace_back(new test_each_row<test_mul_mat>(GGML_TYPE_Q6_K, GGML_TYPE_F32, 4101, n, 768, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 4103, 0, 2*ggml_row_size(GGML_TYPE_Q6_K, 768)));
++        test_cases.emplace_back(new test_each_row<test_mul_mat_pos>(GGML_TYPE_Q6_K, GGML_TYPE_F32, 4100, n, 1024, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_each_row<test_mul_mat_scale>(GGML_TYPE_Q6_K, 4099, n, 6656));
++        test_cases.emplace_back(new test_each_row<test_mul_mat_add>(GGML_TYPE_Q6_K, 4099, n, 1024));
++        test_cases.emplace_back(new test_each_row<test_swiglu_mul_mat>(GGML_TYPE_Q6_K, 262, n, 19968));
++        test_cases.emplace_back(new test_each_row<test_swiglu_mul_mat>(GGML_TYPE_Q6_K, 4099, n, 6656));
++    }
+     // partial column group, broadcast, padded rows, src1 in [0, 1], src0 in a weights buffer
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 1000,  5, 4608, {1, 1}, {1, 1}));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32,   64, 13, 4608, {3, 2}, {2, 2}));
+@@ -16687,6 +16773,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+         }
+     }
+ 
++    // Q6_K multi-column mat-vec: a down projection and a part of an output head
++    for (int bs : {1, 2, 3, 4, 5, 6, 8}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32,  6656, bs, 19968, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32, 32768, bs,  6656, {1, 1}, {1, 1}));
++    }
++
+     // qwen3-30b-a3b
+     for (int bs : {1, 4, 8, 32, 64, 128, 256, 512}) {
+         for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ4_XS}) {
+-- 
+2.56.0
+

@@ -1,0 +1,12 @@
+{
+ "sha": "f6a58e309f857a72d6a5c6b6d08b8d08d42d4903",
+ "filename": "docs/NEW-ARCHITECTURE.md",
+ "status": "added",
+ "additions": 197,
+ "deletions": 0,
+ "changes": 197,
+ "blob_url": "https://github.com/example-upstream/engine/blob/1874027ddfc9a8acbc776cdf24dd74d21424dd39/docs%2FNEW-ARCHITECTURE.md",
+ "raw_url": "https://github.com/example-upstream/engine/raw/1874027ddfc9a8acbc776cdf24dd74d21424dd39/docs%2FNEW-ARCHITECTURE.md",
+ "contents_url": "https://api.github.com/repos/example-upstream/engine/contents/docs%2FNEW-ARCHITECTURE.md?ref=1874027ddfc9a8acbc776cdf24dd74d21424dd39",
+ "patch": "@@ -0,0 +1,197 @@\n+# The new architecture\n+\n+An invented document: the first lines of the diff of a file that a pull request adds.\n"
+}

@@ -1,0 +1,1 @@
+Explain step by step how a hash table works: hashing, collisions, chaining, open addressing and resizing. Use examples.

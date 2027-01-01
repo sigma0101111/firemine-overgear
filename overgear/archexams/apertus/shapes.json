@@ -1,0 +1,23 @@
+{
+ "repo": "swiss-ai/Apertus-8B-Instruct-2509",
+ "sha": "b946d40447b2b597999b9c86d44bee0b452c919f",
+ "tensors": [
+  ["lm_head.weight", [], "BF16", [131072, 4096]],
+  ["model.embed_tokens.weight", [], "BF16", [131072, 4096]],
+  ["model.layers.{}.attention_layernorm.weight", [[[0, 31]]], "BF16", [4096]],
+  ["model.layers.{}.feedforward_layernorm.weight", [[[0, 31]]], "BF16", [4096]],
+  ["model.layers.{}.mlp.act_fn.alpha_n", [[[0, 31]]], "BF16", [1]],
+  ["model.layers.{}.mlp.act_fn.alpha_p", [[[0, 31]]], "BF16", [1]],
+  ["model.layers.{}.mlp.act_fn.beta", [[[0, 31]]], "BF16", []],
+  ["model.layers.{}.mlp.act_fn.eps", [[[0, 31]]], "BF16", []],
+  ["model.layers.{}.mlp.down_proj.weight", [[[0, 31]]], "BF16", [4096, 21504]],
+  ["model.layers.{}.mlp.up_proj.weight", [[[0, 31]]], "BF16", [21504, 4096]],
+  ["model.layers.{}.self_attn.k_norm.weight", [[[0, 31]]], "BF16", [128]],
+  ["model.layers.{}.self_attn.k_proj.weight", [[[0, 31]]], "BF16", [1024, 4096]],
+  ["model.layers.{}.self_attn.o_proj.weight", [[[0, 31]]], "BF16", [4096, 4096]],
+  ["model.layers.{}.self_attn.q_norm.weight", [[[0, 31]]], "BF16", [128]],
+  ["model.layers.{}.self_attn.q_proj.weight", [[[0, 31]]], "BF16", [4096, 4096]],
+  ["model.layers.{}.self_attn.v_proj.weight", [[[0, 31]]], "BF16", [1024, 4096]],
+  ["model.norm.weight", [], "BF16", [4096]]
+ ]
+}

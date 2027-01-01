@@ -1,0 +1,55 @@
+From d7c2f569198fd421bd9e99433111b312404a5d61 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 14:22:47 +0100
+Subject: [PATCH 8/8] mtp: the qwen4exp MTP head drafts among the draft
+ vocabulary too
+
+Qwen4-35B-A3B's MTP block (qwen4exp, nextn_predict_layers = 1, blk.40) has no LM head
+of its own: its draft step ends in the final hyper-connection mixer (build_hc_mix with
+the MTP block's hc_head_norm, hc_head_down and hc_head_up), which gives a plain
+[n_embd, n_rows] result, and multiplies that by the trunk's output.weight (248320 rows
+of Q6_K, 0.39 GiB). With LLAMA_MTP_DRAFT_VOCAB_FILE it now multiplies by the copied rows
+of that head, the same way as the qwen35moe and qwen35 MTP graphs: model.draft_head and
+model.draft_ids of llama_model_load_draft_vocab (which takes the head from
+nextn.shared_head_head when a model has one and from model.output otherwise, so it takes
+output.weight here), the -inf row scattered by set_rows when there are no backend
+samplers, t_logits_ids for the backend samplers. Nothing else of the graph changes: the
+hc-wide residual h_nextn, the embeddings the next draft step reads and the trunk graph
+are the same, and the target still checks every draft against the whole vocabulary.
+---
+ src/models/qwen4exp.cpp | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index e88a12e..36cf50f 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -673,7 +673,24 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
+-    cur = build_lora_mm(model.output, cur);
++    // the draft head is the trunk's LM head (the MTP block has no head of its own)
++    ggml_tensor * head_w = model.output;
++    if (model.draft_head != nullptr) {
++        // the drafts choose among the token ids of model.draft_ids only (llama_model_load_draft_vocab)
++        cur = build_lora_mm(model.draft_head, cur);
++        if (samplers.empty()) {
++            // raw logits leave the graph n_vocab per row: the drafted ids get their logits, all others -inf
++            const int64_t n_vocab = head_w->ne[1];
++            ggml_tensor * all  = ggml_fill(ctx0, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_vocab, cur->ne[1]), -INFINITY);
++            ggml_tensor * part = ggml_reshape_3d(ctx0, cur, 1, cur->ne[0], cur->ne[1]);
++            cur = ggml_reshape_2d(ctx0, ggml_set_rows(ctx0, all, part, model.draft_ids), n_vocab, cur->ne[1]);
++        } else {
++            // the backend samplers take each logit's token id from here
++            res->t_logits_ids = model.draft_ids;
++        }
++    } else {
++        cur = build_lora_mm(head_w, cur);
++    }
+     cb(cur, "result_output", -1);
+     res->t_logits = cur;
+ }
+-- 
+2.56.0
+

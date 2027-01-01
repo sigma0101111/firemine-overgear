@@ -1,0 +1,5284 @@
+{
+ "format": 1,
+ "about": "The options of the general graph fm-composed (llama.cpp b13448 with the patch 0001-models-one-general-graph-steered-by-keys.patch). Measured on 2026-12-22 on processors: one value of a right table was changed at a time, the tiny model converted and computed again, and compared with the right run point by point in the order of the graph. A point counts as different above 30 times the maker's own rounding in 32 bits. nmse = sum of the squared differences / sum of the squares of the right values.",
+ "seen_by": {
+  "converter": "the table is refused: tensors, shapes or keys do not fit",
+  "loader": "the engine does not open the file: two values exclude each other",
+  "comparison": "the numbers part, first at first_point",
+  "nobody": "the logits have the same bits"
+ },
+ "tiny_models": {
+  "qwen3": "dense, RMS norms before both parts, norm of query and key per head, rope of halves",
+  "llama": "dense, bias everywhere, rope of pairs with llama3 factors",
+  "llama-tied": "dense, output tied to the embedding",
+  "olmo2": "dense, norms behind both parts, norm of query and key over the whole width",
+  "olmo3": "as olmo2, with a window on some layers and YaRN on the others",
+  "olmo3-long": "olmo3 with an original context of 2048",
+  "exaone4": "dense, norms behind both parts, a window, the layers without a window have no rope",
+  "gemma2": "dense, four norms, a window, soft caps, gelu_pytorch_tanh",
+  "gemma2-scalar": "gemma2 with an attention scale that is not 1 / sqrt(head size)",
+  "gemma3_text": "as gemma2 without caps, linear scaling on the layers without a window",
+  "cohere2": "dense, both parts side by side behind one LayerNorm, rope of pairs, scale of the logits",
+  "glm4_moe": "experts, bias of the choice, half of each head turns",
+  "qwen3_moe": "experts chosen by softmax, no shared ones",
+  "afmoe": "experts chosen by sigmoid with a bias of the choice, a shared one, four norms, a gate on the attention, a window, layers without a rope",
+  "dots1": "experts chosen by sigmoid, two shared ones, weights scaled",
+  "dots1-groups": "dots1 with 4 groups of experts, 2 open",
+  "gpt_oss": "experts with the weights as softmax over the chosen scores, bias everywhere, sinks, a window, YaRN",
+  "gpt_oss-exact": "gpt_oss with YaRN's limits not rounded",
+  "rich-dense": "random weights without a maker: dense, LayerNorm with bias, unequal heads per layer, a gate per head, caps, scales",
+  "rich-experts": "random weights without a maker: experts in a smaller space with limits, bias and norm, shared ones with a gate and a norm, residual by depth, scale by position"
+ },
+ "by_point": {
+  "inp_embd": [
+   "embedding_scale"
+  ],
+  "attn_norm": [
+   "norm_eps",
+   "norm",
+   "embedding_norm"
+  ],
+  "Qcur": [
+   "attention_norm_place",
+   "n_head",
+   "head_size"
+  ],
+  "Qcur_rope": [
+   "rope_scaling",
+   "window_layers",
+   "rope_kind",
+   "rope_scaling_layers",
+   "qk_norm",
+   "rope_size",
+   "rope_base",
+   "rope_base_window",
+   "rope_scaling_factor",
+   "rope_scaling_context",
+   "rope_yarn_beta_slow",
+   "rope_yarn_ext_factor",
+   "rope_attention_factor",
+   "rope_factors",
+   "window",
+   "rope_yarn_beta_fast"
+  ],
+  "Qcur_scaled": [
+   "attention_scale_length",
+   "attention_scale_position",
+   "attention_scale_strength",
+   "attention_scale_offset"
+  ],
+  "attn_gated": [
+   "attention_gate_input"
+  ],
+  "attn_out": [
+   "attention_scale_position",
+   "attention_soft_cap",
+   "window",
+   "attention_scale",
+   "rope_size",
+   "attention_scale_layers",
+   "attention_gate_input",
+   "attention_gate_place"
+  ],
+  "ffn_inp": [
+   "residual"
+  ],
+  "ffn_norm": [
+   "parallel"
+  ],
+  "ffn_moe_topk": [
+   "n_expert_groups",
+   "router_bias",
+   "n_expert_groups_used"
+  ],
+  "ffn_moe_weights_norm": [
+   "router_norm"
+  ],
+  "ffn_moe_weights_scaled": [
+   "router_norm"
+  ],
+  "ffn_latent_out": [
+   "expert_clamp"
+  ],
+  "ffn_moe_out": [
+   "ffn_activation",
+   "n_expert_used",
+   "router_scale",
+   "expert_clamp",
+   "router_norm"
+  ],
+  "ffn_out": [
+   "ffn_activation",
+   "ffn_clamp",
+   "ffn_norm_place",
+   "parallel"
+  ],
+  "l_out": [
+   "residual_scale",
+   "residual"
+  ],
+  "result_output": [
+   "logit_soft_cap",
+   "logit_scale"
+  ],
+  "ffn_moe_probs": [
+   "router",
+   "router_bias"
+  ]
+ },
+ "options": [
+  {
+   "name": "own_blocks",
+   "key": "fm-composed.compose.own_blocks",
+   "kind": "str",
+   "layers": "a list of any length",
+   "needed_when": "always",
+   "what": "the blocks that a file of its own (fm-<name>) replaces; [] for fm-composed",
+   "values": "names: embedding, norm, attention, query, attention_gate, ffn, experts, shared_experts, residual, head",
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "a step of the maker's code that no option has",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "[]",
+     "wrong": "['residual']",
+     "seen_by": "converter",
+     "message": "own_blocks: fm-composed has none, and a file of its own has at least one"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "n_layer",
+   "key": "fm-composed.block_count",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "layers",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "num_hidden_layers",
+     "keys": [
+      "num_hidden_layers"
+     ],
+     "configurations_with_all_keys": 366
+    },
+    {
+     "expr": "n_layer",
+     "keys": [],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "num_layers",
+     "keys": [
+      "num_layers"
+     ],
+     "configurations_with_all_keys": 17
+    },
+    {
+     "expr": "n_layers",
+     "keys": [
+      "n_layers"
+     ],
+     "configurations_with_all_keys": 5
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "the largest {bid} of the checkpoint + 1 says the same (without layers that draft tokens)",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "num_hidden_layers",
+     "wrong": "num_hidden_layers - 1",
+     "seen_by": "converter",
+     "message": "tensor 'model.layers.1.input_layernorm.weight' [64] of the checkpoint: no line of the table takes it"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "n_ctx",
+   "key": "fm-composed.context_length",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "the longest text the model was made for",
+   "values": "a number; it changes no result, programs offer it as the largest context",
+   "usual_configuration": [
+    {
+     "expr": "max_position_embeddings",
+     "keys": [
+      "max_position_embeddings"
+     ],
+     "configurations_with_all_keys": 313
+    },
+    {
+     "expr": "n_positions",
+     "keys": [
+      "n_positions"
+     ],
+     "configurations_with_all_keys": 8
+    },
+    {
+     "expr": "max_sequence_length",
+     "keys": [
+      "max_sequence_length"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "max_seq_len",
+     "keys": [
+      "max_seq_len"
+     ],
+     "configurations_with_all_keys": 2
+    },
+    {
+     "expr": "seq_length",
+     "keys": [
+      "seq_length"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "max_position_embeddings",
+     "wrong": "max_position_embeddings // 2",
+     "seen_by": "nobody"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "nobody": 1
+   },
+   "not_seen": "never seen: it changes no result; it is only the context that programs offer. Nothing can show it but reading the configuration."
+  },
+  {
+   "name": "n_embd",
+   "key": "fm-composed.embedding_length",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "width of the stream",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "hidden_size",
+     "keys": [
+      "hidden_size"
+     ],
+     "configurations_with_all_keys": 397
+    },
+    {
+     "expr": "n_embd",
+     "keys": [],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "d_model",
+     "keys": [
+      "d_model"
+     ],
+     "configurations_with_all_keys": 55
+    },
+    {
+     "expr": "dim",
+     "keys": [
+      "dim"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "model_dim",
+     "keys": [
+      "model_dim"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "the columns of the embedding say the same",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "hidden_size",
+     "wrong": "hidden_size * 2",
+     "seen_by": "converter",
+     "message": "'token_embd.weight' must be 320 x 128 = n_vocab 320 x n_embd 128, but 'model.embed_tokens.weight' makes it 320 x 64"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "n_head",
+   "key": "fm-composed.attention.head_count",
+   "kind": "u32",
+   "layers": "one value, or a list with one for each layer",
+   "needed_when": "always",
+   "what": "heads of the query",
+   "values": "a number, or one for each layer",
+   "usual_configuration": [
+    {
+     "expr": "num_attention_heads",
+     "keys": [
+      "num_attention_heads"
+     ],
+     "configurations_with_all_keys": 375
+    },
+    {
+     "expr": "n_head",
+     "keys": [],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "num_heads",
+     "keys": [
+      "num_heads"
+     ],
+     "configurations_with_all_keys": 43
+    },
+    {
+     "expr": "n_heads",
+     "keys": [
+      "n_heads"
+     ],
+     "configurations_with_all_keys": 5
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "rows of the query's matrix = n_head x head_size",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "num_attention_heads",
+     "wrong": "num_attention_heads // 2",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_q.weight' must be 48 x 64 = (n_head 2 x head_size 24) x n_embd 64, but 'model.layers.0.self_attn.q_proj.weight' makes it 96 x 64 (and 1 more like this)"
+    },
+    {
+     "model": "llama",
+     "right": "num_attention_heads",
+     "wrong": "num_attention_heads // 2",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "head_size": {
+        "expr": "head_dim * 2"
+       },
+       "n_head_kv": {
+        "expr": "num_key_value_heads // 2"
+       }
+      }
+     },
+     "first_point": "Qcur-0",
+     "nmse": 0.9991286542046189,
+     "logits_nmse": 0.4047120256783124,
+     "limit": 3.730305072216702e-12
+    }
+   ],
+   "first_point": [
+    "Qcur"
+   ],
+   "seen_by": {
+    "converter": 1,
+    "comparison": 1
+   }
+  },
+  {
+   "name": "n_head_kv",
+   "key": "fm-composed.attention.head_count_kv",
+   "kind": "u32",
+   "layers": "one value, or a list with one for each layer",
+   "needed_when": "always",
+   "what": "heads of key and value; equal to n_head when there are no groups",
+   "values": "a number, or one for each layer",
+   "usual_configuration": [
+    {
+     "expr": "num_key_value_heads",
+     "keys": [
+      "num_key_value_heads"
+     ],
+     "configurations_with_all_keys": 194
+    },
+    {
+     "expr": "n_kv_heads",
+     "keys": [
+      "n_kv_heads"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "num_kv_heads",
+     "keys": [
+      "num_kv_heads"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "multi_query_group_num",
+     "keys": [
+      "multi_query_group_num"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "num_attention_heads",
+     "keys": [
+      "num_attention_heads"
+     ],
+     "configurations_with_all_keys": 375
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "rows of the key's matrix = n_head_kv x head_size",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "num_key_value_heads",
+     "wrong": "num_attention_heads",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_k.weight' must be 96 x 64 = (n_head_kv 4 x head_size 24) x n_embd 64, but 'model.layers.0.self_attn.k_proj.weight' makes it 48 x 64 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "head_size",
+   "key": "fm-composed.compose.head_size",
+   "kind": "u32",
+   "layers": "a list with one value for each layer (the table may give one for all)",
+   "needed_when": "always",
+   "what": "numbers in one head",
+   "values": "a number, or one for each layer",
+   "usual_configuration": [
+    {
+     "expr": "head_dim",
+     "keys": [
+      "head_dim"
+     ],
+     "configurations_with_all_keys": 128
+    },
+    {
+     "expr": "attention_head_dim",
+     "keys": [
+      "attention_head_dim"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "hidden_size // num_attention_heads",
+     "keys": [
+      "hidden_size",
+      "num_attention_heads"
+     ],
+     "configurations_with_all_keys": 375
+    },
+    {
+     "expr": "d_head",
+     "keys": [
+      "d_head"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "rows of the query's matrix / n_head; a configuration without head_dim means hidden_size // num_attention_heads",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "head_dim",
+     "wrong": "hidden_size // num_attention_heads",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_q.weight' must be 64 x 64 = (n_head 4 x head_size 16) x n_embd 64, but 'model.layers.0.self_attn.q_proj.weight' makes it 96 x 64 (and 1 more like this)"
+    },
+    {
+     "model": "llama",
+     "right": "head_dim",
+     "wrong": "head_dim * 2",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "n_head": {
+        "expr": "num_attention_heads // 2"
+       },
+       "n_head_kv": {
+        "expr": "num_key_value_heads // 2"
+       }
+      }
+     },
+     "first_point": "Qcur-0",
+     "nmse": 0.9991286542046189,
+     "logits_nmse": 0.4047120256783124,
+     "limit": 3.730305072216702e-12
+    }
+   ],
+   "first_point": [
+    "Qcur"
+   ],
+   "seen_by": {
+    "converter": 1,
+    "comparison": 1
+   }
+  },
+  {
+   "name": "n_ff",
+   "key": "fm-composed.feed_forward_length",
+   "kind": "u32",
+   "layers": "one value, or a list with one for each layer",
+   "needed_when": "always",
+   "what": "inner width of the dense feed-forward part",
+   "values": "a number, or one for each layer; 0 when all layers have experts",
+   "usual_configuration": [
+    {
+     "expr": "intermediate_size",
+     "keys": [
+      "intermediate_size"
+     ],
+     "configurations_with_all_keys": 323
+    },
+    {
+     "expr": "n_inner",
+     "keys": [
+      "n_inner"
+     ],
+     "configurations_with_all_keys": 7
+    },
+    {
+     "expr": "ffn_dim",
+     "keys": [
+      "ffn_dim"
+     ],
+     "configurations_with_all_keys": 10
+    },
+    {
+     "expr": "ffn_hidden_size",
+     "keys": [
+      "ffn_hidden_size"
+     ],
+     "configurations_with_all_keys": 3
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "columns of the down matrix of a layer without experts",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "intermediate_size",
+     "wrong": "hidden_size * 4",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_gate.weight' must be 256 x 64 = n_ff 256 x n_embd 64, but 'model.layers.0.mlp.gate_proj.weight' makes it 112 x 64 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "norm",
+   "key": "fm-composed.compose.norm",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "the kind of all norms on the stream",
+   "values": {
+    "rms": "RMS norm with a weight",
+    "rms_no_weight": "RMS norm without",
+    "layer": "LayerNorm with a weight, no bias",
+    "layer_bias": "LayerNorm with weight and bias",
+    "layer_no_weight": "LayerNorm without either"
+   },
+   "usual_configuration": [
+    {
+     "expr": "'rms' if rms_norm_eps is not None else 'layer'",
+     "keys": [
+      "rms_norm_eps"
+     ],
+     "configurations_with_all_keys": 172
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "norms with a .bias: layer_bias; no norm tensors at all: one of the two without weight; rms or layer: the code (a mean that is taken away is LayerNorm); rms_norm_eps in the configuration means rms",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "'rms'",
+     "wrong": "'layer'",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 0.01909737065571502,
+     "logits_nmse": 0.05709165694390864,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "'rms'",
+     "wrong": "'layer_bias'",
+     "seen_by": "converter",
+     "message": "'output_norm.bias' is missing: the options ask for 64 = n_embd 64"
+    },
+    {
+     "model": "qwen3",
+     "right": "'rms'",
+     "wrong": "'rms_no_weight'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_norm.weight' (from 'model.layers.0.input_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'rms'",
+     "wrong": "'layer_no_weight'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_norm.weight' (from 'model.layers.0.input_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "cohere2",
+     "right": "'layer'",
+     "wrong": "'rms'",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 0.018867737967791974,
+     "logits_nmse": 0.09160692888324548,
+     "limit": 6.505606288841975e-12
+    },
+    {
+     "model": "cohere2",
+     "right": "'layer'",
+     "wrong": "'rms_no_weight'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_norm.weight' (from 'model.layers.0.input_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 4 more like this)"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'layer_bias'",
+     "wrong": "'layer'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_norm.bias' (from 'blk.0.attn_norm.bias'): the options do not ask for this tensor, or there is no such name (and 3 more like this)"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'layer_bias'",
+     "wrong": "'rms'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_norm.bias' (from 'blk.0.attn_norm.bias'): the options do not ask for this tensor, or there is no such name (and 3 more like this)"
+    }
+   ],
+   "first_point": [
+    "attn_norm"
+   ],
+   "seen_by": {
+    "comparison": 2,
+    "converter": 6
+   }
+  },
+  {
+   "name": "norm_eps",
+   "key": "fm-composed.attention.layer_norm_rms_epsilon (norm rms*), fm-composed.attention.layer_norm_epsilon (norm layer*)",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "epsilon of every norm, also of query and key and behind the experts",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "rms_norm_eps",
+     "keys": [
+      "rms_norm_eps"
+     ],
+     "configurations_with_all_keys": 172
+    },
+    {
+     "expr": "layer_norm_eps",
+     "keys": [
+      "layer_norm_eps"
+     ],
+     "configurations_with_all_keys": 216
+    },
+    {
+     "expr": "layer_norm_epsilon",
+     "keys": [
+      "layer_norm_epsilon"
+     ],
+     "configurations_with_all_keys": 26
+    },
+    {
+     "expr": "norm_epsilon",
+     "keys": [
+      "norm_epsilon"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "norm_eps",
+     "keys": [],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "layernorm_epsilon",
+     "keys": [
+      "layernorm_epsilon"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "rms_norm_epsilon",
+     "keys": [
+      "rms_norm_epsilon"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "a constant of the code when the configuration has none; a wrong one is the smallest mistake there is (5e-8 in the logits)",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "rms_norm_eps",
+     "wrong": "1e-06",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 2.5062532158255653e-08,
+     "logits_nmse": 5.275805836393344e-08,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "rms_norm_eps",
+     "wrong": "1e-05",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 2.35720428955293e-08,
+     "logits_nmse": 4.96129626483163e-08,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "rms_norm_eps",
+     "wrong": "0.00027",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 2.521278433921675e-10,
+     "logits_nmse": 5.310471453566041e-10,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "cohere2",
+     "right": "layer_norm_eps",
+     "wrong": "1e-05",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 2.4466939907847915e-08,
+     "logits_nmse": 6.765833630682331e-08,
+     "limit": 6.505606288841975e-12
+    }
+   ],
+   "first_point": [
+    "attn_norm"
+   ],
+   "seen_by": {
+    "comparison": 4
+   }
+  },
+  {
+   "name": "attention_norm_place",
+   "key": "fm-composed.compose.attention_norm_place",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "where the norm of the attention stands",
+   "values": {
+    "before": "on its input",
+    "after": "on its output, before the sum",
+    "both": "one on each side"
+   },
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "two norms in a layer: before and before, or after and after; four: both and both; the names deceive (post_attention_layernorm stands before the feed-forward part in most models, after the attention in some)",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "'before'",
+     "wrong": "'after'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "lines": {
+       "attn_norm": "post_attention_norm"
+      }
+     },
+     "first_point": "Qcur-0",
+     "nmse": 0.09181453066249934,
+     "logits_nmse": 0.6415781727847137,
+     "limit": 3.3730137724294447e-12,
+     "graph_differs_at": "attn_norm-0 (only in the right graph)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'before'",
+     "wrong": "'both'",
+     "seen_by": "converter",
+     "message": "'blk.0.post_attention_norm.weight' is missing: the options ask for 64 = n_embd 64 (and 1 more like this)"
+    },
+    {
+     "model": "olmo2",
+     "right": "'after'",
+     "wrong": "'before'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "lines": {
+       "post_attention_norm": "attn_norm"
+      }
+     },
+     "first_point": "Qcur-0",
+     "nmse": 0.09949493552682191,
+     "logits_nmse": 0.6917873131578006,
+     "limit": 6.89450290023846e-12
+    },
+    {
+     "model": "gemma2",
+     "right": "'both'",
+     "wrong": "'before'",
+     "seen_by": "converter",
+     "message": "'blk.0.post_attention_norm.weight' (from 'model.layers.0.post_attention_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    },
+    {
+     "model": "gemma2",
+     "right": "'both'",
+     "wrong": "'after'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_norm.weight' (from 'model.layers.0.input_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    }
+   ],
+   "first_point": [
+    "Qcur"
+   ],
+   "seen_by": {
+    "comparison": 2,
+    "converter": 3
+   }
+  },
+  {
+   "name": "ffn_norm_place",
+   "key": "fm-composed.compose.ffn_norm_place",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "where the norm of the feed-forward part stands",
+   "values": {
+    "before": "on its input",
+    "after": "on its output, before the sum",
+    "both": "one on each side",
+    "shared": "it reads the normed input of the attention (needs parallel and a norm before the attention)"
+   },
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "as attention_norm_place; one norm in a layer: shared",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "'before'",
+     "wrong": "'after'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "lines": {
+       "ffn_norm": "post_ffw_norm"
+      }
+     },
+     "first_point": "ffn_out-0",
+     "nmse": 0.18849095137802813,
+     "logits_nmse": 0.2703623424623045,
+     "limit": 3.3730137724294447e-12,
+     "graph_differs_at": "ffn_norm-0 (only in the right graph)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'before'",
+     "wrong": "'both'",
+     "seen_by": "converter",
+     "message": "'blk.0.post_ffw_norm.weight' is missing: the options ask for 64 = n_embd 64 (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'before'",
+     "wrong": "'shared'",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_norm.weight' (from 'model.layers.0.post_attention_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "olmo2",
+     "right": "'after'",
+     "wrong": "'before'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "lines": {
+       "post_ffw_norm": "ffn_norm"
+      }
+     },
+     "first_point": "ffn_out-0",
+     "nmse": 0.31379098758816926,
+     "logits_nmse": 0.18858560279761935,
+     "limit": 6.89450290023846e-12
+    },
+    {
+     "model": "cohere2",
+     "right": "'shared'",
+     "wrong": "'before'",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_norm.weight' is missing: the options ask for 64 = n_embd 64 (and 4 more like this)"
+    },
+    {
+     "model": "cohere2",
+     "right": "'shared'",
+     "wrong": "'after'",
+     "seen_by": "converter",
+     "message": "'blk.0.post_ffw_norm.weight' is missing: the options ask for 64 = n_embd 64 (and 4 more like this)"
+    },
+    {
+     "model": "gemma2",
+     "right": "'both'",
+     "wrong": "'after'",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_norm.weight' (from 'model.layers.0.pre_feedforward_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    },
+    {
+     "model": "gemma2",
+     "right": "'both'",
+     "wrong": "'before'",
+     "seen_by": "converter",
+     "message": "'blk.0.post_ffw_norm.weight' (from 'model.layers.0.post_feedforward_layernorm.weight'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    }
+   ],
+   "first_point": [
+    "ffn_out"
+   ],
+   "seen_by": {
+    "comparison": 2,
+    "converter": 6
+   }
+  },
+  {
+   "name": "parallel",
+   "key": "fm-composed.use_parallel_residual",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "order of the two parts of a layer",
+   "values": {
+    "false": "attention, sum, feed-forward part, sum",
+    "true": "both read the input of the layer, and are added together"
+   },
+   "usual_configuration": [
+    {
+     "expr": "use_parallel_residual",
+     "keys": [
+      "use_parallel_residual"
+     ],
+     "configurations_with_all_keys": 2
+    },
+    {
+     "expr": "parallel_attn",
+     "keys": [
+      "parallel_attn"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "parallel_residual",
+     "keys": [
+      "parallel_residual"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "code",
+   "how": "one norm in a layer means true",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "comparison",
+     "first_point": "ffn_norm-0",
+     "nmse": 0.09864666801690972,
+     "logits_nmse": 0.0955647679932186,
+     "limit": 3.3730137724294447e-12,
+     "graph_differs_at": "ffn_inp-0 (only in the right graph)"
+    },
+    {
+     "model": "olmo2",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.770811882496092,
+     "logits_nmse": 0.5414458528131967,
+     "limit": 6.89450290023846e-12,
+     "graph_differs_at": "ffn_inp-0 (only in the right graph)"
+    },
+    {
+     "model": "cohere2",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "loader",
+     "message": "exit code 4: llama_model_load: error loading model: error loading model hyperparameters: key 'fm-composed.compose.ffn_norm_place' is 'shared', which needs use_parallel_residual = true and a norm before the attention | llama_model_load_from_file_impl: failed to load model"
+    }
+   ],
+   "first_point": [
+    "ffn_norm",
+    "ffn_out"
+   ],
+   "seen_by": {
+    "comparison": 2,
+    "loader": 1
+   }
+  },
+  {
+   "name": "embedding_norm",
+   "key": "fm-composed.compose.embedding_norm",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "a norm on the embedding before the first layer",
+   "values": {
+    "none": "none",
+    "weight": "a norm of the kind of `norm`",
+    "no_weight": "one of that kind without weight and bias"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "a tensor with n_embd numbers outside the layers besides the last norm; one without a weight shows only in the code",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "'no_weight'",
+     "wrong": "'none'",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 7.543901811875297e-10,
+     "logits_nmse": 0.05230817379625211,
+     "limit": 1e-11,
+     "graph_differs_at": "inp_normed (only in the right graph)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "'no_weight'",
+     "wrong": "'weight'",
+     "seen_by": "converter",
+     "message": "'token_embd_norm.weight' is missing: the options ask for 64 = n_embd 64"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'weight'",
+     "wrong": "'none'",
+     "seen_by": "converter",
+     "message": "'token_embd_norm.bias' (from 'token_embd_norm.bias'): the options do not ask for this tensor, or there is no such name"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'weight'",
+     "wrong": "'no_weight'",
+     "seen_by": "converter",
+     "message": "'token_embd_norm.bias' (from 'token_embd_norm.bias'): the options do not ask for this tensor, or there is no such name"
+    },
+    {
+     "model": "qwen3",
+     "right": "'none'",
+     "wrong": "'no_weight'",
+     "seen_by": "comparison",
+     "first_point": "attn_norm-0",
+     "nmse": 7.78839396175735e-10,
+     "logits_nmse": 0.0033502758685304535,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "'none'",
+     "wrong": "'weight'",
+     "seen_by": "converter",
+     "message": "'token_embd_norm.weight' is missing: the options ask for 64 = n_embd 64"
+    }
+   ],
+   "first_point": [
+    "attn_norm"
+   ],
+   "seen_by": {
+    "comparison": 2,
+    "converter": 4
+   }
+  },
+  {
+   "name": "qk_norm",
+   "key": "fm-composed.compose.qk_norm",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "norm of query and key, of the kind of `norm`, never with a bias",
+   "values": {
+    "none": "none",
+    "head": "over the numbers of one head",
+    "width": "over the whole projection, before it is cut into heads"
+   },
+   "usual_configuration": [
+    {
+     "expr": "'head' if use_qk_norm else 'none'",
+     "keys": [
+      "use_qk_norm"
+     ],
+     "configurations_with_all_keys": 9
+    },
+    {
+     "expr": "'head' if qk_layernorm else 'none'",
+     "keys": [
+      "qk_layernorm"
+     ],
+     "configurations_with_all_keys": 3
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "the weight has head_size numbers: head; n_head x head_size: width; no such tensor: none, or a norm without weight, which shows only in the code",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "'head'",
+     "wrong": "'width'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_q_norm.weight' must be 96 = n_head 4 x head_size 24, but 'model.layers.0.self_attn.q_norm.weight' makes it 24 (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'head'",
+     "wrong": "'none'",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'q_norm_weight' has no effect here: it exists only when qk_norm != 'none'",
+     "message": "'blk.0.attn_k_norm.weight' (from 'model.layers.0.self_attn.k_norm.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "olmo2",
+     "right": "'width'",
+     "wrong": "'head'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_q_norm.weight' must be 16 = head_size 16, but 'model.layers.0.self_attn.q_norm.weight' makes it 64 (and 1 more like this)"
+    },
+    {
+     "model": "olmo2",
+     "right": "'width'",
+     "wrong": "'none'",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'q_norm_weight' has no effect here: it exists only when qk_norm != 'none'",
+     "message": "'blk.0.attn_k_norm.weight' (from 'model.layers.0.self_attn.k_norm.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "llama",
+     "right": "'none'",
+     "wrong": "'head'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "q_norm_weight": false,
+       "k_norm_weight": false
+      }
+     },
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.02628512033641014,
+     "logits_nmse": 0.01908646593174558,
+     "limit": 3.730305072216702e-12
+    },
+    {
+     "model": "llama",
+     "right": "'none'",
+     "wrong": "'width'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "q_norm_weight": false,
+       "k_norm_weight": false
+      }
+     },
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.012311955725164954,
+     "logits_nmse": 0.011844555606747364,
+     "limit": 3.730305072216702e-12
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "converter": 4,
+    "comparison": 2
+   }
+  },
+  {
+   "name": "q_norm_weight",
+   "key": "fm-composed.compose.q_norm_weight",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "qk_norm != 'none'",
+   "what": "whether the query's norm has a weight",
+   "values": {
+    "true": "it has",
+    "false": "it has none"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_q_norm.weight' (from 'model.layers.0.self_attn.q_norm.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "llama",
+     "right": "None",
+     "wrong": "True",
+     "seen_by": "converter",
+     "changed_with_it": {
+      "with": {
+       "qk_norm": "head",
+       "k_norm_weight": false
+      }
+     },
+     "message": "'blk.0.attn_q_norm.weight' is missing: the options ask for 24 = head_size 24 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "k_norm_weight",
+   "key": "fm-composed.compose.k_norm_weight",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "qk_norm != 'none'",
+   "what": "whether the key's norm has a weight",
+   "values": {
+    "true": "it has",
+    "false": "it has none"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_k_norm.weight' is missing: the options ask for 16 = head_size 16 (and 3 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_k_norm.weight' (from 'model.layers.0.self_attn.k_norm.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "q_bias",
+   "key": "fm-composed.compose.q_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "bias of the query's projection",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [
+    {
+     "expr": "attention_bias",
+     "keys": [
+      "attention_bias"
+     ],
+     "configurations_with_all_keys": 159
+    },
+    {
+     "expr": "qkv_bias",
+     "keys": [
+      "qkv_bias"
+     ],
+     "configurations_with_all_keys": 54
+    },
+    {
+     "expr": "use_qkv_bias",
+     "keys": [
+      "use_qkv_bias"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "use_bias",
+     "keys": [
+      "use_bias"
+     ],
+     "configurations_with_all_keys": 14
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "llama",
+     "right": "attention_bias",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_q.bias' (from 'model.layers.0.self_attn.q_proj.bias'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "attention_bias",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_q.bias' is missing: the options ask for 96 = n_head 4 x head_size 24 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "k_bias",
+   "key": "fm-composed.compose.k_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "bias of the key's projection",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [
+    {
+     "expr": "attention_bias",
+     "keys": [
+      "attention_bias"
+     ],
+     "configurations_with_all_keys": 159
+    },
+    {
+     "expr": "qkv_bias",
+     "keys": [
+      "qkv_bias"
+     ],
+     "configurations_with_all_keys": 54
+    },
+    {
+     "expr": "use_qkv_bias",
+     "keys": [
+      "use_qkv_bias"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "use_bias",
+     "keys": [
+      "use_bias"
+     ],
+     "configurations_with_all_keys": 14
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "llama",
+     "right": "attention_bias",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_k.bias' (from 'model.layers.0.self_attn.k_proj.bias'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "attention_bias",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_k.bias' is missing: the options ask for 48 = n_head_kv 2 x head_size 24 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "v_bias",
+   "key": "fm-composed.compose.v_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "bias of the value's projection",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [
+    {
+     "expr": "attention_bias",
+     "keys": [
+      "attention_bias"
+     ],
+     "configurations_with_all_keys": 159
+    },
+    {
+     "expr": "qkv_bias",
+     "keys": [
+      "qkv_bias"
+     ],
+     "configurations_with_all_keys": 54
+    },
+    {
+     "expr": "use_qkv_bias",
+     "keys": [
+      "use_qkv_bias"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "use_bias",
+     "keys": [
+      "use_bias"
+     ],
+     "configurations_with_all_keys": 14
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "llama",
+     "right": "attention_bias",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_v.bias' (from 'model.layers.0.self_attn.v_proj.bias'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "attention_bias",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_v.bias' is missing: the options ask for 48 = n_head_kv 2 x head_size 24 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "o_bias",
+   "key": "fm-composed.compose.o_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "bias of the attention's output projection",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [
+    {
+     "expr": "attention_out_bias",
+     "keys": [
+      "attention_out_bias"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "attention_bias",
+     "keys": [
+      "attention_bias"
+     ],
+     "configurations_with_all_keys": 159
+    },
+    {
+     "expr": "use_bias",
+     "keys": [
+      "use_bias"
+     ],
+     "configurations_with_all_keys": 14
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "often without one where q, k and v have it",
+   "trials": [
+    {
+     "model": "llama",
+     "right": "attention_bias",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_output.bias' (from 'model.layers.0.self_attn.o_proj.bias'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "attention_bias",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_output.bias' is missing: the options ask for 64 = n_embd 64 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "window",
+   "key": "fm-composed.attention.sliding_window",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "tokens that a layer with a window sees",
+   "values": "0: no layer has one; n: a token sees itself and the n - 1 before it",
+   "usual_configuration": [
+    {
+     "expr": "sliding_window if use_sliding_window else 0",
+     "keys": [
+      "sliding_window",
+      "use_sliding_window"
+     ],
+     "configurations_with_all_keys": 10
+    },
+    {
+     "expr": "sliding_window or 0",
+     "keys": [
+      "sliding_window"
+     ],
+     "configurations_with_all_keys": 74
+    },
+    {
+     "expr": "local_attention_window",
+     "keys": [
+      "local_attention_window"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "sliding_window in transformers counts like this; a maker's own code may count one more or less",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "sliding_window",
+     "wrong": "sliding_window - 1",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.11570820911537019,
+     "logits_nmse": 0.26409150385980784,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "olmo3",
+     "right": "sliding_window",
+     "wrong": "sliding_window + 1",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.08028692715644375,
+     "logits_nmse": 0.19415312844474591,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "olmo3",
+     "right": "sliding_window",
+     "wrong": "0",
+     "seen_by": "comparison",
+     "the_converter_says_first": "nobody read the configuration's key 'rope_parameters.sliding_attention.rope_theta' = 7000.0: an option must use it, or not_read must say why not",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.0218076970732684,
+     "logits_nmse": 1.140125544299778,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "qwen3",
+     "right": "0",
+     "wrong": "9",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "window_layers": true,
+       "rope_base_window": {
+        "expr": "rope_parameters['rope_theta']"
+       }
+      }
+     },
+     "first_point": "attn_out-0",
+     "nmse": 1.5960925867451414,
+     "logits_nmse": 0.34605701401142586,
+     "limit": 3.3730137724294447e-12
+    }
+   ],
+   "first_point": [
+    "attn_out",
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 4
+   }
+  },
+  {
+   "name": "window_layers",
+   "key": "fm-composed.attention.sliding_window_pattern",
+   "kind": "bool",
+   "layers": "a list with one value for each layer (the table may give one for all)",
+   "needed_when": "window > 0",
+   "what": "the layers with the window",
+   "values": "true or false for each layer, at least one true",
+   "usual_configuration": [
+    {
+     "expr": "[kind == 'sliding_attention' for kind in layer_types]",
+     "keys": [
+      "kind",
+      "layer_types"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "[(i + 1) % sliding_window_pattern != 0 for i in range(num_hidden_layers)]",
+     "keys": [
+      "i",
+      "num_hidden_layers",
+      "range",
+      "sliding_window_pattern"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "[i >= max_window_layers for i in range(num_hidden_layers)]",
+     "keys": [
+      "i",
+      "max_window_layers",
+      "num_hidden_layers",
+      "range"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "[kind == 'sliding_attention' for kind in layer_types]",
+     "wrong": "[i == num_hidden_layers - 2 or kind == 'sliding_attention' for i, kind in enumerate(layer_types)]",
+     "seen_by": "comparison",
+     "the_converter_says_first": "nobody read the configuration's key 'rope_parameters.full_attention.rope_theta' = 7000.0: an option must use it, or not_read must say why not",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.0218076970732684,
+     "logits_nmse": 0.3473560219927088,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "olmo3",
+     "right": "[kind == 'sliding_attention' for kind in layer_types]",
+     "wrong": "[i != 0 and kind == 'sliding_attention' for i, kind in enumerate(layer_types)]",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.0218076970732684,
+     "logits_nmse": 0.9552167053924058,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "olmo3",
+     "right": "[kind == 'sliding_attention' for kind in layer_types]",
+     "wrong": "[kind != 'sliding_attention' for kind in layer_types]",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.0218076970732684,
+     "logits_nmse": 1.1679637998798733,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "exaone4",
+     "right": "[kind == 'sliding_attention' for kind in layer_types]",
+     "wrong": "[kind != 'sliding_attention' for kind in layer_types]",
+     "seen_by": "converter",
+     "message": "option 'rope_base' is missing: it is needed when rope_outside_window"
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 3,
+    "converter": 1
+   }
+  },
+  {
+   "name": "rope_size",
+   "key": "fm-composed.compose.rope_size",
+   "kind": "u32",
+   "layers": "a list with one value for each layer (the table may give one for all)",
+   "needed_when": "always",
+   "what": "numbers of each head that turn with the position",
+   "values": "even, at most head_size; 0: this layer has no rope; one number, or one for each layer",
+   "usual_configuration": [
+    {
+     "expr": "int(head_size * rope_parameters['partial_rotary_factor'])",
+     "keys": [
+      "int",
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "int(head_size * rotary_pct)",
+     "keys": [
+      "int",
+      "rotary_pct"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "head_size",
+     "keys": [],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "code",
+   "how": "a share of the head by partial_rotary_factor; whether the layers without a window turn at all shows only in the code or in a list of layers",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "head_size",
+     "wrong": "head_size // 2",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.1748097782177644,
+     "logits_nmse": 0.10679713520750056,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "glm4_moe",
+     "right": "int(head_size * rope_parameters['partial_rotary_factor'])",
+     "wrong": "head_size",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.293903802761719,
+     "logits_nmse": 0.15685766667847098,
+     "limit": 5.145863299645843e-12
+    },
+    {
+     "model": "exaone4",
+     "right": "[head_size if kind == 'sliding_attention' else 0 for kind in layer_types]",
+     "wrong": "head_size",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "rope_base": {
+        "expr": "rope_parameters['rope_theta']"
+       },
+       "rope_scaling_layers": "all"
+      }
+     },
+     "first_point": "attn_out-3",
+     "nmse": 0.08074499860587445,
+     "logits_nmse": 0.019473690358107545,
+     "limit": 1.4069297189456038e-11
+    },
+    {
+     "model": "qwen3",
+     "right": "head_size",
+     "wrong": "[0 if i == num_hidden_layers - 1 else head_size for i in range(num_hidden_layers)]",
+     "seen_by": "comparison",
+     "first_point": "attn_out-1",
+     "nmse": 0.2563646777100435,
+     "logits_nmse": 0.029948059510185122,
+     "limit": 3.3730137724294447e-12,
+     "graph_differs_at": "Qcur_rope-1 (only in the right graph)"
+    }
+   ],
+   "first_point": [
+    "Qcur_rope",
+    "attn_out"
+   ],
+   "seen_by": {
+    "comparison": 4
+   }
+  },
+  {
+   "name": "rope_kind",
+   "key": "fm-composed.compose.rope_kind",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size)",
+   "what": "which numbers of a head turn together",
+   "values": {
+    "halves": "number i with number i + rope_size / 2 (rotate_half in transformers)",
+    "pairs": "number 2i with 2i + 1 (complex numbers, or [..., ::2]); also a model of halves whose q and k the table permutes"
+   },
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "halves in nearly all of transformers",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "'halves'",
+     "wrong": "'pairs'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.29168791955506,
+     "logits_nmse": 0.11319642522919582,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "llama",
+     "right": "'pairs'",
+     "wrong": "'halves'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.854920893939421,
+     "logits_nmse": 0.0912156509130411,
+     "limit": 3.730305072216702e-12
+    },
+    {
+     "model": "cohere2",
+     "right": "'pairs'",
+     "wrong": "'halves'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.5497655410932305,
+     "logits_nmse": 0.18232620388445667,
+     "limit": 6.505606288841975e-12
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "rope_base",
+   "key": "fm-composed.rope.freq_base",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "rope_outside_window",
+   "what": "base of the rope in the layers without a window",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['full_attention']['rope_theta']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "rope_parameters['rope_theta']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "rope_parameters['rope_theta']",
+     "wrong": "10000.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.1188806116300385,
+     "logits_nmse": 0.003132719679028341,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['rope_theta']",
+     "wrong": "10000.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.03364512051681942,
+     "logits_nmse": 0.0008148577063128176,
+     "limit": 1.484915401609757e-11
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "rope_base_window",
+   "key": "fm-composed.rope.freq_base_swa",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "rope_inside_window",
+   "what": "base of the rope in the layers with a window",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['sliding_attention']['rope_theta']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "rope_local_base_freq",
+     "keys": [
+      "rope_local_base_freq"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "rope_parameters['rope_theta']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['sliding_attention']['rope_theta']",
+     "wrong": "10000.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.11190074431744425,
+     "logits_nmse": 0.0010484407914544789,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "gemma3_text",
+     "right": "rope_parameters['sliding_attention']['rope_theta']",
+     "wrong": "rope_parameters['full_attention']['rope_theta']",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.7624938466499234,
+     "logits_nmse": 0.001914913985531793,
+     "limit": 1.576375319362662e-12
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "rope_scaling",
+   "key": "fm-composed.rope.scaling.type",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size)",
+   "what": "what is done to the positions for long texts",
+   "values": {
+    "none": "nothing, or the tensor of rope_factors",
+    "linear": "positions divided by the factor",
+    "yarn": "YaRN, with its two limits rounded to whole numbers (truncate true)"
+   },
+   "usual_configuration": [
+    {
+     "expr": "{'default': 'none', 'linear': 'linear', 'yarn': 'yarn', 'llama3': 'none'}[rope_parameters['rope_type']]",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "{'default': 'none', 'linear': 'linear', 'yarn': 'yarn', 'llama3': 'none'}[rope_parameters['full_attention']['rope_type']]",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "rope_type; llama3 and YaRN with truncate false go into rope_factors; dynamic and longrope are out of reach",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "{'default': 'none', 'yarn': 'yarn'}[rope_parameters['full_attention']['rope_type']]",
+     "wrong": "'none'",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'rope_yarn_ext_factor' has no effect here: it exists only when any(rope_size) and rope_scaling == 'yarn'",
+     "message": "nobody read the configuration's key 'rope_parameters.full_attention.beta_fast' = 32.0: an option must use it, or not_read must say why not"
+    },
+    {
+     "model": "olmo3",
+     "right": "{'default': 'none', 'yarn': 'yarn'}[rope_parameters['full_attention']['rope_type']]",
+     "wrong": "'linear'",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'rope_yarn_ext_factor' has no effect here: it exists only when any(rope_size) and rope_scaling == 'yarn'",
+     "message": "nobody read the configuration's key 'rope_parameters.full_attention.beta_fast' = 32.0: an option must use it, or not_read must say why not"
+    },
+    {
+     "model": "gemma3_text",
+     "right": "{'default': 'none', 'linear': 'linear'}[rope_parameters['full_attention']['rope_type']]",
+     "wrong": "'none'",
+     "seen_by": "comparison",
+     "the_converter_says_first": "nobody read the configuration's key 'rope_parameters.full_attention.factor' = 8.0: an option must use it, or not_read must say why not",
+     "first_point": "Qcur_rope-5",
+     "nmse": 0.7850786381592728,
+     "logits_nmse": 0.003427889573728383,
+     "limit": 1.576375319362662e-12
+    },
+    {
+     "model": "gemma3_text",
+     "right": "{'default': 'none', 'linear': 'linear'}[rope_parameters['full_attention']['rope_type']]",
+     "wrong": "'yarn'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "rope_scaling_factor": 8.0,
+       "rope_scaling_context": 32,
+       "rope_yarn_beta_fast": 32.0,
+       "rope_yarn_beta_slow": 1.0,
+       "rope_yarn_ext_factor": 1.0
+      }
+     },
+     "first_point": "Qcur_rope-5",
+     "nmse": 0.49472046494121086,
+     "logits_nmse": 0.003306781798019933,
+     "limit": 1.576375319362662e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "{'default': 'none', 'linear': 'linear', 'yarn': 'yarn'}[rope_parameters['rope_type']]",
+     "wrong": "'linear'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "rope_scaling_factor": 2.0
+      }
+     },
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.839918772536546,
+     "logits_nmse": 0.06702877660812229,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "{'default': 'none', 'linear': 'linear', 'yarn': 'yarn'}[rope_parameters['rope_type']]",
+     "wrong": "'yarn'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "rope_scaling_factor": 8.0,
+       "rope_scaling_context": 32,
+       "rope_yarn_beta_fast": 32.0,
+       "rope_yarn_beta_slow": 1.0,
+       "rope_yarn_ext_factor": 1.0
+      }
+     },
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.9560792966137097,
+     "logits_nmse": 0.1107136858059195,
+     "limit": 3.3730137724294447e-12
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "converter": 2,
+    "comparison": 4
+   }
+  },
+  {
+   "name": "rope_scaling_factor",
+   "key": "fm-composed.rope.scaling.factor",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size) and rope_scaling != 'none'",
+   "what": "the factor of linear and YaRN",
+   "values": "above 0",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['factor']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "rope_parameters['full_attention']['factor']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['factor']",
+     "wrong": "4.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.22969679270747484,
+     "logits_nmse": 0.007668885687743966,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "gemma3_text",
+     "right": "rope_parameters['full_attention']['factor']",
+     "wrong": "4.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-5",
+     "nmse": 0.4745352935597138,
+     "logits_nmse": 0.0016872846076011327,
+     "limit": 1.576375319362662e-12
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "rope_scaling_context",
+   "key": "fm-composed.rope.scaling.original_context_length",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size) and rope_scaling == 'yarn'",
+   "what": "YaRN: the context before the scaling",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['original_max_position_embeddings']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "rope_parameters['full_attention']['original_max_position_embeddings']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['original_max_position_embeddings']",
+     "wrong": "64",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.596288194268,
+     "logits_nmse": 0.02037296816304021,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['original_max_position_embeddings']",
+     "wrong": "33",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "olmo3-long",
+     "right": "rope_parameters['full_attention']['original_max_position_embeddings']",
+     "wrong": "4096",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "gpt_oss",
+     "right": "rope_parameters['original_max_position_embeddings']",
+     "wrong": "64",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.38871937886404734,
+     "logits_nmse": 0.07032722927411883,
+     "limit": 4.791706616752514e-12
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2,
+    "nobody": 2
+   },
+   "not_seen": "as rope_yarn_beta_fast: 33 for 32 is not seen, 64 is."
+  },
+  {
+   "name": "rope_yarn_beta_fast",
+   "key": "fm-composed.rope.scaling.yarn_beta_fast",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size) and rope_scaling == 'yarn'",
+   "what": "YaRN: the upper limit",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['beta_fast']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "rope_parameters['full_attention']['beta_fast']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "32 when the configuration has none",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['beta_fast']",
+     "wrong": "16.0",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['beta_fast']",
+     "wrong": "31.0",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "olmo3-long",
+     "right": "rope_parameters['full_attention']['beta_fast']",
+     "wrong": "8.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.023177996337489216,
+     "logits_nmse": 0.0008800033900567118,
+     "limit": 1.454398053775916e-11
+    },
+    {
+     "model": "olmo3-long",
+     "right": "rope_parameters['full_attention']['beta_fast']",
+     "wrong": "16.0",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "gpt_oss",
+     "right": "rope_parameters['beta_fast']",
+     "wrong": "16.0",
+     "seen_by": "nobody"
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "nobody": 4,
+    "comparison": 1
+   },
+   "not_seen": "the engine and transformers round YaRN's two limits to whole numbers (floor and ceiling), so a wrong number is seen only when a limit moves to another whole number. With an original context of 32 the lower limit is held at 0 and no value shows; with 2048 it does. Take the number from the configuration."
+  },
+  {
+   "name": "rope_yarn_beta_slow",
+   "key": "fm-composed.rope.scaling.yarn_beta_slow",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size) and rope_scaling == 'yarn'",
+   "what": "YaRN: the lower limit",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['beta_slow']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "rope_parameters['full_attention']['beta_slow']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "1 when the configuration has none",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['beta_slow']",
+     "wrong": "2.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.3456640429167681,
+     "logits_nmse": 0.016780813044519394,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "olmo3",
+     "right": "rope_parameters['full_attention']['beta_slow']",
+     "wrong": "1.1",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "olmo3-long",
+     "right": "rope_parameters['full_attention']['beta_slow']",
+     "wrong": "2.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.0039116883673878,
+     "logits_nmse": 0.00018544822075442708,
+     "limit": 1.454398053775916e-11
+    },
+    {
+     "model": "gpt_oss",
+     "right": "rope_parameters['beta_slow']",
+     "wrong": "2.0",
+     "seen_by": "nobody"
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2,
+    "nobody": 2
+   },
+   "not_seen": "as rope_yarn_beta_fast: 1.1 for 1.0 is not seen, 2.0 is."
+  },
+  {
+   "name": "rope_yarn_ext_factor",
+   "key": "fm-composed.rope.scaling.yarn_ext_factor",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size) and rope_scaling == 'yarn'",
+   "what": "YaRN: how much of it is mixed in",
+   "values": "1.0 in every known model",
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "transformers has no such number: 1.0",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "1.0",
+     "wrong": "0.5",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.6417378719363094,
+     "logits_nmse": 0.038619808230189526,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "olmo3",
+     "right": "1.0",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.5825360851112213,
+     "logits_nmse": 0.038462781204536556,
+     "limit": 1.484915401609757e-11
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "rope_attention_factor",
+   "key": "fm-composed.rope.scaling.attn_factor",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size)",
+   "what": "a further factor on cos and sin",
+   "values": "1.0: nothing more; with YaRN the engine has already applied 0.1 x ln(factor) + 1",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['attention_factor'] / (0.1 * log(rope_parameters['factor']) + 1)",
+     "keys": [
+      "log",
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "1.0 when the configuration names no attention_factor",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "1.0",
+     "wrong": "1.2",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.04000001906052702,
+     "logits_nmse": 0.02813838972944616,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "olmo3",
+     "right": "1.0",
+     "wrong": "1.2079441547393799",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-3",
+     "nmse": 0.043240775720901715,
+     "logits_nmse": 0.008781397920999896,
+     "limit": 1.484915401609757e-11
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "rope_factors",
+   "key": "fm-composed.compose.rope_factors",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "any(rope_size)",
+   "what": "numbers that divide the frequencies, one for each pair that turns; the converter makes the tensor rope_freqs.weight",
+   "values": {
+    "false": "none",
+    "{\"llama3\": \"rope_parameters\"}": "by the rule of llama3, from that part of the configuration",
+    "{\"yarn\": \"rope_parameters\"}": "YaRN without rounding (truncate false); rope_scaling is then none and rope_attention_factor 0.1 x ln(factor) + 1",
+    "{\"list\": \"<expression>\"}": "the numbers themselves"
+   },
+   "usual_configuration": [],
+   "decided_by": "configuration",
+   "how": "rope_type llama3, or yarn with truncate false",
+   "trials": [
+    {
+     "model": "llama",
+     "right": "{'llama3': 'rope_parameters'}",
+     "wrong": "False",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.8186866874127281,
+     "logits_nmse": 0.0905706582218072,
+     "limit": 3.730305072216702e-12
+    },
+    {
+     "model": "gpt_oss-exact",
+     "right": "{'yarn': 'rope_parameters'}",
+     "wrong": "False",
+     "seen_by": "comparison",
+     "the_converter_says_first": "nobody read the configuration's key 'rope_parameters.beta_fast' = 32.0: an option must use it, or not_read must say why not",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.7300081991715163,
+     "logits_nmse": 0.14526943514693125,
+     "limit": 4.571458453762656e-12
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "rope_scaling_layers",
+   "key": "fm-composed.compose.rope_scaling_layers",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "rope_outside_window and rope_inside_window and (rope_scaling != 'none' or rope_factors or rope_attention_factor != 1.0)",
+   "what": "which layers the scaling, the factors and the factor on cos and sin are for",
+   "values": {
+    "full": "the layers without a window",
+    "all": "all layers"
+   },
+   "usual_configuration": [
+    {
+     "expr": "'full' if rope_parameters['sliding_attention']['rope_type'] == 'default' else 'all'",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "rope_parameters with one part for each kind of layer",
+   "trials": [
+    {
+     "model": "olmo3",
+     "right": "'all' if rope_parameters['sliding_attention']['rope_type'] != 'default' else 'full'",
+     "wrong": "'all'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 1.0218076970732684,
+     "logits_nmse": 0.22559258768515167,
+     "limit": 1.484915401609757e-11
+    },
+    {
+     "model": "gemma3_text",
+     "right": "'all' if rope_parameters['sliding_attention']['rope_type'] != 'default' else 'full'",
+     "wrong": "'all'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.96159698615382,
+     "logits_nmse": 0.015558232568900057,
+     "limit": 1.576375319362662e-12
+    },
+    {
+     "model": "rich-experts",
+     "right": "'all'",
+     "wrong": "'full'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_rope-0",
+     "nmse": 0.46483553177161174,
+     "logits_nmse": 0.30796149908919895,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "Qcur_rope"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "attention_scale",
+   "key": "fm-composed.attention.scale",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "what the scores are multiplied by before the softmax",
+   "values": "0.0: 1 / sqrt(head_size); another number: that number",
+   "usual_configuration": [
+    {
+     "expr": "1 / sqrt(query_pre_attn_scalar)",
+     "keys": [
+      "query_pre_attn_scalar",
+      "sqrt"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "attention_multiplier",
+     "keys": [
+      "attention_multiplier"
+     ],
+     "configurations_with_all_keys": 9
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "gemma2-scalar",
+     "right": "1 / sqrt(query_pre_attn_scalar)",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.019655363865079344,
+     "logits_nmse": 0.0006638633491692345,
+     "limit": 1.0209730789449142e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "0.0",
+     "wrong": "0.25",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.029774195069587533,
+     "logits_nmse": 0.007712899268845118,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "gemma3_text",
+     "right": "1 / sqrt(query_pre_attn_scalar)",
+     "wrong": "1 / sqrt(hidden_size // num_attention_heads)",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.01913133006984768,
+     "logits_nmse": 0.001175329844720586,
+     "limit": 1.576375319362662e-12
+    }
+   ],
+   "first_point": [
+    "attn_out"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "attention_scale_position",
+   "key": "fm-composed.compose.attention_scale_position",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "a further scale of the query that depends on the position p, with length n, strength s and offset o",
+   "values": {
+    "none": "none",
+    "log": "1 + s x ln(1 + floor((p + o) / n))",
+    "power": "(1 + (p + o) / n) ^ s"
+   },
+   "usual_configuration": [
+    {
+     "expr": "'log' if rope_parameters['llama_4_scaling_beta'] else 'none'",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "'log'",
+     "wrong": "'none'",
+     "seen_by": "comparison",
+     "the_converter_says_first": "option 'attention_scale_layers' has no effect here: it exists only when attention_scale_position != 'none'",
+     "first_point": "attn_out-0",
+     "nmse": 0.11041598000242907,
+     "logits_nmse": 0.2688733733839916,
+     "limit": 1e-11,
+     "graph_differs_at": "Qcur_scaled-0 (only in the right graph)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "'log'",
+     "wrong": "'power'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-0",
+     "nmse": 0.0975373488733642,
+     "logits_nmse": 0.10786661095701731,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "'power'",
+     "wrong": "'log'",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-3",
+     "nmse": 0.05808869870668234,
+     "logits_nmse": 4.479057080270413e-05,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "'power'",
+     "wrong": "'none'",
+     "seen_by": "comparison",
+     "the_converter_says_first": "option 'attention_scale_layers' has no effect here: it exists only when attention_scale_position != 'none'",
+     "first_point": "attn_out-3",
+     "nmse": 0.014153003817963755,
+     "logits_nmse": 0.0004805437549960779,
+     "limit": 1e-11,
+     "graph_differs_at": "Qcur_scaled-3 (only in the right graph)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'none'",
+     "wrong": "'log'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "attention_scale_layers": "all",
+       "attention_scale_length": 7,
+       "attention_scale_strength": 0.1,
+       "attention_scale_offset": 0.0
+      }
+     },
+     "first_point": "attn_out-0",
+     "nmse": 0.02038299964078214,
+     "logits_nmse": 0.005306010820702013,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "'none'",
+     "wrong": "'power'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "attention_scale_layers": "all",
+       "attention_scale_length": 7,
+       "attention_scale_strength": 0.1,
+       "attention_scale_offset": 0.0
+      }
+     },
+     "first_point": "attn_out-0",
+     "nmse": 0.02726430286120863,
+     "logits_nmse": 0.007069629691239114,
+     "limit": 3.3730137724294447e-12
+    }
+   ],
+   "first_point": [
+    "attn_out",
+    "Qcur_scaled"
+   ],
+   "seen_by": {
+    "comparison": 6
+   }
+  },
+  {
+   "name": "attention_scale_layers",
+   "key": "fm-composed.compose.attention_scale_layers",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "attention_scale_position != 'none'",
+   "what": "the layers of that scale",
+   "values": {
+    "all": "all",
+    "no_rope": "those without a rope"
+   },
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "'all'",
+     "wrong": "'no_rope'",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.11041598000242907,
+     "logits_nmse": 0.2661682333704475,
+     "limit": 1e-11,
+     "graph_differs_at": "Qcur_scaled-0 (only in the right graph)"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'no_rope'",
+     "wrong": "'all'",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.03879535350083903,
+     "logits_nmse": 0.003792844361319532,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "attn_out"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "attention_scale_length",
+   "key": "fm-composed.attention.temperature_length",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "attention_scale_position != 'none'",
+   "what": "n of that scale",
+   "values": "above 0",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['original_max_position_embeddings']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "7",
+     "wrong": "8",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-0",
+     "nmse": 0.0012647415897652366,
+     "logits_nmse": 0.018007971219762553,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "7",
+     "wrong": "8",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-3",
+     "nmse": 0.0020543600239653495,
+     "logits_nmse": 1.6688214397105136e-06,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-experts",
+     "right": "7",
+     "wrong": "4096",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-0",
+     "nmse": 0.20234543763537613,
+     "logits_nmse": 0.2688733733839916,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "Qcur_scaled"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "attention_scale_strength",
+   "key": "fm-composed.attention.temperature_scale",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "attention_scale_position != 'none'",
+   "what": "s of that scale",
+   "values": "not 0",
+   "usual_configuration": [
+    {
+     "expr": "rope_parameters['llama_4_scaling_beta']",
+     "keys": [
+      "rope_parameters"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "0.4",
+     "wrong": "0.3",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-0",
+     "nmse": 0.012646590009461976,
+     "logits_nmse": 0.05139864591213556,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "0.4",
+     "wrong": "0.3",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-3",
+     "nmse": 0.0402922362244642,
+     "logits_nmse": 3.1631540264660086e-05,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "Qcur_scaled"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "attention_scale_offset",
+   "key": "fm-composed.compose.attention_scale_offset",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "attention_scale_position != 'none'",
+   "what": "o of that scale",
+   "values": "0.0 or 1.0: whether the positions count from 0 or from 1",
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "0.0",
+     "wrong": "1.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-0",
+     "nmse": 0.00045288226056975543,
+     "logits_nmse": 0.005117672214862667,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "1.0",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "Qcur_scaled-3",
+     "nmse": 9.141882567138442e-05,
+     "logits_nmse": 1.5225492080368845e-07,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "Qcur_scaled"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "attention_soft_cap",
+   "key": "fm-composed.attn_logit_softcapping",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "a soft limit of the scores before the softmax",
+   "values": "0.0: none; c: c x tanh(score / c)",
+   "usual_configuration": [
+    {
+     "expr": "attn_logit_softcapping or 0.0",
+     "keys": [
+      "attn_logit_softcapping"
+     ],
+     "configurations_with_all_keys": 6
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "gemma2",
+     "right": "attn_logit_softcapping or 0.0",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 2.5401463821403456e-07,
+     "logits_nmse": 1.567412537006786e-08,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "gemma2",
+     "right": "attn_logit_softcapping or 0.0",
+     "wrong": "30.0",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 7.99348664562628e-07,
+     "logits_nmse": 4.919944125436991e-08,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "rich-dense",
+     "right": "3.0",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.006612493775761158,
+     "logits_nmse": 0.004060653053791521,
+     "limit": 1e-11
+    },
+    {
+     "model": "qwen3",
+     "right": "0.0",
+     "wrong": "50.0",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 5.623554123924368e-07,
+     "logits_nmse": 2.2329904281992102e-07,
+     "limit": 3.3730137724294447e-12
+    }
+   ],
+   "first_point": [
+    "attn_out"
+   ],
+   "seen_by": {
+    "comparison": 4
+   }
+  },
+  {
+   "name": "attention_gate",
+   "key": "fm-composed.compose.attention_gate",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "a gate on the attention's output: sigmoid of a projection",
+   "values": {
+    "none": "none",
+    "head": "one number for each head",
+    "number": "one for each number"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "a further matrix in the attention: n_head rows: head; n_head x head_size or n_embd rows: number",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "'number'",
+     "wrong": "'none'",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'attention_gate_place' has no effect here: it exists only when attention_gate != 'none' or 'attention_gate' in own_blocks",
+     "message": "'blk.0.attn_gate.weight' (from 'model.layers.0.self_attn.gate_proj.weight'): the options do not ask for this tensor, or there is no such name (and 4 more like this)"
+    },
+    {
+     "model": "afmoe",
+     "right": "'number'",
+     "wrong": "'head'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_gate.weight' must be 4 x 64 = n_head 4 x n_embd 64, but 'model.layers.0.self_attn.gate_proj.weight' makes it 96 x 64 (and 4 more like this)"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'head'",
+     "wrong": "'number'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_gate.weight' must be 64 x 64 = (n_head 4 x head_size 16) x n_embd 64, but 'blk.0.attn_gate.weight' makes it 4 x 64"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'head'",
+     "wrong": "'none'",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'attention_gate_place' has no effect here: it exists only when attention_gate != 'none' or 'attention_gate' in own_blocks",
+     "message": "'blk.0.attn_gate.bias' (from 'blk.0.attn_gate.bias'): the options do not ask for this tensor, or there is no such name (and 3 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'none'",
+     "wrong": "'number'",
+     "seen_by": "converter",
+     "changed_with_it": {
+      "with": {
+       "attention_gate_place": "before_output",
+       "attention_gate_input": "normed",
+       "attention_gate_bias": false
+      }
+     },
+     "message": "'blk.0.attn_gate.weight' is missing: the options ask for 96 x 64 = (n_head 4 x head_size 24) x n_embd 64 (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "'none'",
+     "wrong": "'head'",
+     "seen_by": "converter",
+     "changed_with_it": {
+      "with": {
+       "attention_gate_place": "before_output",
+       "attention_gate_input": "normed",
+       "attention_gate_bias": false
+      }
+     },
+     "message": "'blk.0.attn_gate.weight' is missing: the options ask for 4 x 64 = n_head 4 x n_embd 64 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 6
+   }
+  },
+  {
+   "name": "attention_gate_place",
+   "key": "fm-composed.compose.attention_gate_place",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "attention_gate != 'none' or 'attention_gate' in own_blocks",
+   "what": "where the gate stands",
+   "values": {
+    "before_output": "on the heads, before the output projection",
+    "after_output": "on the width of the stream, after it (only with number)"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "the rows of its matrix; the code when n_head x head_size = n_embd",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "'before_output'",
+     "wrong": "'after_output'",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_gate.weight' must be 64 x 64 = n_embd 64 x n_embd 64, but 'model.layers.0.self_attn.gate_proj.weight' makes it 96 x 64 (and 4 more like this)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "'after_output'",
+     "wrong": "'before_output'",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.3320905406455198,
+     "logits_nmse": 0.7108679186401373,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "'before_output'",
+     "wrong": "'after_output'",
+     "seen_by": "loader",
+     "message": "exit code 4: llama_model_load: error loading model: error loading model hyperparameters: key 'fm-composed.compose.attention_gate_place' is 'after_output', where there are no heads any more: a gate for each head stands before the output projection | llama_model_load_from_file_impl: failed to load model"
+    }
+   ],
+   "first_point": [
+    "attn_out"
+   ],
+   "seen_by": {
+    "converter": 1,
+    "comparison": 1,
+    "loader": 1
+   }
+  },
+  {
+   "name": "attention_gate_input",
+   "key": "fm-composed.compose.attention_gate_input",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "attention_gate != 'none'",
+   "what": "what the gate reads",
+   "values": {
+    "normed": "what query, key and value read",
+    "stream": "the input of the layer before the norm"
+   },
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "'normed'",
+     "wrong": "'stream'",
+     "seen_by": "comparison",
+     "first_point": "attn_gated-0",
+     "nmse": 0.28952989231824866,
+     "logits_nmse": 0.018896182448644248,
+     "limit": 1.511260292457777e-12
+    },
+    {
+     "model": "rich-dense",
+     "right": "'stream'",
+     "wrong": "'normed'",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.029012009482249915,
+     "logits_nmse": 0.00521262088507164,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-experts",
+     "right": "'normed'",
+     "wrong": "'stream'",
+     "seen_by": "comparison",
+     "first_point": "attn_out-0",
+     "nmse": 0.009285282433897011,
+     "logits_nmse": 0.09766837295869209,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "attn_out",
+    "attn_gated"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "attention_gate_bias",
+   "key": "fm-composed.compose.attention_gate_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "attention_gate != 'none'",
+   "what": "bias of the gate's projection, one for each of its rows",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_gate.bias' is missing: the options ask for 96 = n_head 4 x head_size 24 (and 4 more like this)"
+    },
+    {
+     "model": "rich-dense",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_gate.bias' (from 'blk.0.attn_gate.bias'): the options do not ask for this tensor, or there is no such name (and 3 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "attention_sinks",
+   "key": "fm-composed.compose.attention_sinks",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "one learned score for each head that takes part in the softmax and adds nothing",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "a tensor of n_head numbers in the attention",
+   "trials": [
+    {
+     "model": "gpt_oss",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_sinks.weight' (from 'model.layers.0.self_attn.sinks'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.attn_sinks.weight' is missing: the options ask for 4 = n_head 4 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "ffn_activation",
+   "key": "fm-composed.hidden_activation",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "the activation of every feed-forward part",
+   "values": {
+    "silu": "x sigmoid(x), also called swish",
+    "gelu": "the exact one",
+    "gelu_pytorch_tanh": "with tanh; also called gelu_new and gelu_fast",
+    "relu": "",
+    "relu2": "relu squared; with experts only without a gate",
+    "swiglu_oai": "a gated unit with limits: gate at most 7, up within 7, 1.702 inside the sigmoid"
+   },
+   "usual_configuration": [
+    {
+     "expr": "hidden_act",
+     "keys": [
+      "hidden_act"
+     ],
+     "configurations_with_all_keys": 375
+    },
+    {
+     "expr": "hidden_activation",
+     "keys": [
+      "hidden_activation"
+     ],
+     "configurations_with_all_keys": 14
+    },
+    {
+     "expr": "activation_function",
+     "keys": [
+      "activation_function"
+     ],
+     "configurations_with_all_keys": 68
+    },
+    {
+     "expr": "activation",
+     "keys": [
+      "activation"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "gelu for experts is not known, gelu_pytorch_tanh is",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "hidden_act",
+     "wrong": "'gelu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.024137524012751595,
+     "logits_nmse": 0.013114201884293287,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "hidden_act",
+     "wrong": "'gelu_pytorch_tanh'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.024111016411050776,
+     "logits_nmse": 0.013097119695680122,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "hidden_act",
+     "wrong": "'relu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.09806656955308682,
+     "logits_nmse": 0.052117022393345154,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "hidden_act",
+     "wrong": "'relu2'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 1.7757360038106687,
+     "logits_nmse": 0.2849443441743442,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "hidden_act",
+     "wrong": "'swiglu_oai'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 1.0204725500686707,
+     "logits_nmse": 0.4459380358528307,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "gemma2",
+     "right": "hidden_activation",
+     "wrong": "'gelu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 4.0235715358062435e-08,
+     "logits_nmse": 1.8018843895090717e-09,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "gemma2",
+     "right": "hidden_activation",
+     "wrong": "'silu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.022712988022631313,
+     "logits_nmse": 0.0009197613259814292,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "gemma2",
+     "right": "hidden_activation",
+     "wrong": "'relu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.03821776773308945,
+     "logits_nmse": 0.0014741732286893512,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "gpt_oss",
+     "right": "'swiglu_oai'",
+     "wrong": "'silu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-0",
+     "nmse": 0.7171893954983882,
+     "logits_nmse": 0.1615164483553365,
+     "limit": 4.791706616752514e-12
+    },
+    {
+     "model": "gpt_oss",
+     "right": "'swiglu_oai'",
+     "wrong": "'gelu_pytorch_tanh'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-0",
+     "nmse": 0.7121221096511744,
+     "logits_nmse": 0.1602086439604447,
+     "limit": 4.791706616752514e-12
+    },
+    {
+     "model": "afmoe",
+     "right": "hidden_act",
+     "wrong": "'gelu'",
+     "seen_by": "loader",
+     "message": "exit code 4: llama_model_load: error loading model: error loading model hyperparameters: key 'fm-composed.hidden_activation' is not known for experts: gelu, and relu2 with a gate, are for dense parts only | llama_model_load_from_file_impl: failed to load model"
+    },
+    {
+     "model": "rich-dense",
+     "right": "'relu2'",
+     "wrong": "'relu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.27774656674717224,
+     "logits_nmse": 0.26128921400506505,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "'relu2'",
+     "wrong": "'silu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.3484359954596552,
+     "logits_nmse": 0.31944453001743317,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "'relu2'",
+     "wrong": "'gelu'",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.2951010112722287,
+     "logits_nmse": 0.2730580722777412,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "ffn_out",
+    "ffn_moe_out"
+   ],
+   "seen_by": {
+    "comparison": 13,
+    "loader": 1
+   }
+  },
+  {
+   "name": "ffn_gate",
+   "key": "fm-composed.compose.ffn_gate",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "the form of every feed-forward part",
+   "values": {
+    "true": "down(act(gate(x)) x up(x))",
+    "false": "down(act(up(x)))"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "three matrices or two; one matrix of double width holds gate and up",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_gate.weight' (from 'model.layers.0.mlp.gate_proj.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "rich-dense",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_gate.weight' is missing: the options ask for 112 x 64 = n_ff 112 x n_embd 64 (and 3 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "ffn_bias",
+   "key": "fm-composed.compose.ffn_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "bias of the matrices of the dense part and of the shared experts",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [
+    {
+     "expr": "mlp_bias",
+     "keys": [
+      "mlp_bias"
+     ],
+     "configurations_with_all_keys": 53
+    },
+    {
+     "expr": "use_bias",
+     "keys": [
+      "use_bias"
+     ],
+     "configurations_with_all_keys": 14
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "llama",
+     "right": "mlp_bias",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_down.bias' (from 'model.layers.0.mlp.down_proj.bias'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    },
+    {
+     "model": "qwen3",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_gate.bias' is missing: the options ask for 112 = n_ff 112 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "ffn_clamp",
+   "key": "fm-composed.swiglu_clamp_shexp",
+   "kind": "f32",
+   "layers": "one value, or a list with one for each layer",
+   "needed_when": "always",
+   "what": "a limit inside the dense part and the shared experts",
+   "values": "0.0: none; c: up within +-c and the activated gate at most c (silu with a gate); one number, or one for each layer",
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "0.4",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 25.603488883746767,
+     "logits_nmse": 0.4932802027585912,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-experts",
+     "right": "0.4",
+     "wrong": "0.5",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.1618843226757929,
+     "logits_nmse": 0.062366739160468726,
+     "limit": 1e-11
+    },
+    {
+     "model": "qwen3",
+     "right": "0.0",
+     "wrong": "7.0",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "qwen3",
+     "right": "0.0",
+     "wrong": "0.7",
+     "seen_by": "comparison",
+     "first_point": "ffn_out-0",
+     "nmse": 0.5952216070006239,
+     "logits_nmse": 0.2763074349966278,
+     "limit": 3.3730137724294447e-12
+    }
+   ],
+   "first_point": [
+    "ffn_out"
+   ],
+   "seen_by": {
+    "comparison": 3,
+    "nobody": 1
+   },
+   "not_seen": "a limit that no product reaches changes nothing. A tiny model shows it when the limit is made small (0.3 to 0.7 with these weights): move the number in the configuration."
+  },
+  {
+   "name": "f16_guard_matrices",
+   "key": "fm-composed.compose.f16_guard_matrices",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "arithmetic of the card: the last matrix of the attention and of the dense parts adds up in more than 16 bits",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "no result on processors depends on it; true when the card gives numbers that are not finite",
+   "trials": [
+    {
+     "model": "glm4_moe",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "qwen3",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "nobody"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "nobody": 2
+   },
+   "not_seen": "never seen on processors, which add up in 32 bits. Only the card shows it, and only when a number that enters the last matrix goes above 65504: then the logits are not finite. A tiny model with weights made so large would show it on the card."
+  },
+  {
+   "name": "expert_layers",
+   "key": "fm-composed.compose.expert_layers",
+   "kind": "bool",
+   "layers": "a list with one value for each layer (the table may give one for all)",
+   "needed_when": "always",
+   "what": "the layers with experts",
+   "values": "true or false for each layer, or one for all",
+   "usual_configuration": [
+    {
+     "expr": "[i >= first_k_dense_replace for i in range(num_hidden_layers)]",
+     "keys": [
+      "first_k_dense_replace",
+      "i",
+      "num_hidden_layers",
+      "range"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "[i not in mlp_only_layers and (i + 1) % decoder_sparse_step == 0 for i in range(num_hidden_layers)]",
+     "keys": [
+      "decoder_sparse_step",
+      "i",
+      "mlp_only_layers",
+      "num_hidden_layers",
+      "range"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "[kind == 'sparse' for kind in mlp_layer_types]",
+     "keys": [
+      "kind",
+      "mlp_layer_types"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "[i >= num_dense_layers for i in range(num_hidden_layers)]",
+     "keys": [
+      "i",
+      "num_dense_layers",
+      "num_hidden_layers",
+      "range"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "the layers whose tensors have experts in their names",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "[i >= num_dense_layers for i in range(num_hidden_layers)]",
+     "wrong": "[i > num_dense_layers for i in range(num_hidden_layers)]",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate.weight' is missing: the options ask for 112 x 64 = n_ff 112 x n_embd 64"
+    },
+    {
+     "model": "qwen3",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "option 'n_expert_used' is missing: it is needed when any(expert_layers)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "n_expert",
+   "key": "fm-composed.expert_count",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "experts of one layer",
+   "values": "0 when no layer has them",
+   "usual_configuration": [
+    {
+     "expr": "num_experts",
+     "keys": [
+      "num_experts"
+     ],
+     "configurations_with_all_keys": 32
+    },
+    {
+     "expr": "num_local_experts",
+     "keys": [
+      "num_local_experts"
+     ],
+     "configurations_with_all_keys": 18
+    },
+    {
+     "expr": "n_routed_experts",
+     "keys": [
+      "n_routed_experts"
+     ],
+     "configurations_with_all_keys": 31
+    },
+    {
+     "expr": "moe_num_experts",
+     "keys": [
+      "moe_num_experts"
+     ],
+     "configurations_with_all_keys": 4
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "the rows of the router's matrix say the same",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "num_experts",
+     "wrong": "num_experts // 2",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate_inp.weight' must be 4 x 64 = n_expert 4 x n_embd 64, but 'model.layers.1.mlp.router.gate.weight' makes it 8 x 64 (and 3 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "n_expert_used",
+   "key": "fm-composed.expert_used_count",
+   "kind": "u32",
+   "layers": "one value, or a list with one for each layer",
+   "needed_when": "any(expert_layers)",
+   "what": "experts chosen for a token",
+   "values": "a number, or one for each layer",
+   "usual_configuration": [
+    {
+     "expr": "num_experts_per_tok",
+     "keys": [
+      "num_experts_per_tok"
+     ],
+     "configurations_with_all_keys": 72
+    },
+    {
+     "expr": "num_experts_per_token",
+     "keys": [
+      "num_experts_per_token"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "moe_top_k",
+     "keys": [
+      "moe_top_k"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "moe_k",
+     "keys": [
+      "moe_k"
+     ],
+     "configurations_with_all_keys": 2
+    },
+    {
+     "expr": "num_selected_experts",
+     "keys": [
+      "num_selected_experts"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "experts_per_token",
+     "keys": [
+      "experts_per_token"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "num_experts_per_tok",
+     "wrong": "num_experts_per_tok - 1",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-1",
+     "nmse": 0.38493572706724066,
+     "logits_nmse": 0.007236042097455058,
+     "limit": 1.511260292457777e-12,
+     "graph_differs_at": "ffn_moe_topk-1 (another size)"
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "num_experts_per_tok",
+     "wrong": "num_experts_per_tok + 1",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-0",
+     "nmse": 0.04467443974036454,
+     "logits_nmse": 0.027931495440782862,
+     "limit": 3.3139726365588047e-12,
+     "graph_differs_at": "ffn_moe_topk-0 (another size)"
+    }
+   ],
+   "first_point": [
+    "ffn_moe_out"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "n_expert_groups",
+   "key": "fm-composed.expert_group_count",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "groups of experts, of which only some are open to a token: those with the largest sum of their two best scores",
+   "values": "1: no groups",
+   "usual_configuration": [
+    {
+     "expr": "n_group if topk_group < n_group else 1",
+     "keys": [
+      "n_group",
+      "topk_group"
+     ],
+     "configurations_with_all_keys": 29
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "1 when the configuration has no such key",
+   "trials": [
+    {
+     "model": "dots1-groups",
+     "right": "n_group if topk_group < n_group else 1",
+     "wrong": "1",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_topk-1",
+     "nmse": 0.2643766293513265,
+     "logits_nmse": 0.06913435239767372,
+     "limit": 5.720181724526504e-12
+    },
+    {
+     "model": "dots1-groups",
+     "right": "n_group if topk_group < n_group else 1",
+     "wrong": "2",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "n_expert_groups_used": 1
+      }
+     },
+     "first_point": "ffn_moe_topk-1",
+     "nmse": 0.41926084956295046,
+     "logits_nmse": 0.19099745544456423,
+     "limit": 5.720181724526504e-12
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "1",
+     "wrong": "4",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "n_expert_groups_used": 2
+      }
+     },
+     "first_point": "ffn_moe_topk-0",
+     "nmse": 0.20603873908089632,
+     "logits_nmse": 0.06690581982611027,
+     "limit": 3.3139726365588047e-12
+    }
+   ],
+   "first_point": [
+    "ffn_moe_topk"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "n_expert_groups_used",
+   "key": "fm-composed.expert_group_used_count",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers) and n_expert_groups > 1",
+   "what": "groups open to a token",
+   "values": "from 1 to n_expert_groups - 1",
+   "usual_configuration": [
+    {
+     "expr": "topk_group",
+     "keys": [
+      "topk_group"
+     ],
+     "configurations_with_all_keys": 29
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "dots1-groups",
+     "right": "topk_group",
+     "wrong": "3",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_topk-1",
+     "nmse": 0.2197515718448091,
+     "logits_nmse": 0.06135415932637746,
+     "limit": 5.720181724526504e-12
+    },
+    {
+     "model": "dots1-groups",
+     "right": "topk_group",
+     "wrong": "1",
+     "seen_by": "loader",
+     "message": "exit code 4: llama_model_load: error loading model: error loading model hyperparameters: key 'fm-composed.expert_group_used_count' leaves 1 groups of 2 experts open to a token that uses 3; and a group has two or more | llama_model_load_from_file_impl: failed to load model"
+    }
+   ],
+   "first_point": [
+    "ffn_moe_topk"
+   ],
+   "seen_by": {
+    "comparison": 1,
+    "loader": 1
+   }
+  },
+  {
+   "name": "n_ff_expert",
+   "key": "fm-composed.expert_feed_forward_length",
+   "kind": "u32",
+   "layers": "one value, or a list with one for each layer",
+   "needed_when": "any(expert_layers)",
+   "what": "inner width of one expert",
+   "values": "a number, or one for each layer",
+   "usual_configuration": [
+    {
+     "expr": "moe_intermediate_size",
+     "keys": [
+      "moe_intermediate_size"
+     ],
+     "configurations_with_all_keys": 58
+    },
+    {
+     "expr": "intermediate_size",
+     "keys": [
+      "intermediate_size"
+     ],
+     "configurations_with_all_keys": 323
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "columns of an expert's down matrix",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "moe_intermediate_size",
+     "wrong": "moe_intermediate_size * 2",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate_exps.weight' must be 8 x 80 x 64 = n_expert 8 x n_ff_expert 80 x n_embd 64, but 'model.layers.1.mlp.experts.0.gate_proj.weight' makes it 8 x 40 x 64 (and 3 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "expert_clamp",
+   "key": "fm-composed.swiglu_clamp_exp",
+   "kind": "f32",
+   "layers": "one value, or a list with one for each layer",
+   "needed_when": "any(expert_layers)",
+   "what": "the limit of ffn_clamp inside the experts",
+   "values": "0.0: none; one number, or one for each layer",
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "0.3",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "ffn_latent_out-1",
+     "nmse": 0.8584693503062516,
+     "logits_nmse": 0.3841562028901503,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-experts",
+     "right": "0.3",
+     "wrong": "0.4",
+     "seen_by": "comparison",
+     "first_point": "ffn_latent_out-1",
+     "nmse": 0.010839370701392029,
+     "logits_nmse": 0.01819699831567144,
+     "limit": 1e-11
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "0.0",
+     "wrong": "7.0",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "0.0",
+     "wrong": "0.7",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-0",
+     "nmse": 0.6400268265444474,
+     "logits_nmse": 0.272541860587853,
+     "limit": 3.3139726365588047e-12
+    }
+   ],
+   "first_point": [
+    "ffn_latent_out",
+    "ffn_moe_out"
+   ],
+   "seen_by": {
+    "comparison": 3,
+    "nobody": 1
+   },
+   "not_seen": "as ffn_clamp."
+  },
+  {
+   "name": "router",
+   "key": "fm-composed.expert_gating_func",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "what makes weights of the router's scores",
+   "values": {
+    "softmax": "softmax over all experts",
+    "sigmoid": "sigmoid of each score",
+    "softmax_chosen": "the choice by the scores, then softmax over the chosen ones",
+    "sqrtsoftplus": "square root of softplus"
+   },
+   "in_the_file": {
+    "softmax": 1,
+    "sigmoid": 2,
+    "softmax_chosen": 3,
+    "sqrtsoftplus": 4
+   },
+   "usual_configuration": [
+    {
+     "expr": "scoring_func",
+     "keys": [
+      "scoring_func"
+     ],
+     "configurations_with_all_keys": 3
+    },
+    {
+     "expr": "moe_router_activation_func",
+     "keys": [
+      "moe_router_activation_func"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "router_score_function",
+     "keys": [
+      "router_score_function"
+     ],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "router_activation",
+     "keys": [
+      "router_activation"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "code",
+   "how": "sigmoid in most models with a bias for the choice",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "'sigmoid'",
+     "wrong": "'softmax'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-1",
+     "nmse": 0.539232751483007,
+     "logits_nmse": 0.005946541822791232,
+     "limit": 1.511260292457777e-12
+    },
+    {
+     "model": "afmoe",
+     "right": "'sigmoid'",
+     "wrong": "'sqrtsoftplus'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-1",
+     "nmse": 0.45401781894964477,
+     "logits_nmse": 0.0018759015809997448,
+     "limit": 1.511260292457777e-12
+    },
+    {
+     "model": "afmoe",
+     "right": "'sigmoid'",
+     "wrong": "'softmax_chosen'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-1",
+     "nmse": 3.551580756982918,
+     "logits_nmse": 0.00568152440666424,
+     "limit": 1.511260292457777e-12,
+     "graph_differs_at": "ffn_moe_logits-1 (only in the right graph)"
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "'softmax'",
+     "wrong": "'sigmoid'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 4.908036008219078,
+     "logits_nmse": 0.06592013327202582,
+     "limit": 3.3139726365588047e-12
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "'softmax'",
+     "wrong": "'softmax_chosen'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 30.542328308135573,
+     "logits_nmse": 3.802614856365814e-14,
+     "limit": 3.3139726365588047e-12,
+     "graph_differs_at": "ffn_moe_logits-0 (only in the right graph)"
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "'softmax'",
+     "wrong": "'sqrtsoftplus'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 17.730251888120527,
+     "logits_nmse": 0.062471773720072316,
+     "limit": 3.3139726365588047e-12
+    },
+    {
+     "model": "gpt_oss",
+     "right": "'softmax_chosen'",
+     "wrong": "'softmax'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 0.8429237116361681,
+     "logits_nmse": 0.023687897114004004,
+     "limit": 4.791706616752514e-12
+    },
+    {
+     "model": "gpt_oss",
+     "right": "'softmax_chosen'",
+     "wrong": "'sigmoid'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 0.9456530793069302,
+     "logits_nmse": 0.18246665069711568,
+     "limit": 4.791706616752514e-12
+    },
+    {
+     "model": "gpt_oss",
+     "right": "'softmax_chosen'",
+     "wrong": "'sqrtsoftplus'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 1.4388750849493046,
+     "logits_nmse": 0.508505377352143,
+     "limit": 4.791706616752514e-12
+    }
+   ],
+   "first_point": [
+    "ffn_moe_probs"
+   ],
+   "seen_by": {
+    "comparison": 9
+   }
+  },
+  {
+   "name": "router_bias",
+   "key": "fm-composed.compose.router_bias",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "a bias of the router",
+   "values": {
+    "none": "none",
+    "scores": "an ordinary bias: it counts for the choice and for the weights",
+    "choice_probs": "added to the probabilities, for the choice only",
+    "choice_logits": "added to the scores, for the choice only"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "a bias of the router's matrix: scores; one of its own (e_score_correction_bias, expert_bias): choice_probs, or choice_logits by the code",
+   "trials": [
+    {
+     "model": "afmoe",
+     "right": "'choice_probs'",
+     "wrong": "'choice_logits'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_topk-1",
+     "nmse": 0.30495853782365884,
+     "logits_nmse": 0.004632827408349714,
+     "limit": 1.511260292457777e-12
+    },
+    {
+     "model": "glm4_moe",
+     "right": "'choice_probs'",
+     "wrong": "'choice_logits'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_topk-1",
+     "nmse": 0.3408565601631543,
+     "logits_nmse": 0.0815578258217244,
+     "limit": 5.145863299645843e-12
+    },
+    {
+     "model": "afmoe",
+     "right": "'choice_probs'",
+     "wrong": "'none'",
+     "seen_by": "converter",
+     "message": "'blk.1.exp_probs_b.bias' (from 'model.layers.1.mlp.expert_bias'): the options do not ask for this tensor, or there is no such name (and 3 more like this)"
+    },
+    {
+     "model": "afmoe",
+     "right": "'choice_probs'",
+     "wrong": "'scores'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "lines": {
+       "exp_probs_b.bias": "ffn_gate_inp.bias"
+      }
+     },
+     "first_point": "ffn_moe_probs-1",
+     "nmse": 0.0012698213446833196,
+     "logits_nmse": 0.0045330964258124265,
+     "limit": 1.511260292457777e-12
+    },
+    {
+     "model": "rich-experts",
+     "right": "'choice_logits'",
+     "wrong": "'choice_probs'",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_topk-1",
+     "nmse": 0.2849096456230932,
+     "logits_nmse": 0.2333097839613711,
+     "limit": 1e-11
+    },
+    {
+     "model": "gpt_oss",
+     "right": "'scores'",
+     "wrong": "'choice_logits'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "lines": {
+       "ffn_gate_inp.bias": "exp_probs_b.bias"
+      }
+     },
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 0.0017153431580971246,
+     "logits_nmse": 0.00029591347710876187,
+     "limit": 4.791706616752514e-12,
+     "graph_differs_at": "ffn_moe_logits-0 (only in the right graph)"
+    },
+    {
+     "model": "gpt_oss",
+     "right": "'scores'",
+     "wrong": "'choice_probs'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "lines": {
+       "ffn_gate_inp.bias": "exp_probs_b.bias"
+      }
+     },
+     "first_point": "ffn_moe_probs-0",
+     "nmse": 0.0017153431580971246,
+     "logits_nmse": 0.00029591347710876187,
+     "limit": 4.791706616752514e-12,
+     "graph_differs_at": "ffn_moe_logits-0 (only in the right graph)"
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "'none'",
+     "wrong": "'scores'",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_gate_inp.bias' is missing: the options ask for 8 = n_expert 8 (and 2 more like this)"
+    }
+   ],
+   "first_point": [
+    "ffn_moe_topk",
+    "ffn_moe_probs"
+   ],
+   "seen_by": {
+    "comparison": 6,
+    "converter": 2
+   }
+  },
+  {
+   "name": "router_norm",
+   "key": "fm-composed.expert_weights_norm",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "the chosen weights are divided by their sum",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [
+    {
+     "expr": "norm_topk_prob",
+     "keys": [
+      "norm_topk_prob"
+     ],
+     "configurations_with_all_keys": 43
+    },
+    {
+     "expr": "route_norm",
+     "keys": [
+      "route_norm"
+     ],
+     "configurations_with_all_keys": 0
+    },
+    {
+     "expr": "normalize_expert_weights",
+     "keys": [
+      "normalize_expert_weights"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "qwen3_moe",
+     "right": "norm_topk_prob",
+     "wrong": "False",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-0",
+     "nmse": 0.06748422576770204,
+     "logits_nmse": 0.037837802244265265,
+     "limit": 3.3139726365588047e-12,
+     "graph_differs_at": "ffn_moe_weights_norm-0 (only in the right graph)"
+    },
+    {
+     "model": "afmoe",
+     "right": "route_norm",
+     "wrong": "False",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_weights_scaled-1",
+     "nmse": 1.2055196096821073,
+     "logits_nmse": 0.008723419393724893,
+     "limit": 1.511260292457777e-12,
+     "graph_differs_at": "ffn_moe_weights_norm-1 (only in the right graph)"
+    },
+    {
+     "model": "gpt_oss",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_weights_norm-0",
+     "nmse": null,
+     "logits_nmse": 3.354126274698587e-14,
+     "limit": 4.791706616752514e-12
+    }
+   ],
+   "first_point": [
+    "ffn_moe_out",
+    "ffn_moe_weights_scaled",
+    "ffn_moe_weights_norm"
+   ],
+   "seen_by": {
+    "comparison": 3
+   },
+   "not_seen": "true for false is not seen with router = softmax_chosen, whose weights already add up to 1: the same model."
+  },
+  {
+   "name": "router_scale",
+   "key": "fm-composed.expert_weights_scale",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "the chosen weights times this",
+   "values": "1.0: nothing; not 0",
+   "usual_configuration": [
+    {
+     "expr": "routed_scaling_factor",
+     "keys": [
+      "routed_scaling_factor"
+     ],
+     "configurations_with_all_keys": 34
+    },
+    {
+     "expr": "route_scale",
+     "keys": [
+      "route_scale"
+     ],
+     "configurations_with_all_keys": 4
+    },
+    {
+     "expr": "moe_routed_scaling_factor",
+     "keys": [
+      "moe_routed_scaling_factor"
+     ],
+     "configurations_with_all_keys": 2
+    },
+    {
+     "expr": "moe_router_scale",
+     "keys": [
+      "moe_router_scale"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "dots1",
+     "right": "routed_scaling_factor",
+     "wrong": "1.0",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-1",
+     "nmse": 0.04000000026782285,
+     "logits_nmse": 0.008218777114082186,
+     "limit": 5.639267825794707e-12,
+     "graph_differs_at": "ffn_moe_weights_scaled-1 (only in the right graph)"
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "1.0",
+     "wrong": "2.0",
+     "seen_by": "comparison",
+     "first_point": "ffn_moe_out-0",
+     "nmse": 1.0,
+     "logits_nmse": 0.2447101109469606,
+     "limit": 3.3139726365588047e-12
+    }
+   ],
+   "first_point": [
+    "ffn_moe_out"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "expert_bias",
+   "key": "fm-composed.compose.expert_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "bias of the experts' matrices",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "qwen3_moe",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_gate_exps.bias' is missing: the options ask for 8 x 40 = n_expert 8 x n_ff_expert 40 (and 2 more like this)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_down_exps.bias' (from 'blk.1.ffn_down_exps.bias'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "expert_output_norm",
+   "key": "fm-composed.compose.expert_output_norm",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "an RMS norm on the output of each expert, with a weight for each expert, before the weighted sum",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "a tensor of n_expert x n_embd numbers",
+   "trials": [
+    {
+     "model": "qwen3_moe",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.0.ffn_post_exp_norm.weight' is missing: the options ask for 8 x 64 = n_expert 8 x n_embd 64 (and 2 more like this)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_post_exp_norm.weight' (from 'blk.1.ffn_post_exp_norm.weight'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "f16_guard_experts",
+   "key": "fm-composed.compose.f16_guard_experts",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "arithmetic of the card: the last matrix of the experts adds up in more than 16 bits",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "code",
+   "how": "as f16_guard_matrices",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "qwen3_moe",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "nobody"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "nobody": 2
+   },
+   "not_seen": "never seen on processors, as f16_guard_matrices."
+  },
+  {
+   "name": "expert_latent_size",
+   "key": "fm-composed.expert_latent_length",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "experts in a smaller space: down to this many numbers, the experts, up again",
+   "values": "0: none",
+   "usual_configuration": [
+    {
+     "expr": "moe_latent_size",
+     "keys": [
+      "moe_latent_size"
+     ],
+     "configurations_with_all_keys": 1
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "the columns of the experts' matrices are not n_embd",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "32",
+     "wrong": "0",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'router_input' has no effect here: it exists only when any(expert_layers) and expert_latent_size > 0",
+     "message": "'blk.1.ffn_gate_exps.weight' must be 8 x 40 x 64 = n_expert 8 x n_ff_expert 40 x n_embd 64, but 'blk.1.ffn_gate_exps.weight' makes it 8 x 40 x 32 (and 1 more like this)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "32",
+     "wrong": "16",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate_exps.weight' must be 8 x 40 x 16 = n_expert 8 x n_ff_expert 40 x expert_latent_size 16, but 'blk.1.ffn_gate_exps.weight' makes it 8 x 40 x 32 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "router_input",
+   "key": "fm-composed.compose.router_input",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers) and expert_latent_size > 0",
+   "what": "what the router reads when the experts work in a smaller space",
+   "values": {
+    "full": "the stream",
+    "latent": "the small space"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "the columns of the router's matrix",
+   "trials": [
+    {
+     "model": "rich-experts",
+     "right": "'full'",
+     "wrong": "'latent'",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate_inp.weight' must be 8 x 32 = n_expert 8 x expert_latent_size 32, but 'blk.1.ffn_gate_inp.weight' makes it 8 x 64 (and 2 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "n_expert_shared",
+   "key": "fm-composed.expert_shared_count",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers)",
+   "what": "experts that every token goes through",
+   "values": "0: none; only 0 or not 0 counts in the graph",
+   "usual_configuration": [
+    {
+     "expr": "n_shared_experts",
+     "keys": [
+      "n_shared_experts"
+     ],
+     "configurations_with_all_keys": 28
+    },
+    {
+     "expr": "num_shared_experts",
+     "keys": [
+      "num_shared_experts"
+     ],
+     "configurations_with_all_keys": 4
+    },
+    {
+     "expr": "1",
+     "keys": [],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "moe_num_shared_experts",
+     "keys": [
+      "moe_num_shared_experts"
+     ],
+     "configurations_with_all_keys": null
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "tensors with shared_expert in their names",
+   "trials": [
+    {
+     "model": "dots1",
+     "right": "n_shared_experts",
+     "wrong": "1",
+     "seen_by": "nobody"
+    },
+    {
+     "model": "dots1",
+     "right": "n_shared_experts",
+     "wrong": "0",
+     "seen_by": "converter",
+     "the_converter_says_first": "option 'shared_gate' has no effect here: it exists only when any(expert_layers) and n_expert_shared > 0",
+     "message": "'blk.1.ffn_down_shexp.weight' (from 'model.layers.1.mlp.shared_experts.down_proj.weight'): the options do not ask for this tensor, or there is no such name (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "nobody": 1,
+    "converter": 1
+   },
+   "not_seen": "only 0 or not 0 counts in the graph (the width is n_ff_shared): 1 for 2 is the same model. Nothing can show it, and nothing needs to."
+  },
+  {
+   "name": "n_ff_shared",
+   "key": "fm-composed.expert_shared_feed_forward_length",
+   "kind": "u32",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers) and n_expert_shared > 0",
+   "what": "inner width of the shared experts together",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "shared_expert_intermediate_size",
+     "keys": [
+      "shared_expert_intermediate_size"
+     ],
+     "configurations_with_all_keys": 10
+    },
+    {
+     "expr": "moe_intermediate_size * n_shared_experts",
+     "keys": [
+      "moe_intermediate_size",
+      "n_shared_experts"
+     ],
+     "configurations_with_all_keys": 28
+    },
+    {
+     "expr": "moe_intermediate_size * num_shared_experts",
+     "keys": [
+      "moe_intermediate_size",
+      "num_shared_experts"
+     ],
+     "configurations_with_all_keys": 4
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "columns of their down matrix",
+   "trials": [
+    {
+     "model": "dots1",
+     "right": "moe_intermediate_size * n_shared_experts",
+     "wrong": "moe_intermediate_size",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate_shexp.weight' must be 40 x 64 = n_ff_shared 40 x n_embd 64, but 'model.layers.1.mlp.shared_experts.gate_proj.weight' makes it 80 x 64 (and 1 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 1
+   }
+  },
+  {
+   "name": "shared_gate",
+   "key": "fm-composed.compose.shared_expert_gate",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers) and n_expert_shared > 0",
+   "what": "the output of the shared experts times sigmoid of one learned score",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "a matrix of 1 x n_embd: shared_expert_gate",
+   "trials": [
+    {
+     "model": "dots1",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate_inp_shexp.weight' is missing: the options ask for 1 x 64 = 1 x n_embd 64 (and 1 more like this)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_gate_inp_shexp.weight' (from 'blk.1.ffn_gate_inp_shexp.weight'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "shared_output_norm",
+   "key": "fm-composed.compose.shared_expert_output_norm",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "any(expert_layers) and n_expert_shared > 0",
+   "what": "an RMS norm with a weight on their output",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "dots1",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_post_shexp_norm.weight' is missing: the options ask for 64 = n_embd 64 (and 1 more like this)"
+    },
+    {
+     "model": "rich-experts",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'blk.1.ffn_post_shexp_norm.weight' (from 'blk.1.ffn_post_shexp_norm.weight'): the options do not ask for this tensor, or there is no such name (and 2 more like this)"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "embedding_scale",
+   "key": "fm-composed.embedding_scale",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "the embedding times this",
+   "values": "1.0: nothing",
+   "usual_configuration": [
+    {
+     "expr": "embedding_multiplier",
+     "keys": [
+      "embedding_multiplier"
+     ],
+     "configurations_with_all_keys": 10
+    },
+    {
+     "expr": "scale_emb",
+     "keys": [
+      "scale_emb"
+     ],
+     "configurations_with_all_keys": 1
+    },
+    {
+     "expr": "sqrt(hidden_size)",
+     "keys": [
+      "hidden_size",
+      "sqrt"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "sqrt(hidden_size) stands only in the code",
+   "trials": [
+    {
+     "model": "gemma2",
+     "right": "sqrt(hidden_size)",
+     "wrong": "1.0",
+     "seen_by": "comparison",
+     "first_point": "inp_embd",
+     "nmse": 0.7656250000000001,
+     "logits_nmse": 0.9843882248447506,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "1.0",
+     "wrong": "sqrt(hidden_size)",
+     "seen_by": "comparison",
+     "first_point": "inp_embd",
+     "nmse": 49.00000000000001,
+     "logits_nmse": 0.4716232206254451,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "afmoe",
+     "right": "sqrt(hidden_size) if mup_enabled else 1.0",
+     "wrong": "1.0",
+     "seen_by": "comparison",
+     "first_point": "inp_embd",
+     "nmse": 0.7656250000000001,
+     "logits_nmse": 1.1731512520934273,
+     "limit": 1.511260292457777e-12
+    }
+   ],
+   "first_point": [
+    "inp_embd"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "residual",
+   "key": "fm-composed.compose.residual",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "how a part is added to the stream",
+   "values": {
+    "plain": "x + part",
+    "scaled": "x + s x part",
+    "depth": "part / sqrt(i) + x x sqrt((i - 1) / i), i counting the parts from 2 (not with parallel)"
+   },
+   "usual_configuration": [
+    {
+     "expr": "'scaled' if residual_multiplier != 1.0 else 'plain'",
+     "keys": [
+      "residual_multiplier"
+     ],
+     "configurations_with_all_keys": 10
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "depth shows only in the code",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "'plain'",
+     "wrong": "'scaled'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "residual_scale": 0.5
+      }
+     },
+     "first_point": "ffn_inp-0",
+     "nmse": 0.025049971616547883,
+     "logits_nmse": 0.14525263886955425,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "'plain'",
+     "wrong": "'depth'",
+     "seen_by": "comparison",
+     "first_point": "ffn_inp-0",
+     "nmse": 0.08578644439595763,
+     "logits_nmse": 1.6245394276591364e-07,
+     "limit": 3.3730137724294447e-12
+    },
+    {
+     "model": "olmo2",
+     "right": "'plain'",
+     "wrong": "'depth'",
+     "seen_by": "comparison",
+     "first_point": "ffn_inp-0",
+     "nmse": 0.08578644436793366,
+     "logits_nmse": 0.01081265835001467,
+     "limit": 6.89450290023846e-12
+    },
+    {
+     "model": "rich-experts",
+     "right": "'depth'",
+     "wrong": "'plain'",
+     "seen_by": "comparison",
+     "first_point": "ffn_inp-0",
+     "nmse": 0.1715728967763413,
+     "logits_nmse": 2.0373865038414024e-08,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-experts",
+     "right": "'depth'",
+     "wrong": "'scaled'",
+     "seen_by": "comparison",
+     "changed_with_it": {
+      "with": {
+       "residual_scale": 0.5
+      }
+     },
+     "first_point": "ffn_inp-0",
+     "nmse": 0.12304293288761807,
+     "logits_nmse": 0.5591756110045478,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "'scaled'",
+     "wrong": "'plain'",
+     "seen_by": "comparison",
+     "the_converter_says_first": "option 'residual_scale' has no effect here: it exists only when residual == 'scaled'",
+     "first_point": "l_out-0",
+     "nmse": 0.33420463809934503,
+     "logits_nmse": 0.20653748864496077,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "'scaled'",
+     "wrong": "'depth'",
+     "seen_by": "loader",
+     "the_converter_says_first": "option 'residual_scale' has no effect here: it exists only when residual == 'scaled'",
+     "message": "exit code 4: llama_model_load: error loading model: error loading model hyperparameters: key 'fm-composed.compose.residual' is 'depth', which counts one part after the other: use_parallel_residual must be false | llama_model_load_from_file_impl: failed to load model"
+    }
+   ],
+   "first_point": [
+    "ffn_inp",
+    "l_out"
+   ],
+   "seen_by": {
+    "comparison": 6,
+    "loader": 1
+   }
+  },
+  {
+   "name": "residual_scale",
+   "key": "fm-composed.residual_scale",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "residual == 'scaled'",
+   "what": "s of scaled",
+   "values": "a number",
+   "usual_configuration": [
+    {
+     "expr": "residual_multiplier",
+     "keys": [
+      "residual_multiplier"
+     ],
+     "configurations_with_all_keys": 10
+    },
+    {
+     "expr": "scale_depth / sqrt(num_hidden_layers)",
+     "keys": [
+      "num_hidden_layers",
+      "scale_depth",
+      "sqrt"
+     ],
+     "configurations_with_all_keys": 0
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "rich-dense",
+     "right": "0.5",
+     "wrong": "0.4",
+     "seen_by": "comparison",
+     "first_point": "l_out-0",
+     "nmse": 0.013368183696723348,
+     "logits_nmse": 0.028005111604311336,
+     "limit": 1e-11
+    },
+    {
+     "model": "rich-dense",
+     "right": "0.5",
+     "wrong": "1.0",
+     "seen_by": "comparison",
+     "first_point": "l_out-0",
+     "nmse": 0.33420463809934503,
+     "logits_nmse": 0.20653748864496077,
+     "limit": 1e-11
+    }
+   ],
+   "first_point": [
+    "l_out"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "logit_scale",
+   "key": "fm-composed.logit_scale",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "the logits times this",
+   "values": "1.0: nothing",
+   "usual_configuration": [
+    {
+     "expr": "logit_scale",
+     "keys": [],
+     "configurations_with_all_keys": null
+    },
+    {
+     "expr": "1 / logits_scaling",
+     "keys": [
+      "logits_scaling"
+     ],
+     "configurations_with_all_keys": 9
+    },
+    {
+     "expr": "output_multiplier",
+     "keys": [
+      "output_multiplier"
+     ],
+     "configurations_with_all_keys": 2
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "multiplied or divided: the code says it",
+   "trials": [
+    {
+     "model": "cohere2",
+     "right": "logit_scale",
+     "wrong": "1.0",
+     "seen_by": "comparison",
+     "first_point": "result_output",
+     "nmse": 224.99999999999997,
+     "logits_nmse": 224.99999999999997,
+     "limit": 6.505606288841975e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "1.0",
+     "wrong": "0.5",
+     "seen_by": "comparison",
+     "first_point": "result_output",
+     "nmse": 0.25,
+     "logits_nmse": 0.25,
+     "limit": 3.3730137724294447e-12
+    }
+   ],
+   "first_point": [
+    "result_output"
+   ],
+   "seen_by": {
+    "comparison": 2
+   }
+  },
+  {
+   "name": "logit_soft_cap",
+   "key": "fm-composed.final_logit_softcapping",
+   "kind": "f32",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "a soft limit of the logits",
+   "values": "0.0: none; c: c x tanh(logit / c)",
+   "usual_configuration": [
+    {
+     "expr": "final_logit_softcapping or 0.0",
+     "keys": [
+      "final_logit_softcapping"
+     ],
+     "configurations_with_all_keys": 16
+    }
+   ],
+   "decided_by": "configuration",
+   "how": "",
+   "trials": [
+    {
+     "model": "gemma2",
+     "right": "final_logit_softcapping or 0.0",
+     "wrong": "0.0",
+     "seen_by": "comparison",
+     "first_point": "result_output",
+     "nmse": 0.0637713941003484,
+     "logits_nmse": 0.0637713941003484,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "gemma2",
+     "right": "final_logit_softcapping or 0.0",
+     "wrong": "50.0",
+     "seen_by": "comparison",
+     "first_point": "result_output",
+     "nmse": 0.011421528595241119,
+     "logits_nmse": 0.011421528595241119,
+     "limit": 1.0448831936064324e-12
+    },
+    {
+     "model": "qwen3",
+     "right": "0.0",
+     "wrong": "30.0",
+     "seen_by": "comparison",
+     "first_point": "result_output",
+     "nmse": 2.865958129899152e-06,
+     "logits_nmse": 2.865958129899152e-06,
+     "limit": 3.3730137724294447e-12
+    }
+   ],
+   "first_point": [
+    "result_output"
+   ],
+   "seen_by": {
+    "comparison": 3
+   }
+  },
+  {
+   "name": "output",
+   "key": "fm-composed.compose.output",
+   "kind": "str",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "the output matrix",
+   "values": {
+    "separate": "a tensor of its own (output)",
+    "tied": "the matrix of the embedding"
+   },
+   "usual_configuration": [
+    {
+     "expr": "'tied' if tie_word_embeddings else 'separate'",
+     "keys": [
+      "tie_word_embeddings"
+     ],
+     "configurations_with_all_keys": 345
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "no such tensor in the checkpoint: tied",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "'tied' if tie_word_embeddings else 'separate'",
+     "wrong": "'tied'",
+     "seen_by": "converter",
+     "message": "'output.weight' (from 'lm_head.weight'): the options do not ask for this tensor, or there is no such name"
+    },
+    {
+     "model": "llama-tied",
+     "right": "'tied' if tie_word_embeddings else 'separate'",
+     "wrong": "'separate'",
+     "seen_by": "converter",
+     "message": "'output.weight' is missing: the options ask for 320 x 64 = n_vocab 320 x n_embd 64"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  },
+  {
+   "name": "output_bias",
+   "key": "fm-composed.compose.output_bias",
+   "kind": "bool",
+   "layers": "one value for the model",
+   "needed_when": "always",
+   "what": "bias of the output matrix",
+   "values": {
+    "true": "yes",
+    "false": "no"
+   },
+   "usual_configuration": [
+    {
+     "expr": "lm_head_bias",
+     "keys": [
+      "lm_head_bias"
+     ],
+     "configurations_with_all_keys": 2
+    }
+   ],
+   "decided_by": "tensors",
+   "how": "",
+   "trials": [
+    {
+     "model": "qwen3",
+     "right": "False",
+     "wrong": "True",
+     "seen_by": "converter",
+     "message": "'output.bias' is missing: the options ask for 320 = n_vocab 320"
+    },
+    {
+     "model": "rich-dense",
+     "right": "True",
+     "wrong": "False",
+     "seen_by": "converter",
+     "message": "'output.bias' (from 'output.bias'): the options do not ask for this tensor, or there is no such name"
+    }
+   ],
+   "first_point": [],
+   "seen_by": {
+    "converter": 2
+   }
+  }
+ ]
+}

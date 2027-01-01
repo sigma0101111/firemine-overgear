@@ -1,0 +1,290 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 11:46:20 +0100
+Subject: [PATCH] vulkan: a Q4_K or Q6_K weight is read once by its product
+
+The integer mat-vec gave each block of 32 weights to two invocations, and each byte of the 4-bit part holds weights of two blocks: every byte
+was read twice, by different invocations. The new loop (mul_mat_vecq_pair.glsl) gives an invocation 16 bytes with both halves, so a byte is read
+once and eight invocations share a super-block.
+
+With the columns of a draft the products take about as long as the reads, so the loop is short too: it holds the weights of one step, counts
+its addresses up instead of multiplying block numbers, and takes the minimum of a block of Q4_K once. Two rows a workgroup from 3 columns on
+were fastest; four took up to 1.2 times as long.
+
+The matrix products of 26 layers of Muse-Glimmer-1.5-30B-Heretic Q4_K_M, on 7.53 GB of the card's memory that no product shares, on a Radeon
+RX 7900 XTX, median of 40: 13.4 -> 11.5 ms with 6 columns (an answer with 5 drafted tokens). Half of those layers with one column: 4.91 -> 4.83
+ms.
+
+The results are those of the loop before but for the order of the sums: on nine matrices of that model and 1 to 8 columns the two differ by
+1e-7 to 4e-7 of the result. A product that the float shader ran stays there, although the new loop is faster than it for Q6_K of any shape: it
+rounds the activations to 8 bits, 1e-2 of the result, which the float shader does not.
+
+test-backend-ops: the shapes with several columns also with Q6_K, and rows of an odd number of super-blocks, alone and in batches: a last step
+that only half of the invocations have, and rows of Q6_K that begin in the middle of a word.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          |  12 +-
+ .../vulkan-shaders/mul_mat_vecq.comp          |  13 ++
+ .../vulkan-shaders/mul_mat_vecq_pair.glsl     | 156 ++++++++++++++++++
+ tests/test-backend-ops.cpp                    |   7 +-
+ 4 files changed, 183 insertions(+), 5 deletions(-)
+ create mode 100644 ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_pair.glsl
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 20e21b8..d07e958 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -3636,7 +3636,12 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                     // Four rows can be slower for these quants on the AMD proprietary driver.
+                     const bool use_default_rows = rdna4_amd_prop &&
+                         (shader.type == GGML_TYPE_Q3_K || shader.type == GGML_TYPE_Q5_K || shader.type == GGML_TYPE_IQ4_XS);
+-                    const uint32_t rows = use_four_rows && !use_default_rows ? 4u : shader.default_rows;
++                    uint32_t rows = use_four_rows && !use_default_rows ? 4u : shader.default_rows;
++                    if (device->architecture == AMD_RDNA3 && (shader.type == GGML_TYPE_Q4_K || shader.type == GGML_TYPE_Q6_K)) {
++                        // These two read each weight once (mul_mat_vecq_pair.glsl). Measured on matrices of 256 to 19968 rows that are not in
++                        // the card's cache: one row up to 2 columns, two from 3; four rows took up to 1.2 times as long at 6 columns.
++                        rows = i >= 2 ? 2u : 1u;
++                    }
+ 
+                     ggml_vk_create_pipeline(device, device->pipeline_dequant_mul_mat_vec_q8_1_f32[w][shader.type][i],
+                                             shader.name, shader.spv_size, shader.spv_data, "main", mul_mat_vec_num_bindings,
+@@ -7908,8 +7913,9 @@ static bool ggml_vk_should_use_mmvq(const vk_device& device, uint32_t m, uint32_
+     // q6_k only has 2-byte alignment which makes it somewhat problematic,
+     // using MMVQ is only a win on Intel and, from 3 columns on, on RDNA3: there the float shader's time
+     // grows with every column, while the integer one stays close to the time it takes to read the weights.
+-    // From 5 columns on the integer shader takes 4 rows a workgroup and few rows lose: against the float shader
+-    // 256 rows took 2.9 times as long at 5 and 6 columns, 2048 rows 1.4 times at 8; 4096 rows took 0.7 times.
++    // The integer shader rounds the activations to 8 bits and the float one does not, so what the float one ran stays there: 1 and 2 columns, and few
++    // rows from 5 columns on. The integer one takes less time there too since it reads each weight once (256 rows, 6 columns: 7.7 us and not 11.3),
++    // but with the V products of half of its layers there a model of 30B was 1.15 times as far from its reference, for 0.3 % of a step.
+     const bool rdna3_batch = device->architecture == vk_device_architecture::AMD_RDNA3 && !mul_mat_id &&
+                              n >= 3 && (n <= 4 || m >= 4096);
+     const bool mmvq_q6 = device->vendor_id == VK_VENDOR_ID_INTEL || rdna3_batch;
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+index c18c0bf..9e01875 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+@@ -37,6 +37,10 @@ uint a_offset, b_offset, d_offset;
+ int32_t cache_b_qs[K_PER_ITER / 4];
+ vec2 cache_b_ds;
+ 
++#if (defined(DATA_A_Q4_K) || defined(DATA_A_Q6_K)) && !defined(MUL_MAT_ID)
++#define MMVQ_PAIR
++#include "mul_mat_vecq_pair.glsl"
++#else
+ #include "mul_mat_vecq_funcs.glsl"
+ 
+ void iter(inout FLOAT_TYPE temp[NUM_COLS][NUM_ROWS], const uint first_row, const uint num_rows, const uint col, const uint b_qs_idx) {
+@@ -148,6 +152,7 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+ 
+     reduce_result(temp, d_offset, first_row, num_rows, tid);
+ }
++#endif
+ 
+ void main() {
+     const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+@@ -156,6 +161,13 @@ void main() {
+     init_iq_shmem(gl_WorkGroupSize);
+ #endif
+ 
++#ifdef MMVQ_PAIR
++    if (first_row + NUM_ROWS <= p.stride_d) {
++        compute_outputs_pair(first_row, NUM_ROWS);
++    } else if (first_row < p.stride_d) {
++        compute_outputs_pair(first_row, p.stride_d - first_row);
++    }
++#else
+     // do NUM_ROWS at a time, unless there aren't enough remaining rows
+     if (first_row + NUM_ROWS <= p.stride_d) {
+         compute_outputs(first_row, NUM_ROWS);
+@@ -172,4 +184,5 @@ void main() {
+ #endif
+         compute_outputs(first_row, p.stride_d - first_row);
+     }
++#endif
+ }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_pair.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_pair.glsl
+new file mode 100644
+index 0000000..2a93b5e
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq_pair.glsl
+@@ -0,0 +1,156 @@
++// The integer mat-vec of Q4_K and Q6_K, included by mul_mat_vecq.comp, which has the bindings and reduce_result().
++//
++// A byte of the 4-bit part of a super-block holds two weights: the low half is one of a block of 32, the high half one of the next block (Q4_K) or of the block after it (Q6_K). An invocation
++// takes 16 of those bytes with both halves, 16 weights of each of two blocks of the vector, so eight invocations read a super-block and each of these bytes is read once.
++//
++// What limits it with many columns is not only the memory: the products of 6 columns keep an RX 7900 XTX about as busy as the reads do. So the loop
++//   - holds the weights of one step only (more steps in flight take registers, and fewer subgroups then fit the card);
++//   - counts its addresses up instead of multiplying block numbers;
++//   - takes the minimum of a block of Q4_K once, not once in each of the two invocations that share the block.
++
++// 16 weights of each of two blocks, as bytes, and what multiplies their sums
++struct weight_pair {
++    uvec4 lo;
++    uvec4 hi;
++    vec2 scale;
++#if defined(DATA_A_Q4_K)
++    float minimum;
++#endif
++};
++
++#if defined(DATA_A_Q4_K)
++
++layout (binding = 0) readonly buffer A_VEC4 {uvec4 data_a_vec4[];};
++
++#define A_UNITS_PER_BLOCK 9                             // of 16 bytes: the scales, then the weights
++#define PAIR_FIRST_BLOCK(chunk) ((((chunk) / 2) & 1) * 2) // of the four blocks of 32 that a half of the super-block has
++#define PAIR_BLOCKS_APART 1
++
++weight_pair read_weights(const uint at, const uint chunk) {
++    const uvec4 header = data_a_vec4[at];
++    const uvec4 q = data_a_vec4[at + 1 + chunk];
++
++    // Six bits each: the first four scales and minimums are whole in header.y and header.z, the last four have their low bits in header.w and their high ones on top of those.
++    const bool upper = chunk >= 4;
++    const uint shift = ((chunk / 2) & 1) * 16;
++    const uint shift_high = upper ? shift + 2 : shift;
++    const uint scales = (((upper ? header.w : header.y) >> shift) & 0x0F0F) | ((header.y >> shift_high) & 0x3030);
++    // the vector has the sum of a whole block: this invocation takes one of its two blocks, its neighbour the other
++    const uint second = (chunk & 1) * 8;
++    const uint minimum = (((upper ? header.w >> 4 : header.z) >> (shift + second)) & 0x0F) | ((header.z >> (shift_high + second)) & 0x30);
++    const vec2 dm = unpackHalf2x16(header.x);
++
++    weight_pair w;
++    w.lo = q & 0x0F0F0F0F;
++    w.hi = (q >> 4) & 0x0F0F0F0F;
++    w.scale = dm.x * vec2(float(scales & 0xFF), float(scales >> 8));
++    w.minimum = dm.y * float(minimum);
++    return w;
++}
++
++#elif defined(DATA_A_Q6_K)
++
++layout (binding = 0) readonly buffer A_WORDS {uint data_a_words[];};
++layout (binding = 0) readonly buffer A_INT8 {int8_t data_a_int8[];};
++layout (binding = 0) readonly buffer A_FLOAT16 {float16_t data_a_float16[];};
++
++#define A_UNITS_PER_BLOCK 105                           // of 2 bytes: 64 of low bits, 32 of high bits, 8 of scales, 1 of the common scale
++#define PAIR_FIRST_BLOCK(chunk) (((chunk) / 2) & 1)
++#define PAIR_BLOCKS_APART 2
++
++// Every other super-block begins in the middle of a word: 16 bytes are then taken from the five words that hold them.
++uvec4 read_16_bytes(const uint at, const bool odd) {
++    const uvec4 w = uvec4(data_a_words[at], data_a_words[at + 1], data_a_words[at + 2], data_a_words[at + 3]);
++    const uint next = data_a_words[at + 4]; // read whether it is needed or not: a read of only some invocations makes two paths of the loop
++    return odd ? (w >> 16) | (uvec4(w.yzw, next) << 16) : w;
++}
++
++weight_pair read_weights(const uint at, const uint chunk) {
++    const bool odd = (at & 1) != 0;
++    const uvec4 low  = read_16_bytes(at / 2 + chunk * 4, odd);
++    const uvec4 high = read_16_bytes(at / 2 + 32 + (chunk / 4) * 8 + (chunk & 1) * 4, odd) >> (chunk & 2);
++    const uint scale_at = at * 2 + 192 + (chunk / 4) * 8 + (chunk & 3);
++
++    // Four times the weight, as a signed byte: with the six bits at the top of the byte, turning the highest one is the same as taking the 32 away.
++    weight_pair w;
++    w.lo = (((low << 2) & 0x3C3C3C3C) | ((high << 6) & 0xC0C0C0C0)) ^ 0x80808080;
++    w.hi = (((low >> 2) & 0x3C3C3C3C) | ((high << 2) & 0xC0C0C0C0)) ^ 0x80808080;
++    w.scale = 0.25f * float(data_a_float16[at + 104]) * vec2(float(data_a_int8[scale_at]), float(data_a_int8[scale_at + 4]));
++    return w;
++}
++
++#endif
++
++// The vector, in groups of four blocks of 32: 16 bytes with the scale and the sum of each block, then 16 bytes for each half of a block.
++layout (binding = 1) readonly buffer B_WORDS {uint data_b_words[];};
++layout (binding = 1) readonly buffer B_VEC4 {uvec4 data_b_vec4[];};
++#define B_UNITS_PER_GROUP 9
++
++int dot_16(const uvec4 a, const ivec4 b) {
++    int sum = dotPacked4x8EXT(int(a.x), b.x);
++    sum += dotPacked4x8EXT(int(a.y), b.y);
++    sum += dotPacked4x8EXT(int(a.z), b.z);
++    sum += dotPacked4x8EXT(int(a.w), b.w);
++    return sum;
++}
++
++void compute_outputs_pair(const uint32_t first_row, const uint32_t num_rows) {
++    const uint tid = gl_LocalInvocationID.x;
++    get_offsets(a_offset, b_offset, d_offset);
++
++    FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
++    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++        [[unroll]] for (uint n = 0; n < num_rows; ++n) {
++            temp[j][n] = FLOAT_TYPE(0.0f);
++        }
++    }
++
++    const uint blocks = p.ncols / QUANT_K;
++    const uint first  = tid / 8;
++    const uint chunk  = tid % 8;
++    const uint stride = BLOCK_SIZE / 8;
++    uint steps = first < blocks ? (blocks - first + stride - 1) / stride : 0;
++
++    uint a_at[NUM_ROWS];
++    [[unroll]] for (uint n = 0; n < num_rows; ++n) {
++        a_at[n] = (a_offset + (first_row + n) * blocks + first) * A_UNITS_PER_BLOCK;
++    }
++    const uint block = PAIR_FIRST_BLOCK(chunk);
++    const uint values = 1 + block * 2 + (chunk & 1);
++    const uint b_column = p.batch_stride_b / 128 * B_UNITS_PER_GROUP;
++    uint b_at = (b_offset / 128 + first * 2 + chunk / 4) * B_UNITS_PER_GROUP;
++
++    while (steps > 0) {
++        weight_pair w[NUM_ROWS];
++        [[unroll]] for (uint n = 0; n < num_rows; ++n) {
++            w[n] = read_weights(a_at[n], chunk);
++            a_at[n] += stride * A_UNITS_PER_BLOCK;
++        }
++
++        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
++            const uint at = b_at + j * b_column;
++            const uint head0 = data_b_words[at * 4 + block];
++            const uint head1 = data_b_words[at * 4 + block + PAIR_BLOCKS_APART];
++            const float scale0 = unpackHalf2x16(head0).x;
++            const float scale1 = unpackHalf2x16(head1).x;
++            const ivec4 b0 = ivec4(data_b_vec4[at + values]);
++            const ivec4 b1 = ivec4(data_b_vec4[at + values + 2 * PAIR_BLOCKS_APART]);
++#if defined(DATA_A_Q4_K)
++            const float sum = unpackHalf2x16((chunk & 1) != 0 ? head1 : head0).y;
++#endif
++            [[unroll]] for (uint n = 0; n < num_rows; ++n) {
++                const int dot0 = dot_16(w[n].lo, b0);
++                const int dot1 = dot_16(w[n].hi, b1);
++                temp[j][n] += (scale0 * w[n].scale.x) * float(dot0);
++                temp[j][n] += (scale1 * w[n].scale.y) * float(dot1);
++#if defined(DATA_A_Q4_K)
++                temp[j][n] -= sum * w[n].minimum;
++#endif
++            }
++        }
++        b_at += stride * 2 * B_UNITS_PER_GROUP;
++        steps--;
++    }
++
++    reduce_result(temp, d_offset, first_row, num_rows, tid);
++}
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index f450e7b..19c6362 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -14464,11 +14464,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         test_cases.emplace_back(new test_mul_mat(type_a,    GGML_TYPE_F32, 16,  8, 16*256, { 1,  1}, {1, 1}));
+     }
+ 
+-    // Multi-column MMVQ coverage for the Q4_K and IQ4 weight-reuse paths and a Q5_K control.
+-    for (ggml_type type_a : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS }) {
++    // Multi-column MMVQ coverage for the Q4_K, Q6_K and IQ4 weight-reuse paths and a Q5_K control.
++    for (ggml_type type_a : { GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS }) {
+         for (int n = 1; n <= 8; ++n) {
+             test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 4096, n, 1024, { 1, 1 }, { 1, 1 }));
+             test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 1023, n, 4096, { 1, 1 }, { 1, 1 }));
++            // an odd number of super-blocks in a row: a last step that not every invocation has, and rows of Q6_K that begin in the middle of a word
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32,   37, n, 2304, { 1, 1 }, { 1, 1 }));
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32,   37, n, 2304, { 2, 3 }, { 2, 1 }));
+         }
+     }
+ 
+-- 
+2.56.0
+

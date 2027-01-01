@@ -1,0 +1,1 @@
+A train leaves a station at 9:00 travelling at 72 km/h. A second train leaves the same station at 9:40 on the same track travelling at 108 km/h. At what time does the second train catch the first, and how far from the station are they? Solve it step by step and verify the result with a second method.

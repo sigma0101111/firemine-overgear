@@ -1,0 +1,838 @@
+{
+  "schema": 2,
+  "key": {
+    "arch": "nemochonk",
+    "engine": "strata-nemochonk",
+    "memory": "ram"
+  },
+  "entries": [
+    {
+      "campaign": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe",
+      "measured": "2026-12-31T06:00:06+01:00",
+      "values_measured": "2026-12-19T03:46:00+01:00",
+      "patches_measured": "2026-12-31T06:00:06+01:00",
+      "cures_measured": "2026-12-31T01:26:09+01:00",
+      "model": "NemoChonk-Nano-95B-A7B-Heretic",
+      "traits": {
+        "moe": true,
+        "drafter": "mtp",
+        "swa": false
+      },
+      "weights_bytes": 55163271584,
+      "format": "MXFP4",
+      "context": 1048576,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": null,
+      "base": {
+        "drafter": null,
+        "spec": 3,
+        "kv_type": "q4_0",
+        "env": {},
+        "flags": [
+          "--chunk 1024",
+          "--cpu-threads 12",
+          "--engine strata",
+          "--kv q4_0",
+          "--mtp-depth 3",
+          "--no-api-key",
+          "--offline",
+          "--vram-reserve-gb 0.3750"
+        ],
+        "ram_share": null
+      },
+      "base_gap_pct": {
+        "u2": 0.15,
+        "u5": 0.24,
+        "w4": 1.21
+      },
+      "values": [
+        {
+          "name": "threads16",
+          "knob": "cpu_threads",
+          "change": {
+            "options": {
+              "cpu_threads": 16
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.51,
+            "u5": -0.34,
+            "w4": 2.18
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "threads8",
+          "knob": "cpu_threads",
+          "change": {
+            "options": {
+              "cpu_threads": 8
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -1.29,
+            "u5": -0.84,
+            "w4": -0.69
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "chunk256",
+          "knob": "chunk",
+          "change": {
+            "options": {
+              "chunk": 256
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "w4": "faster"
+          },
+          "change_pct": {
+            "u2": 0.59,
+            "u5": 1.11,
+            "w4": 3.9
+          },
+          "outcome": "faster"
+        },
+        {
+          "name": "chunk4096",
+          "knob": "chunk",
+          "change": {
+            "options": {
+              "chunk": 4096
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "slower",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -1.93,
+            "u5": -7.99,
+            "w4": -2.23
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "depth5",
+          "knob": "mtp_depth",
+          "change": {
+            "options": {
+              "spec": 5
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "slower",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.56,
+            "u5": -4.92,
+            "w4": 0.64
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "depth1",
+          "knob": "mtp_depth",
+          "change": {
+            "options": {
+              "spec": 1
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower",
+            "w4": "faster"
+          },
+          "change_pct": {
+            "u2": -4.49,
+            "u5": -7.66,
+            "w4": 3.84
+          },
+          "outcome": "mixed"
+        },
+        {
+          "name": "promote0",
+          "knob": "promote",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--promote",
+                  "0"
+                ]
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower",
+            "w4": "slower"
+          },
+          "change_pct": {
+            "u2": -26.34,
+            "u5": -40.61,
+            "w4": -24.21
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "promote8",
+          "knob": "promote",
+          "change": {
+            "config_patch": {
+              "strata_nemochonk": {
+                "extra_args": [
+                  "--promote",
+                  "8"
+                ]
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster",
+            "w4": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 4.36,
+            "u5": 4.27,
+            "w4": 1.19
+          },
+          "outcome": "faster"
+        }
+      ],
+      "patches": [
+        {
+          "name": "c24s",
+          "series": "c24s",
+          "verdicts": {
+            "w4": "no difference measured",
+            "w4.read": "no difference measured",
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "no difference measured",
+            "ccn.read": "no difference measured"
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "speed-c25",
+          "series": "speed-c25",
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "no difference measured",
+            "ccn.read": "no difference measured",
+            "w4": "no difference measured",
+            "w4.read": "no difference measured"
+          },
+          "outcome": "none"
+        }
+      ],
+      "cures": [
+        {
+          "cure": "--elastic 1 --kv-init 65536",
+          "key": "arm --elastic --kv-init",
+          "change": {
+            "extra_args": [
+              "--elastic",
+              "1",
+              "--kv-init",
+              "65536"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [
+            "cpu-experts",
+            "idle-vram"
+          ],
+          "with": [
+            "simulate the rule that decides which experts the card holds",
+            "arm --mtp-depth --mtp-min-p"
+          ],
+          "series": "improve-r2-bundle",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster",
+            "ccn": "faster",
+            "ccn.read": "faster",
+            "w4": "faster",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "u2": 13.39,
+            "u5": 21.37,
+            "ccn": 26.49,
+            "ccn.read": 26.82,
+            "w4": 32.06,
+            "w4.read": 21.46
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "--expert-heat 128",
+          "key": "simulate the rule that decides which experts the card holds",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [
+            "cpu-experts"
+          ],
+          "with": [
+            "arm --elastic --kv-init",
+            "arm --mtp-depth --mtp-min-p"
+          ],
+          "series": "improve-r2-bundle",
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster",
+            "ccn": "faster",
+            "ccn.read": "faster",
+            "w4": "faster",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "u2": 13.39,
+            "u5": 21.37,
+            "ccn": 26.49,
+            "ccn.read": 26.82,
+            "w4": 32.06,
+            "w4.read": 21.46
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "--mtp-depth 5 --mtp-min-p 0.7 (one of 2 parts that changed together in series handog: nothing tells the parts apart; the arms differ in without --promote as well)",
+          "key": "arm --mtp-depth --mtp-min-p",
+          "change": {
+            "extra_args": [
+              "--mtp-depth",
+              "5",
+              "--mtp-min-p",
+              "0.7"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "arm --kv-init"
+          ],
+          "series": "handog",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "no difference measured",
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "no difference measured",
+            "ccn.read": "no difference measured"
+          },
+          "change_pct": {
+            "w4": 9.62,
+            "w4.read": -0.22,
+            "u2": 0.89,
+            "u5": 1.41,
+            "ccn": -0.17,
+            "ccn.read": 0.5
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "chunk=2048",
+          "key": "arm chunk",
+          "change": {
+            "options": {
+              "chunk": 2048
+            }
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [
+            "read-cpu",
+            "read-chunk"
+          ],
+          "with": [
+            "arm --mtp-depth --mtp-min-p"
+          ],
+          "series": "improve-r3-bundle",
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "faster",
+            "ccn": "no difference measured",
+            "ccn.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "u2": 0.63,
+            "u5": 5.66,
+            "ccn": 0.35,
+            "ccn.read": 11.37,
+            "w4": 0.31,
+            "w4.read": 7.28
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "--promote 8",
+          "key": "arm --promote",
+          "change": {
+            "extra_args": [
+              "--promote",
+              "8"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "c1",
+          "verdicts": {
+            "w1": "faster",
+            "u2": "faster",
+            "u5": "no difference measured",
+            "ccn": "no difference measured"
+          },
+          "change_pct": {
+            "w1": 8.21,
+            "u2": 4.54,
+            "u5": 1.73,
+            "ccn": 2.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0001-dump-every-position.patch added (one of 2 parts that changed together in series avx512p: nothing tells the parts apart)",
+          "key": "port 0001-dump-every-position.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0002-avx512-bf16-cpu-experts.patch"
+          ],
+          "series": "avx512p",
+          "verdicts": {
+            "w4": "no difference measured",
+            "w4.read": "faster",
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "faster",
+            "ccn.read": "faster"
+          },
+          "change_pct": {
+            "w4": -0.29,
+            "w4.read": 72.48,
+            "u2": 0.01,
+            "u5": 0.54,
+            "ccn": 4.17,
+            "ccn.read": 88.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0002-avx512-bf16-cpu-experts.patch changed (one of 6 parts that changed together in series decode1: nothing tells the parts apart)",
+          "key": "port 0002-avx512-bf16-cpu-experts.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "arm --elastic --kv-init",
+            "make draft_vocab",
+            "simulate the rule that decides which experts the card holds",
+            "arm --mtp-min-p",
+            "arm spec"
+          ],
+          "series": "decode1",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "faster",
+            "u2": "faster",
+            "u5": "faster",
+            "ccn": "faster",
+            "ccn.read": "faster"
+          },
+          "change_pct": {
+            "w4": 41.01,
+            "w4.read": 7.46,
+            "u2": 19.6,
+            "u5": 35.2,
+            "ccn": 36.67,
+            "ccn.read": 8.86
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "--draft-vocab tekken-32768.txt (one of 6 parts that changed together in series decode1: nothing tells the parts apart)",
+          "key": "make draft_vocab",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0002-avx512-bf16-cpu-experts.patch",
+            "arm --elastic --kv-init",
+            "simulate the rule that decides which experts the card holds",
+            "arm --mtp-min-p",
+            "arm spec"
+          ],
+          "series": "decode1",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "faster",
+            "u2": "faster",
+            "u5": "faster",
+            "ccn": "faster",
+            "ccn.read": "faster"
+          },
+          "change_pct": {
+            "w4": 41.01,
+            "w4.read": 7.46,
+            "u2": 19.6,
+            "u5": 35.2,
+            "ccn": 36.67,
+            "ccn.read": 8.86
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "--mtp-min-p 0.5 (one of 6 parts that changed together in series decode1: nothing tells the parts apart)",
+          "key": "arm --mtp-min-p",
+          "change": {
+            "extra_args": [
+              "--mtp-min-p",
+              "0.5"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0002-avx512-bf16-cpu-experts.patch",
+            "arm --elastic --kv-init",
+            "make draft_vocab",
+            "simulate the rule that decides which experts the card holds",
+            "arm spec"
+          ],
+          "series": "decode1",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "faster",
+            "u2": "faster",
+            "u5": "faster",
+            "ccn": "faster",
+            "ccn.read": "faster"
+          },
+          "change_pct": {
+            "w4": 41.01,
+            "w4.read": 7.46,
+            "u2": 19.6,
+            "u5": 35.2,
+            "ccn": 36.67,
+            "ccn.read": 8.86
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "spec=5 (one of 6 parts that changed together in series decode1: nothing tells the parts apart)",
+          "key": "arm spec",
+          "change": {
+            "options": {
+              "spec": 5
+            }
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0002-avx512-bf16-cpu-experts.patch",
+            "arm --elastic --kv-init",
+            "make draft_vocab",
+            "simulate the rule that decides which experts the card holds",
+            "arm --mtp-min-p"
+          ],
+          "series": "decode1",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "faster",
+            "u2": "faster",
+            "u5": "faster",
+            "ccn": "faster",
+            "ccn.read": "faster"
+          },
+          "change_pct": {
+            "w4": 41.01,
+            "w4.read": 7.46,
+            "u2": 19.6,
+            "u5": 35.2,
+            "ccn": 36.67,
+            "ccn.read": 8.86
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0005-prompts-on-the-matrix-units.patch added (one of 2 parts that changed together in series read1: nothing tells the parts apart)",
+          "key": "port 0005-prompts-on-the-matrix-units.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "arm chunk"
+          ],
+          "series": "read1",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "faster",
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "no difference measured",
+            "ccn.read": "faster"
+          },
+          "change_pct": {
+            "w4": 7.88,
+            "w4.read": 78.5,
+            "u2": 1.53,
+            "u5": -0.86,
+            "ccn": 1.09,
+            "ccn.read": 83.72
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "--kv-init 65536 (one of 2 parts that changed together in series handog: nothing tells the parts apart; the arms differ in without --promote as well)",
+          "key": "arm --kv-init",
+          "change": {
+            "extra_args": [
+              "--kv-init",
+              "65536"
+            ]
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "arm --mtp-depth --mtp-min-p"
+          ],
+          "series": "handog",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "no difference measured",
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "no difference measured",
+            "ccn.read": "no difference measured"
+          },
+          "change_pct": {
+            "w4": 9.62,
+            "w4.read": -0.22,
+            "u2": 0.89,
+            "u5": 1.41,
+            "ccn": -0.17,
+            "ccn.read": 0.5
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0008-the-shared-start-of-a-prompt-is-kept.patch changed (one of 2 parts that changed together in series kernels9f: nothing tells the parts apart)",
+          "key": "port 0008-the-shared-start-of-a-prompt-is-kept.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0009-one-token-and-a-draft-window-in-fewer-passes.patch"
+          ],
+          "series": "kernels9f",
+          "verdicts": {
+            "w4": "faster",
+            "w4.read": "no difference measured",
+            "u2": "faster",
+            "u5": "faster",
+            "ccn": "faster",
+            "ccn.read": "no difference measured"
+          },
+          "change_pct": {
+            "w4": 13.57,
+            "w4.read": 1.22,
+            "u2": 13.19,
+            "u5": 14.53,
+            "ccn": 13.08,
+            "ccn.read": 0.5
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0009-one-token-and-a-draft-window-in-fewer-passes.patch changed (one of 2 parts that changed together in series kernels10a: nothing tells the parts apart)",
+          "key": "port 0009-one-token-and-a-draft-window-in-fewer-passes.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0010-rows-of-whole-kibicolumns-a-warp-a-block.patch"
+          ],
+          "series": "kernels10a",
+          "verdicts": {
+            "w4": "no difference measured",
+            "w4.read": "no difference measured",
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "no difference measured",
+            "ccn.read": "no difference measured"
+          },
+          "change_pct": {
+            "w4": 0.55,
+            "w4.read": 0.14,
+            "u2": 1.71,
+            "u5": 0.53,
+            "ccn": 2.01,
+            "ccn.read": 1.21
+          },
+          "outcome": "none"
+        },
+        {
+          "cure": "patch 0010-rows-of-whole-kibicolumns-a-warp-a-block.patch added (one of 2 parts that changed together in series kernels10a: nothing tells the parts apart)",
+          "key": "port 0010-rows-of-whole-kibicolumns-a-warp-a-block.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0009-one-token-and-a-draft-window-in-fewer-passes.patch"
+          ],
+          "series": "kernels10a",
+          "verdicts": {
+            "w4": "no difference measured",
+            "w4.read": "no difference measured",
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "ccn": "no difference measured",
+            "ccn.read": "no difference measured"
+          },
+          "change_pct": {
+            "w4": 0.55,
+            "w4.read": 0.14,
+            "u2": 1.71,
+            "u5": 0.53,
+            "ccn": 2.01,
+            "ccn.read": 1.21
+          },
+          "outcome": "none"
+        }
+      ],
+      "tried": [
+        {
+          "cure": "--cuda-graph 1",
+          "key": "arm --cuda-graph",
+          "with": [],
+          "says": "unclear",
+          "change_pct": {
+            "u2": -1.31,
+            "u5": 1.98,
+            "ccn": -1.33,
+            "ccn.read": 0.11
+          },
+          "source": "improve-r3-e2",
+          "at": "2026-12-21T11:07:10+01:00"
+        },
+        {
+          "cure": "--lookup 3",
+          "key": "arm --lookup",
+          "with": [],
+          "says": "worse",
+          "change_pct": {
+            "u2": -0.71,
+            "u5": -6.09,
+            "ccn": -1.75,
+            "ccn.read": -0.87
+          },
+          "source": "improve-r5-e2",
+          "at": "2026-12-31T01:02:27+01:00"
+        }
+      ],
+      "baseline": {
+        "strata-nemochonk": {
+          "w1": 83.629,
+          "w2": 75.983,
+          "w4": 69.743,
+          "w5": 98.342,
+          "u2": 75.06,
+          "u5": 105.242,
+          "ccn": 91.75
+        }
+      },
+      "adopted": {
+        "engine": "strata-nemochonk",
+        "options": {
+          "max_context": 1048576
+        },
+        "config_patch": {
+          "strata_nemochonk": {
+            "extra_args": [
+              "--promote",
+              "8"
+            ]
+          }
+        }
+      },
+      "phase_minutes": {
+        "quality": 133.1,
+        "baseline": 30.4,
+        "screen": 65.9,
+        "confirm": 457.6,
+        "numerics": 181.8,
+        "improve": 413.8,
+        "by hand": 98.2
+      }
+    }
+  ]
+}

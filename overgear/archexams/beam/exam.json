@@ -1,0 +1,6 @@
+{
+  "kind": "part",
+  "block": "attention_gate",
+  "most_tries": 12,
+  "most_seconds": 1800
+}

@@ -1,0 +1,4 @@
+0.52.473.333 I common_speculative_init_result: creating MTP draft context against the target model '/home/user/firemine/models/NemoChonk-Nano-95B-A7B-Heretic-GGUF/MXFP4_MOE/NemoChonk-Nano-95B-A7B-Heretic-MXFP4_MOE-00001-of-00002.gguf'
+1.09.680.455 I slot print_timing: id  0 | task 0 | prompt eval time =    4743.66 ms /    15 tokens (  316.24 ms per token,     3.16 tokens per second)
+1.09.680.458 I slot print_timing: id  0 | task 0 |        eval time =   10824.56 ms /   160 tokens (   68.08 ms per token,    14.69 tokens per second)
+1.09.680.465 I slot print_timing: id  0 | task 0 | draft acceptance = 0.69620 (   55 accepted /    79 generated), mean len =  1.70

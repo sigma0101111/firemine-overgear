@@ -1,0 +1,297 @@
+{
+ "name": "llama-vulkan",
+ "engine": "llama-vulkan",
+ "model_id": "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+ "options": {
+  "max_context": 1048576,
+  "drafter": "dflash2",
+  "spec": 3
+ },
+ "sampled": false,
+ "config_patch": null,
+ "variant": null,
+ "argv": [
+  "/home/user/firemine/build-llama/vulkan/bin/llama-server",
+  "--model",
+  "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "18110",
+  "--alias",
+  "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+  "--offline",
+  "-np",
+  "1",
+  "--jinja",
+  "-ngl",
+  "all",
+  "-c",
+  "1048576",
+  "-fa",
+  "on",
+  "-ctk",
+  "q4_0",
+  "-ctv",
+  "q4_0",
+  "--spec-type",
+  "draft-dflash2",
+  "-md",
+  "/home/user/firemine/models/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "-ngld",
+  "all",
+  "--spec-draft-n-max",
+  "3",
+  "--device",
+  "Vulkan0"
+ ],
+ "env_set": {
+  "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+  "DRI_PRIME": "pci-0000_03_00_0!"
+ },
+ "binary_sha256": "36e48fcb5517b717e41008feee36d8e6f945e1c8f85f6501d66850dfac21603f",
+ "server_sha256": null,
+ "build_stamp": {
+  "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+  "patches": "d03812aca174b718919ed13b19bb2d159736eac647e6785fed7810ae80c7fcc1",
+  "script": "76d8f1d3822e42c15212f57a7e2e94144f293126e696a49c4968122349ed2d0b",
+  "tools": {
+   "c++": "c++ (GCC) 16.2.1 20260810",
+   "cc": "cc (GCC) 16.2.1 20260810",
+   "cmake": "cmake version 4.4.3",
+   "glslc": "2026.4",
+   "ninja": "1.13.2.git.kitware.jobserver-pipe-1"
+  },
+  "since": "2026-12-21T07:07:50+01:00"
+ },
+ "engine_argv": [
+  "/home/user/firemine/build-llama/vulkan/bin/llama-server",
+  "--model",
+  "/home/user/firemine/models/Muse-Glimmer-1.5-30B-Heretic-GGUF/Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "18110",
+  "--alias",
+  "muse-glimmer-1-5-30b-heretic-q4-k-m-876eb3",
+  "--offline",
+  "-np",
+  "1",
+  "--jinja",
+  "-ngl",
+  "all",
+  "-c",
+  "1048576",
+  "-fa",
+  "on",
+  "-ctk",
+  "q4_0",
+  "-ctv",
+  "q4_0",
+  "--spec-type",
+  "draft-dflash2",
+  "-md",
+  "/home/user/firemine/models/Muse-Glimmer-1.5-30B-GGUF/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "-ngld",
+  "all",
+  "--spec-draft-n-max",
+  "3",
+  "--device",
+  "Vulkan0"
+ ],
+ "engine_env": {
+  "CUDA_DISABLE_PERF_BOOST": "1",
+  "CUDA_PATH": "/opt/cuda",
+  "DRI_PRIME": "pci-0000_03_00_0!",
+  "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+  "ROCM_PATH": "/opt/rocm"
+ },
+ "earlier_attempt": null,
+ "started": "2026-12-21T21:57:08+01:00",
+ "pgid": 1093338,
+ "ready_s": 3.52,
+ "vram_before": 38785024,
+ "vram_ready": 24107638784,
+ "vram_peak": 24287113216,
+ "vram_peak_request": null,
+ "gtt_ready": 1221394432,
+ "engine_context": {
+  "asked": 1048576,
+  "served": 1048576,
+  "source": "/props"
+ },
+ "engine_files": null,
+ "mem_available_min": 56095186944,
+ "swap_growth": 0,
+ "swap_in_mib": 0.2,
+ "kfd_pauses": null,
+ "kfd_between": null,
+ "guard": null,
+ "quiet_before": {
+  "ok": true,
+  "why": [],
+  "busy_cores": 0.0198587988169047,
+  "disk_kbps": 256.1785047380706,
+  "disks": {
+   "nvme0n1": 0.0,
+   "sda": 256.1785047380706
+  },
+  "top": [
+   [
+    1093271,
+    "python3",
+    0.00992939940845235
+   ],
+   [
+    7334,
+    "claude",
+    0.004964699704226175
+   ]
+  ],
+  "gpu_busy_pct": 0,
+  "gpu_others_ms": 0.0,
+  "kfd_clients": []
+ },
+ "memory_start": {
+  "mem_available": 59816091648,
+  "swap_used": 1621225472
+ },
+ "vmstat_delta": {
+  "pgscan_kswapd": 0,
+  "pgscan_direct": 0,
+  "pswpin": 41,
+  "pswpout": 0,
+  "pgmigrate_success": 0,
+  "compact_stall": 0,
+  "thp_collapse_alloc": 217
+ },
+ "machine_state": {
+  "boot_id": "b0070001-0000-4000-8000-000000000000",
+  "kernel": "7.2.9-2-cachyos",
+  "gpu_power_profile": "COMPUTE",
+  "gpu_dpm_level": "manual",
+  "gpu_power_cap_w": 305.0,
+  "gpu_link": "16.0 GT/s PCIe x16",
+  "cpu_governor": "performance",
+  "cpu_epp": "performance",
+  "sched_ext": "bpfland_1.1.3_x86_64_unknown_linux_gnu",
+  "thp": "always"
+ },
+ "thinking": {
+  "mode": "none",
+  "off": null,
+  "asked_off": [
+   "u2",
+   "u5",
+   "w2",
+   "w4",
+   "w5"
+  ],
+  "ran_with_thinking": false
+ },
+ "warm_s": 0.44,
+ "settle_s": 0.0,
+ "gpu": {
+  "sclk_mhz_median": 2365.0,
+  "mclk_mhz_median": 1249.0,
+  "junction_c_max": 85.0,
+  "power_w_median": 272.0,
+  "others_ms": 0.0,
+  "other_kfd": []
+ },
+ "cpu_others": {
+  "cores_max": 0.06,
+  "process": [
+   2152,
+   "cosmic-comp"
+  ],
+  "process_cores": 0.02,
+  "samples": 64
+ },
+ "drafter_active": true,
+ "drafter_lines": [],
+ "requantized": null,
+ "invariants_checked": true,
+ "probe": null,
+ "requests": [
+  {
+   "workload": "w1",
+   "prompt_sha": "4c9291ee22ab45c60bb8b095403e4acc41dfbbf43b5fe0feb22cedf33e7c7649",
+   "timed": true,
+   "draft": null,
+   "ttft_ms": 109.47,
+   "decode_tok_s": 92.593,
+   "completion_tokens": 128,
+   "usage": {
+    "prompt_tokens": 176,
+    "cached_tokens": 171
+   },
+   "engine": {
+    "requests": 1,
+    "prompt_eval_tokens": 5,
+    "prompt_eval_tok_s": 72.9,
+    "eval_tokens": 128,
+    "eval_tok_s": 90.09,
+    "draft_accepted": 86,
+    "draft_generated": 123,
+    "draft_acceptance": 0.6992,
+    "draft_mean_len": 3.1
+   },
+   "log_spans": {
+    "engine.log": [
+     3195,
+     4259
+    ]
+   },
+   "kfd_evicted_ms": null,
+   "read": null,
+   "decode_source": "stream"
+  }
+ ],
+ "summary": {
+  "w1": {
+   "n": 5,
+   "median": 90.274,
+   "min": 78.842,
+   "max": 92.593,
+   "worst": 78.842
+  },
+  "w2": {
+   "n": 5,
+   "median": 71.074,
+   "min": 60.665,
+   "max": 89.657,
+   "worst": 60.665
+  },
+  "w5": {
+   "n": 5,
+   "median": 89.846,
+   "min": 88.169,
+   "max": 94.841,
+   "worst": 88.169
+  },
+  "w4": {
+   "n": 3,
+   "median": 79.559,
+   "min": 79.487,
+   "max": 79.617,
+   "worst": 79.487
+  },
+  "u2": {
+   "n": 10,
+   "median": 71.6905,
+   "min": 61.009,
+   "max": 81.587,
+   "worst": 61.009
+  },
+  "u5": {
+   "n": 10,
+   "median": 87.24549999999999,
+   "min": 84.04,
+   "max": 90.705,
+   "worst": 84.04
+  }
+ },
+ "failed": null,
+ "log_tail": []
+}

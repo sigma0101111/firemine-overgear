@@ -1,0 +1,28 @@
+{
+ "repo": "RecursiveSI/flint",
+ "sha": "2a247be0c0aec895ccb0ac7ca92229ec6df37288",
+ "tensors": [
+  ["lm_head.weight", [], "BF16", [150144, 2048]],
+  ["model.embed_tokens.weight", [], "BF16", [150144, 2048]],
+  ["model.layers.{}.input_layernorm.weight", [[[0, 48]]], "BF16", [2048]],
+  ["model.layers.{}.mlp.down_proj.weight", [[[0, 1]]], "BF16", [2048, 6144]],
+  ["model.layers.{}.mlp.gate_proj.weight", [[[0, 1]]], "BF16", [6144, 2048]],
+  ["model.layers.{}.mlp.up_proj.weight", [[[0, 1]]], "BF16", [6144, 2048]],
+  ["model.layers.{}.post_attention_layernorm.weight", [[[0, 48]]], "BF16", [2048]],
+  ["model.layers.{}.self_attn.k_norm.weight", [[[0, 48]]], "BF16", [128]],
+  ["model.layers.{}.self_attn.k_proj.weight", [[[0, 48]]], "BF16", [512, 2048]],
+  ["model.layers.{}.self_attn.o_proj.weight", [[[0, 48]]], "BF16", [2048, 4096]],
+  ["model.layers.{}.self_attn.q_norm.weight", [[[0, 48]]], "BF16", [128]],
+  ["model.layers.{}.self_attn.q_proj.weight", [[[0, 48]]], "BF16", [4096, 2048]],
+  ["model.layers.{}.self_attn.softmax_offset", [[[0, 48]]], "BF16", [32]],
+  ["model.layers.{}.self_attn.v_proj.weight", [[[0, 48]]], "BF16", [512, 2048]],
+  ["model.layers.{}.mlp.experts.{}.down_proj.weight", [[[2, 48]], [[0, 255]]], "BF16", [2048, 512]],
+  ["model.layers.{}.mlp.experts.{}.gate_proj.weight", [[[2, 48]], [[0, 255]]], "BF16", [512, 2048]],
+  ["model.layers.{}.mlp.experts.{}.up_proj.weight", [[[2, 48]], [[0, 255]]], "BF16", [512, 2048]],
+  ["model.layers.{}.mlp.gate.weight", [[[2, 48]]], "BF16", [256, 2048]],
+  ["model.layers.{}.mlp.shared_expert.down_proj.weight", [[[2, 48]]], "BF16", [2048, 1024]],
+  ["model.layers.{}.mlp.shared_expert.gate_proj.weight", [[[2, 48]]], "BF16", [1024, 2048]],
+  ["model.layers.{}.mlp.shared_expert.up_proj.weight", [[[2, 48]]], "BF16", [1024, 2048]],
+  ["model.norm.weight", [], "BF16", [2048]]
+ ]
+}

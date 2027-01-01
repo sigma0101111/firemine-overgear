@@ -1,0 +1,26 @@
+diff --git a/comfy/ops.py b/comfy/ops.py
+--- a/comfy/ops.py
++++ b/comfy/ops.py
+@@ -75,12 +75,22 @@
+             ]
+ 
+             SDPA_CONTIGUOUS_KV_L2_SIZE = 0
++            SDPA_MATH_ABOVE_HEAD_DIM = None
+             if comfy.model_management.is_amd():
+                 props = torch.cuda.get_device_properties(comfy.model_management.get_torch_device())
+                 if props.gcnArchName.split(':')[0] == "gfx1151":  # aotriton gets a lot slower once one head of the strided k/v doesn't fit in L2
+                     SDPA_CONTIGUOUS_KV_L2_SIZE = props.L2_cache_size
++                # firemine: aotriton ships no kernels for head dims above 256 on gfx11 (ROCm/aotriton#168), yet its
++                # memory-efficient kernel accepts them and returns wrong numbers, NaN from 64 tokens on (aotriton 0.13,
++                # PyTorch 2.14.1+rocm7.2), as Gemma4's 512-wide global heads showed in LTX-2.5's text encoder: such
++                # heads go to the math kernel
++                if props.gcnArchName.startswith("gfx11"):
++                    SDPA_MATH_ABOVE_HEAD_DIM = 256
+ 
+             def scaled_dot_product_attention(q, k, v, *args, **kwargs):
++                if SDPA_MATH_ABOVE_HEAD_DIM is not None and q.shape[-1] > SDPA_MATH_ABOVE_HEAD_DIM:
++                    with sdpa_kernel([SDPBackend.MATH]):
++                        return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
+                 if q.nelement() < 1024 * 128:  # arbitrary number, for small inputs cudnn attention seems slower
+                     return torch.nn.functional.scaled_dot_product_attention(q, k, v, *args, **kwargs)
+                 attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")

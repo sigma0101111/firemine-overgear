@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 23:23:14 +0100
+Subject: [PATCH] ggml-cpu: iq1_s and iq2_xxs dot products with AVX-512 VNNI
+
+64 weights at a time in place of 32. The integers and the order of the float sums are those of the AVX2 code, so the results are
+the same to the bit (200,000 random rows of each type compared). Without AVX-512 F, BW, VL and VNNI the AVX2 code is built as before.
+---
+ ggml/src/ggml-cpu/arch/x86/quants.c | 79 ++++++++++++++++++++++++++++-
+ 1 file changed, 77 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
+index 594da26..21b178b 100644
+--- a/ggml/src/ggml-cpu/arch/x86/quants.c
++++ b/ggml/src/ggml-cpu/arch/x86/quants.c
+@@ -2752,7 +2752,40 @@ void ggml_vec_dot_iq2_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const
+ 
+     const int nb = n / QK_K;
+ 
+-#if defined(__AVX2__)
++#if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512VNNI__) && defined(__BMI2__)
++
++    // firemine: 64 weights at a time, with the integers and the order of the float sums of the AVX2 code below: the results are the same to the bit
++    __m256 accumf = _mm256_setzero_ps();
++    for (int i = 0; i < nb; ++i) {
++        const float d = GGML_CPU_FP16_TO_FP32(x[i].d) * y[i].d;
++        const uint8_t * q2 = (const uint8_t *) x[i].qs;
++        const int8_t  * q8 = y[i].qs;
++        __m512i sumi = _mm512_setzero_si512();
++        for (int ib = 0; ib < QK_K/64; ++ib, q2 += 16, q8 += 64) {
++            uint32_t signs1, signs2;
++            memcpy(&signs1, q2 +  4, 4);
++            memcpy(&signs2, q2 + 12, 4);
++            const __m256i q2_1 = _mm256_set_epi64x(iq2xxs_grid[q2[ 3]], iq2xxs_grid[q2[ 2]], iq2xxs_grid[q2[1]], iq2xxs_grid[q2[0]]);
++            const __m256i q2_2 = _mm256_set_epi64x(iq2xxs_grid[q2[11]], iq2xxs_grid[q2[10]], iq2xxs_grid[q2[9]], iq2xxs_grid[q2[8]]);
++            const __m512i q2b  = _mm512_inserti64x4(_mm512_castsi256_si512(q2_1), q2_2, 1);
++            // the signs of 8 weights are 7 bits and their parity
++            uint64_t signs = _pdep_u64((signs1 & 0x0fffffff) | (uint64_t) (signs2 & 0x0fffffff) << 28, 0x7f7f7f7f7f7f7f7fULL);
++            uint64_t parity = signs ^ (signs >> 4);
++            parity ^= parity >> 2;
++            parity ^= parity >> 1;
++            signs |= (parity & 0x0101010101010101ULL) << 7;
++            const __m512i q8b  = _mm512_loadu_si512((const void *) q8);
++            const __m512i q8s  = _mm512_mask_sub_epi8(q8b, (__mmask64) signs, _mm512_setzero_si512(), q8b);
++            const __m512i ls   = _mm512_inserti64x4(_mm512_set1_epi32(2*(signs1 >> 28) + 1), _mm256_set1_epi32(2*(signs2 >> 28) + 1), 1);
++            sumi = _mm512_add_epi32(sumi, _mm512_mullo_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), q2b, q8s), ls));
++        }
++        const __m256i sum = _mm256_add_epi32(_mm512_castsi512_si256(sumi), _mm512_extracti64x4_epi64(sumi, 1));
++        accumf = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sum), accumf);
++    }
++
++    *s = 0.125f * hsum_float_8(accumf);
++
++#elif defined(__AVX2__)
+ 
+     const uint64_t * signs64 = (const uint64_t *)keven_signs_q2xs;
+ 
+@@ -3686,7 +3719,49 @@ void ggml_vec_dot_iq1_s_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
+ 
+     const int nb = n / QK_K;
+ 
+-#if defined __AVX2__
++#if defined(__AVX512F__) && defined(__AVX512BW__) && defined(__AVX512VL__) && defined(__AVX512VNNI__) && defined(__BMI2__)
++
++    // firemine: 64 weights at a time. The integers and the order of the float sums are those of the AVX2 code below: the results are the same to the bit
++    __m256 accum = _mm256_setzero_ps();
++    float accum1 = 0;
++    const __m512i one = _mm512_set1_epi8(1);
++    for (int i = 0; i < nb; ++i) {
++        const int8_t   * q8 = y[i].qs;
++        const uint8_t  * qs = x[i].qs;
++        const uint16_t * qh = x[i].qh;
++
++        // of each of the 8 groups of 32 weights: 2*scale + 1, its sign, and the sum of q8
++        const __m256i h    = _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *) qh));
++        const __m256i ls   = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi32(h, 11), _mm256_set1_epi32(14)), _mm256_set1_epi32(1));
++        const __m256i bsum = _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *) y[i].bsums), _mm256_set1_epi16(1));
++        const __m256i part = _mm256_mullo_epi32(ls, bsum);
++        const __mmask8 neg = (__mmask8) _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_slli_epi32(h, 16)));
++        const int sumi1 = _mm512_reduce_add_epi32(_mm512_zextsi256_si512(_mm256_mask_sub_epi32(part, neg, _mm256_setzero_si256(), part)));
++
++        __m512i sumi = _mm512_setzero_si512();
++        for (int ib = 0; ib < QK_K/32; ib += 2) {
++            const uint64_t idx1 = _pdep_u64(*(const uint32_t *)(qs + 4*ib),     0x00ff00ff00ff00ffULL) | _pdep_u64(qh[ib + 0], 0x700070007000700ULL);
++            const uint64_t idx2 = _pdep_u64(*(const uint32_t *)(qs + 4*ib + 4), 0x00ff00ff00ff00ffULL) | _pdep_u64(qh[ib + 1], 0x700070007000700ULL);
++            const __m256i q1b_1 = _mm256_set_epi64x(iq1s_grid[idx1 >> 48], iq1s_grid[(idx1 >> 32) & 0xffff], iq1s_grid[(idx1 >> 16) & 0xffff], iq1s_grid[idx1 & 0xffff]);
++            const __m256i q1b_2 = _mm256_set_epi64x(iq1s_grid[idx2 >> 48], iq1s_grid[(idx2 >> 32) & 0xffff], iq1s_grid[(idx2 >> 16) & 0xffff], iq1s_grid[idx2 & 0xffff]);
++            const __m512i q1b   = _mm512_inserti64x4(_mm512_castsi256_si512(q1b_1), q1b_2, 1);
++            const __m512i q8b   = _mm512_loadu_si512((const void *)(q8 + 32*ib));
++            // the grid holds -1, 0 and 1, and the first factor of dpbusd is unsigned: (grid + 1)*q8 - q8
++            const __m512i dot   = _mm512_sub_epi32(_mm512_dpbusd_epi32(_mm512_setzero_si512(), _mm512_add_epi8(q1b, one), q8b),
++                                                   _mm512_dpbusd_epi32(_mm512_setzero_si512(), one, q8b));
++            const __m512i idx   = _mm512_add_epi32(_mm512_set_epi32(1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0), _mm512_set1_epi32(ib));
++            sumi = _mm512_add_epi32(sumi, _mm512_mullo_epi32(dot, _mm512_permutexvar_epi32(idx, _mm512_castsi256_si512(ls))));
++        }
++
++        const float d = y[i].d * GGML_CPU_FP16_TO_FP32(x[i].d);
++        const __m256i sum = _mm256_add_epi32(_mm512_castsi512_si256(sumi), _mm512_extracti64x4_epi64(sumi, 1));
++        accum = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(sum), accum);
++        accum1 += d * sumi1;
++    }
++
++    *s = hsum_float_8(accum) + IQ1S_DELTA * accum1;
++
++#elif defined __AVX2__
+ 
+     __m256 accum = _mm256_setzero_ps();
+     float accum1 = 0;

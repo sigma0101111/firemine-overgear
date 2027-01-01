@@ -1,0 +1,51 @@
+diff --git a/comfy_extras/nodes_lt.py b/comfy_extras/nodes_lt.py
+index 1062f47..e0d7274 100644
+--- a/comfy_extras/nodes_lt.py
++++ b/comfy_extras/nodes_lt.py
+@@ -573,6 +573,17 @@ class LTXVAddLatentGuide(io.ComfyNode):
+                     tooltip="Optional pixel-space spatial mask. Controls per-region "
+                             "conditioning influence via self-attention, multiplied by strength.",
+                 ),
++                io.Int.Input(
++                    "frame_offset",
++                    default=0,
++                    min=-9999,
++                    max=9999,
++                    optional=True,
++                    tooltip="firemine: pixel frames added to the guide's time position after latent_idx is "
++                            "resolved; the guide keeps the coordinates it has at latent_idx (causal fix "
++                            "included) and only moves in time. Reference LoRAs trained with slots just "
++                            "before the clip (MSR: slot k of N at -(N - k)) need it.",
++                ),
+             ],
+             outputs=[
+                 io.Conditioning.Output(display_name="positive"),
+@@ -582,7 +593,7 @@ class LTXVAddLatentGuide(io.ComfyNode):
+         )
+ 
+     @classmethod
+-    def execute(cls, positive, negative, vae, latent, guiding_latent, latent_idx, strength, attention_mask=None) -> io.NodeOutput:
++    def execute(cls, positive, negative, vae, latent, guiding_latent, latent_idx, strength, attention_mask=None, frame_offset=0) -> io.NodeOutput:
+         scale_factors = vae.downscale_index_formula
+         latent_image = latent["samples"]
+         noise_mask = get_noise_mask(latent)
+@@ -627,6 +638,11 @@ class LTXVAddLatentGuide(io.ComfyNode):
+         else:
+             frame_idx = 1 + (latent_idx - 1) * time_scale_factor
+ 
++        causal_fix = None
++        if frame_offset:
++            causal_fix = frame_idx == 0 or guide_frames == 1  # as at latent_idx, before the offset moves it
++            frame_idx += frame_offset
++
+         positive, negative, latent_image, noise_mask = LTXVAddGuide.attach_guide_latent(
+             positive,
+             negative,
+@@ -637,6 +653,7 @@ class LTXVAddLatentGuide(io.ComfyNode):
+             strength,
+             scale_factors,
+             latent_downscale_factor=width_scale,
++            causal_fix=causal_fix,
+             attention_mask=attention_mask,
+         )
+ 

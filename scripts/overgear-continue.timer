@@ -1,0 +1,12 @@
+# When overgear-continue.service runs: three minutes after the start of the PC, when the launcher answers, and at two in the night. A night that the PC was off for is not made up for (no Persistent): the next start does
+# what it would have done. The user's services start with the PC (`loginctl enable-linger`, on here), before anybody logs in.
+
+[Unit]
+Description=overgear: after each start of the PC, and every night at two
+
+[Timer]
+OnStartupSec=3min
+OnCalendar=*-*-* 02:00:00
+
+[Install]
+WantedBy=timers.target

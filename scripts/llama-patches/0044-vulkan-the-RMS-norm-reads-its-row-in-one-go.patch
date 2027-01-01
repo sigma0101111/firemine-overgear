@@ -1,0 +1,366 @@
+From ea27b5f79d45bade16e35c31c97f26b979c42424 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 01:20:00 +0100
+Subject: [PATCH] vulkan: the RMS norm reads its row in one go
+
+One workgroup norms a row, and an invocation holds the values that are BLOCK_SIZE (512) apart: 13 of them in a row of
+6656. rms_norm.comp read each of them inside a branch (`if (col < ncols)`: the row may end inside the last stride),
+once for the sum and once for the scaling. RADV does not flatten a branch around a storage load, and its scheduler
+works inside one block, so every load was waited for before the next was issued: 26 round trips to memory, one after
+the other, and half of them fetch the norm's weights, which no cache holds from one step to the next.
+
+Now each pass issues all its loads, then does the arithmetic, then writes. A load past the end of the row takes the
+row's last value and what it brings is dropped: it counts as zero in the sum (as before) and is not written. Two round
+trips a row. Rows of more than 16 strides go in chunks of 16 (they had a variant of 32 strides, and a loop over 32),
+so that the registers stay few; without UNROLL (one driver) a chunk is one stride, the loop it had. The norms with a
+fused rope are not touched: their rows have one or two strides.
+
+Evidence, from the logger's profiles of five models (RMS_NORM + MUL, one row or a few): 4.60 us at 2048 wide, 5.23 at
+2560, 5.26 at 2816, 5.65 at 3136, 9.0 at 6656, which is 2.7 + 0.48 us a stride, whatever the number of rows from 1 to
+16; the bare norm of 2816 takes 3.23, so the weights' loads alone are 0.34 us a stride. A dense model of 52 layers and
+6656 wide runs 209 of them a step, 2.35 ms of 38.5; expected 0.9 ms.
+
+Measured on a Radeon RX 7900 XTX (test-backend-ops perf, the pin against this, in the order old new new old), RMS_NORM
+of 6656 x 6: 6.51 and 4.75 us -> 1.89 and 1.94. New over old in two runs, 20 minutes apart: 6656 x 6 0.53 and 0.34,
+4096 x 1 0.76 and 0.55, 6656 x 512 0.87 and 0.83, 2560 x 2 1.01 and 0.61. So the wide rows gain in both; at 2560 the
+gain is not established. With its weights (RMS_NORM + MUL), 6 rows of 6656, 24 readings a side taken in turns: median
+8.55 -> 3.42 us. The 867 norm cases pass there against the CPU backend.
+
+Exactness: the same bits for rows of up to 8192 values. Every invocation sums the same values in the same order, and the
+scaling is the same expression. A row that is normalized in place, or added onto its residual in place, reads before it
+writes as it did; the value that a clamped load may find overwritten is the one that is dropped. Rows of 8193 to
+16384 values leave the variant of 32 strides for chunks of 16, and the driver does not round `sum += x * x` there as it
+did: the scale of a few rows moves by its last bit. Wider rows leave the loop, which rounds as the chunks do. Compared on
+the card, 149 norms of 22 widths from 1 to 20000 in 7 forms: 148 have the same bits, one of 8193 does not. With 512 rows
+of other values, in two forms: no row differs at 2048, 2560, 4096, 6656, 8192, 16385 and 20000, 4 to 10 rows do at 8193,
+8300, 9000, 12288 and 16384. One architecture here norms rows as wide: deepseek41, its hyper-connections flattened, 4
+times its width. DeepSeek-V4.1-Flash is 5120 wide: 20480 values, 40 strides like the 20000 above. A model 4096 wide would
+have rows of 16384, and there this is a rounding change.
+
+New cases: rows of 1300 to 12288 whose last stride is not full, wide rows in place, a norm read by a quantized mat-vec
+(which also takes the q8_1 the norm writes), and a perf case of 6656 at 1 and 6 rows.
+
+Limits: a row of one stride (512 or less) gains nothing. What a step of the engine gains from this patch alone was not
+measured: 209 such norms at the difference above are 1.07 ms of 38.5.
+---
+ .../ggml-vulkan/vulkan-shaders/rms_norm.comp  | 167 ++++++++++--------
+ tests/test-backend-ops.cpp                    |  56 +++++-
+ 2 files changed, 151 insertions(+), 72 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+index 3a747f8..c214fbc 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+@@ -10,7 +10,7 @@
+ #endif
+ 
+ layout (constant_id = 3) const int BLOCK_SIZE = 512;
+-// false: loop with a runtime count instead of instantiating rms_norm() for fixed counts
++// false: one value at a time, in a loop with a runtime count, instead of instantiating rms_norm() for fixed counts
+ layout (constant_id = 4) const bool UNROLL = true;
+ layout(local_size_x_id = 3, local_size_y = 1, local_size_z = 1) in;
+ 
+@@ -96,7 +96,79 @@ void quantize_row_q8_1(const uint row_e, const uint ncols, const uint tid) {
+ }
+ #endif
+ 
+-void rms_norm(uint num_iters) {
++#if !RMS_NORM_ROPE_FUSION
++// The values of its row that an invocation handles are BLOCK_SIZE apart. It takes them `strides` at a time, `chunks` times: first every
++// read of a chunk, then the arithmetic, then the writes. A branch around each read (the row may end inside the last stride) would put
++// every read in a block of its own, where it is waited for before the next one starts: a row of 13 strides paid 26 round trips to
++// memory one after the other, now it pays two. So a read past the end of the row takes the row's last value instead, and what it
++// brings is dropped: it counts as zero in the sum and is not written. Keep the arithmetic out of the branches of the writes: a
++// compiler may move a read into the only branch that uses it.
++#define MAX_STRIDES 16
++
++FLOAT_TYPE sum_of_squares(const uint strides, const uint chunks, const uint ncols, const uint tid, const uint a_offset) {
++    FLOAT_TYPE sum = FLOAT_TYPE(0.0f);
++    for (uint chunk = 0; chunk < chunks; ++chunk) {
++        const uint first = tid + chunk * strides * BLOCK_SIZE;
++        FLOAT_TYPE xs[MAX_STRIDES];
++        [[unroll]] for (uint i = 0; i < strides; ++i) {
++            xs[i] = FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + min(first + i * BLOCK_SIZE, ncols - 1)]));
++        }
++        [[unroll]] for (uint i = 0; i < strides; ++i) {
++            const FLOAT_TYPE xi = first + i * BLOCK_SIZE < ncols ? xs[i] : FLOAT_TYPE(0);
++            sum += xi * xi;
++        }
++    }
++    return sum;
++}
++
++// repeat_b: the weight is shorter than the row
++void scale_row(const uint strides, const uint chunks, const uint ncols, const uint tid, const uint a_offset, const uint b_offset, const uint d_offset, const FLOAT_TYPE scale, const bool repeat_b) {
++    for (uint chunk = 0; chunk < chunks; ++chunk) {
++        const uint first = tid + chunk * strides * BLOCK_SIZE;
++        FLOAT_TYPE vals[MAX_STRIDES];
++        FLOAT_TYPE weights[MAX_STRIDES];
++#if RMS_NORM_ADD_FUSION
++        FLOAT_TYPE residuals[MAX_STRIDES];
++#endif
++        [[unroll]] for (uint i = 0; i < strides; ++i) {
++            const uint col = min(first + i * BLOCK_SIZE, ncols - 1);
++            vals[i] = FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col]));
++            if (do_multiply) {
++                weights[i] = FLOAT_TYPE(B_TO_FLOAT(data_b[b_offset + (repeat_b ? fastmod(col, p.ne10) : col)]));
++            }
++#if RMS_NORM_ADD_FUSION
++            residuals[i] = FLOAT_TYPE(C_TO_FLOAT(data_c[d_offset + col]));
++#endif
++        }
++        [[unroll]] for (uint i = 0; i < strides; ++i) {
++            FLOAT_TYPE value = scale * vals[i];
++            if (do_multiply) {
++                value *= weights[i];
++#if RMS_NORM_ADD_FUSION
++                value += residuals[i];
++                if (do_post_multiply) {
++                    value *= FLOAT_TYPE(data_e[0]);
++                }
++#endif
++            } else if (do_post_scale) {
++                value = value * FLOAT_TYPE(p.param2) + FLOAT_TYPE(intBitsToFloat(p.param3));
++            }
++            vals[i] = value;
++        }
++        [[unroll]] for (uint i = 0; i < strides; ++i) {
++            const uint col = first + i * BLOCK_SIZE;
++            if (col < ncols) {
++                data_d[d_offset + col] = FLOAT_TO_D(vals[i]);
++#if RMS_NORM_Q8_1
++                qsh[col] = float(vals[i]);
++#endif
++            }
++        }
++    }
++}
++#endif
++
++void rms_norm(const uint strides, const uint chunks) {
+     const uint ncols     = p.ne00;
+     const uint nrows     = gl_NumWorkGroups.x;
+     const uint nchannels = p.ne02;
+@@ -124,21 +196,15 @@ void rms_norm(uint num_iters) {
+ #else
+             uint32_t d_offset = ((samp*nchannels + channel)*nrows + row)*ncols + get_doffset();
+ #endif
+-            FLOAT_TYPE sum = FLOAT_TYPE(0.0f); // partial sum for thread in warp
+-
++            // partial sum for thread in warp
+ #if RMS_NORM_ROPE_FUSION
++            FLOAT_TYPE sum = FLOAT_TYPE(0.0f);
+             for (uint col = tid; col < ncols; col += BLOCK_SIZE) {
+                 const FLOAT_TYPE xi = FLOAT_TYPE(data_a[a_offset + col]);
+                 sum += xi * xi;
+             }
+ #else
+-            [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
+-                FLOAT_TYPE xi = FLOAT_TYPE(0);
+-                if (col < ncols) {
+-                    xi = FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col]));
+-                }
+-                sum += xi * xi;
+-            }
++            FLOAT_TYPE sum = sum_of_squares(strides, chunks, ncols, tid, a_offset);
+ #endif
+ 
+             #if USE_SUBGROUP_ADD
+@@ -186,53 +252,13 @@ void rms_norm(uint num_iters) {
+                 data_d[d_offset + col] = D_TYPE(value);
+             }
+ #else
+-            if (do_multiply) {
+-                if (ncols > p.ne10) {
+-                    [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
+-                        if (col >= ncols) {
+-                            continue;
+-                        }
+-                        FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col])) * FLOAT_TYPE(B_TO_FLOAT(data_b[b_offset + fastmod(col, p.ne10)]));
+-#if RMS_NORM_ADD_FUSION
+-                        value += FLOAT_TYPE(C_TO_FLOAT(data_c[d_offset + col]));
+-                        if (do_post_multiply) {
+-                            value *= FLOAT_TYPE(data_e[0]);
+-                        }
+-#endif
+-                        data_d[d_offset + col] = FLOAT_TO_D(value);
+-                    }
+-                } else {
+-                    [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
+-                        if (col >= ncols) {
+-                            continue;
+-                        }
+-                        FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col])) * FLOAT_TYPE(B_TO_FLOAT(data_b[b_offset + col]));
+-#if RMS_NORM_ADD_FUSION
+-                        value += FLOAT_TYPE(C_TO_FLOAT(data_c[d_offset + col]));
+-                        if (do_post_multiply) {
+-                            value *= FLOAT_TYPE(data_e[0]);
+-                        }
+-#endif
+-                        data_d[d_offset + col] = FLOAT_TO_D(value);
+-#if RMS_NORM_Q8_1
+-                        qsh[col] = float(value);
+-#endif
+-                    }
++            if (do_multiply && ncols > p.ne10) {
++                scale_row(strides, chunks, ncols, tid, a_offset, b_offset, d_offset, scale, true);
++            } else {
++                scale_row(strides, chunks, ncols, tid, a_offset, b_offset, d_offset, scale, false);
+ #if RMS_NORM_Q8_1
+-                    quantize_row_q8_1(d_offset - get_doffset(), ncols, tid);
++                quantize_row_q8_1(d_offset - get_doffset(), ncols, tid);
+ #endif
+-                }
+-            } else {
+-                [[unroll]] for (uint col = tid, idx = 0; idx < num_iters; col += BLOCK_SIZE, ++idx) {
+-                    if (col >= ncols) {
+-                        continue;
+-                    }
+-                    FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col]));
+-                    if (do_post_scale) {
+-                        value = value * FLOAT_TYPE(p.param2) + FLOAT_TYPE(intBitsToFloat(p.param3));
+-                    }
+-                    data_d[d_offset + col] = FLOAT_TO_D(value);
+-                }
+             }
+ #endif
+ #if RMS_NORM_ROPE_FUSION
+@@ -253,33 +279,32 @@ void rms_norm(uint num_iters) {
+ }
+ 
+ void main() {
+-#if RMS_NORM_ROPE_FUSION
+     const uint num_blocks = (p.ne00 + BLOCK_SIZE - 1) / BLOCK_SIZE;
+-    rms_norm(num_blocks);
++#if RMS_NORM_ROPE_FUSION
++    rms_norm(1, num_blocks);
+ #else
+     // instantiate the rms_norm function for several different
+     // dimensions, to allow loop unrolling
+-    uint num_blocks = (p.ne00 + BLOCK_SIZE - 1) / BLOCK_SIZE;
+-    if (!UNROLL || num_blocks > 32) {
+-        rms_norm(num_blocks);
+-    } else if (num_blocks > 16) {
+-        rms_norm(32);
++    if (!UNROLL) {
++        rms_norm(1, num_blocks);
++    } else if (num_blocks > MAX_STRIDES) {
++        rms_norm(MAX_STRIDES, (num_blocks + MAX_STRIDES - 1) / MAX_STRIDES);
+     } else if (num_blocks > 12) {
+-        rms_norm(16);
++        rms_norm(16, 1);
+     } else if (num_blocks > 10) {
+-        rms_norm(12);
++        rms_norm(12, 1);
+     } else if (num_blocks > 8) {
+-        rms_norm(10);
++        rms_norm(10, 1);
+     } else if (num_blocks > 4) {
+-        rms_norm(8);
++        rms_norm(8, 1);
+     } else if (num_blocks == 4) {
+-        rms_norm(4);
++        rms_norm(4, 1);
+     } else if (num_blocks == 3) {
+-        rms_norm(3);
++        rms_norm(3, 1);
+     } else if (num_blocks == 2) {
+-        rms_norm(2);
++        rms_norm(2, 1);
+     } else if (num_blocks == 1) {
+-        rms_norm(1);
++        rms_norm(1, 1);
+     }
+ #endif
+ }
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 80c2dde..d85e54d 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -4684,6 +4684,43 @@ struct test_unary_mul : public test_case {
+     }
+ };
+ 
++// GGML_OP_RMS_NORM + GGML_OP_MUL read by a quantized matmul of a few columns: for rows of up to 4096 the Vulkan norm also writes the
++// q8_1 quantization that the mat-vec reads
++struct test_rms_norm_mul_mat_vec : public test_case {
++    const ggml_type type_a;
++    const int64_t n_embd;
++    const int64_t n_tokens;
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "RMS_NORM_MUL_MAT_VEC";
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    double max_nmse_err() override { return 5e-4; }
++
++    std::string vars() override {
++        return VARS_TO_STR3(type_a, n_embd, n_tokens);
++    }
++
++    test_rms_norm_mul_mat_vec(ggml_type type_a, int64_t n_embd, int64_t n_tokens)
++        : type_a(type_a), n_embd(n_embd), n_tokens(n_tokens) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n_tokens);
++        ggml_set_name(x, "x");
++        ggml_tensor * w = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n_embd);
++        ggml_set_name(w, "w");
++        ggml_tensor * a = ggml_new_tensor_2d(ctx, type_a, n_embd, 260);
++        ggml_set_name(a, "a");
++        ggml_tensor * cur = ggml_mul(ctx, ggml_rms_norm(ctx, x, 1e-6f), w);
++        ggml_tensor * out = ggml_mul_mat(ctx, a, cur);
++        // the norm's own result as well as the product
++        return ggml_concat(ctx, ggml_reshape_1d(ctx, cur, ggml_nelements(cur)), ggml_reshape_1d(ctx, out, ggml_nelements(out)), 0);
++    }
++};
++
+ // GGML_OP_MUL_MAT + GGML_OP_SCALE: the 1/hc scale of the qwen4exp hyper-connection matmul, which the Vulkan mat-vec shaders
+ // apply to their results
+ struct test_mul_mat_scale : public test_case {
+@@ -13755,6 +13792,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     // in-place tests
+     test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {64, 5, 4, 3}, false, 1e-6f, true));
+     test_cases.emplace_back(new test_rms_norm(GGML_TYPE_BF16, {64, 5, 4, 3}, false, 1e-6f, true));
++    test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {2000, 3, 2, 1}, false, 1e-6f, true));
++    test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {6656, 3, 2, 1}, false, 1e-6f, true));
++    test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {9000, 3, 2, 1}, false, 1e-6f, true));
++    // a norm that a quantized mat-vec reads
++    for (ggml_type type_a : { GGML_TYPE_Q4_K, GGML_TYPE_Q8_0 }) {
++        for (int64_t n_embd : { 256, 768, 1280, 2560, 4096, 6656 }) {
++            for (int64_t n_tokens : { 1, 2, 6 }) {
++                test_cases.emplace_back(new test_rms_norm_mul_mat_vec(type_a, n_embd, n_tokens));
++            }
++        }
++    }
+     // shapes below exceed the CUDA gridDim.y/gridDim.z limit of 65535 (#27901)
+     test_cases.emplace_back(new test_norm        (GGML_TYPE_F32, {4, 1, 65536, 1}, false, 1e-6f));
+     test_cases.emplace_back(new test_rms_norm    (GGML_TYPE_F32, {4, 1, 65536, 1}, false, 1e-6f, false));
+@@ -13762,7 +13810,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_l2_norm     (GGML_TYPE_F32, {4, 1, 65536, 1}, 1e-12f, false, false));
+     test_cases.emplace_back(new test_rms_norm_mul_add(GGML_TYPE_F32, {4, 1, 65536, 1}, 1e-6f, false, false));
+ 
+-    for (uint32_t n : {1, 127, 129, 511, 513, 2816, 4096, 16385}) {
++    // 1300 to 12288: 3, 4, 10, 12, 13, 17 and 24 strides of 512, most of them with a last stride that is not full
++    for (uint32_t n : {1, 127, 129, 511, 513, 1300, 2000, 2816, 4096, 4700, 6000, 6656, 8193, 12288, 16385}) {
+         test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {n, 3, 2, 1}));
+         test_cases.emplace_back(new test_rms_norm_mul_rope({n, 3, 2, 1}, 1e-6f, false, false, true, GGML_ROPE_TYPE_NORMAL, true, false));
+         test_cases.emplace_back(new test_rms_norm_mul_add(GGML_TYPE_F32, {n, 3, 2, 1}, 1e-6f, false, false, false, false, 1));
+@@ -16359,6 +16408,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+         }
+     }
+ 
++    // RMS_NORM of a wide row at decode shapes
++    for (int64_t n_tokens : {1, 6}) {
++        test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, {6656, n_tokens, 1, 1}));
++    }
++
+     // RMS_NORM and fused variants at decode and prefill shapes
+     for (int64_t n_tokens : {1, 512}) {
+         for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_BF16}) {
+-- 
+2.56.0
+

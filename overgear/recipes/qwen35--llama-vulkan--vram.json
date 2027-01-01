@@ -1,0 +1,1276 @@
+{
+  "schema": 2,
+  "key": {
+    "arch": "qwen35",
+    "engine": "llama-vulkan",
+    "memory": "vram"
+  },
+  "entries": [
+    {
+      "campaign": "qwen3-5-4b-mtp-q8-0",
+      "measured": "2026-12-08T23:24:55+01:00",
+      "values_measured": "2026-12-08T23:12:45+01:00",
+      "patches_measured": null,
+      "cures_measured": "2026-12-08T23:24:55+01:00",
+      "model": "Qwen3.5-4B",
+      "traits": null,
+      "weights_bytes": 4599611392,
+      "format": "Q8_0",
+      "context": 131072,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": null,
+      "base": {
+        "drafter": "mtp",
+        "spec": 1,
+        "kv_type": "q4_0",
+        "env": {
+          "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1",
+          "LLAMA_MTP_DRAFT_VOCAB_FILE": "gpt2-qwen35-248320.txt"
+        },
+        "flags": [
+          "--jinja",
+          "--offline",
+          "--spec-draft-n-max 1",
+          "--spec-type draft-mtp",
+          "-ctk q4_0",
+          "-ctkd q4_0",
+          "-ctv q4_0",
+          "-ctvd q4_0",
+          "-fa on",
+          "-np 1"
+        ],
+        "ram_share": 0.0
+      },
+      "base_gap_pct": {
+        "u2": 0.21,
+        "u5": 0.22
+      },
+      "values": [
+        {
+          "name": "ub128",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 128
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.05,
+            "u5": 0.17
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub256",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 256
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.32,
+            "u5": -0.07
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub1024",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 1024
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.08,
+            "u5": 0.06
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "kvf16",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "f16"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 1.07,
+            "u5": 0.39
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "kvq8",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "q8_0"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.86,
+            "u5": 0.12
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "spec0",
+          "knob": "spec",
+          "change": {
+            "options": {
+              "spec": 0
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -26.66,
+            "u5": -36.95
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "spec2",
+          "knob": "spec",
+          "change": {
+            "options": {
+              "spec": 2
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 2.24,
+            "u5": 20.97
+          },
+          "outcome": "faster"
+        },
+        {
+          "name": "spec3",
+          "knob": "spec",
+          "change": {
+            "options": {
+              "spec": 3
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": -0.73,
+            "u5": 34.31
+          },
+          "outcome": "faster"
+        },
+        {
+          "name": "vocab_off",
+          "knob": "vocab_off",
+          "change": {
+            "env": {
+              "LLAMA_MTP_DRAFT_VOCAB_FILE": null
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -7.21,
+            "u5": -7.21
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "pmin05",
+          "knob": "p_min",
+          "change": {
+            "extra_argv": [
+              "--spec-draft-p-min",
+              "0.5"
+            ]
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -19.28,
+            "u5": -4.28
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "dub128",
+          "knob": "draft_ub",
+          "change": {
+            "extra_argv": [
+              "--spec-draft-n-ubatch",
+              "128"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.16,
+            "u5": -0.03
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "queue_off",
+          "knob": "queue_off",
+          "change": {
+            "env": {
+              "GGML_VK_ALLOW_GRAPHICS_QUEUE": null
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -8.52,
+            "u5": -8.65
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "nodes50",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "50"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.41,
+            "u5": -0.5
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "nodes200",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "200"
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -7.65,
+            "u5": -7.67
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "mmvq_off",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_DISABLE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -4.12,
+            "u5": -0.69
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "mmvq_force",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_FORCE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -3.18,
+            "u5": 1.02
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "t8",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "8"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.1,
+            "u5": -0.01
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "t12",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "12"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.2,
+            "u5": 0.02
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "lazy_off",
+          "knob": "lazy_off",
+          "change": {
+            "extra_argv": [
+              "-lzm",
+              "off"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.16,
+            "u5": 0.14
+          },
+          "outcome": "none"
+        }
+      ],
+      "patches": [],
+      "cures": [
+        {
+          "cure": "spec=3",
+          "key": "arm spec",
+          "change": {
+            "options": {
+              "spec": 3
+            }
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "c1-spec3",
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "faster",
+            "w4": "slower"
+          },
+          "change_pct": {
+            "u2": 2.71,
+            "u5": 33.38,
+            "w4": -3.32
+          },
+          "outcome": "mixed"
+        }
+      ],
+      "tried": [],
+      "baseline": {
+        "llama-vulkan": {
+          "w1": 233.911,
+          "w2": 192.793,
+          "w5": 240.216,
+          "w4": 139.458,
+          "u2": 196.719,
+          "u5": 233.691
+        },
+        "llama-hip": {
+          "w1": 163.061,
+          "w2": 134.497,
+          "w5": 168.892,
+          "w4": 41.06,
+          "u2": 138.88,
+          "u5": 165.029
+        }
+      },
+      "adopted": null,
+      "phase_minutes": {
+        "baseline": 5.0,
+        "profile": 0.5,
+        "screen": 19.2,
+        "confirm": 7.1
+      }
+    },
+    {
+      "campaign": "qwen3-5-2b-heretic-bf16",
+      "measured": "2026-12-24T03:15:00+01:00",
+      "values_measured": "2026-12-24T03:15:00+01:00",
+      "patches_measured": null,
+      "cures_measured": null,
+      "model": "Qwen3.5-2B-heretic",
+      "traits": {
+        "moe": false,
+        "drafter": "none",
+        "swa": false
+      },
+      "weights_bytes": 3764747520,
+      "format": "BF16",
+      "context": 262144,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": {
+        "family": "llama",
+        "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+        "patches": "4fe90364d0ef3722a930e5af7f89a5d4abb594ca71d95032351caa512ddede12"
+      },
+      "base": {
+        "drafter": null,
+        "spec": null,
+        "kv_type": "q4_0",
+        "env": {
+          "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"
+        },
+        "flags": [
+          "--jinja",
+          "--offline",
+          "-ctk q4_0",
+          "-ctv q4_0",
+          "-fa on",
+          "-np 1"
+        ],
+        "ram_share": 0.0
+      },
+      "base_gap_pct": {
+        "u2": 0.03,
+        "u5": 0.0,
+        "w4": 0.11,
+        "w4.read": 0.09
+      },
+      "values": [
+        {
+          "name": "kvf16",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "f16"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "w4": "slower",
+            "w4.read": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.98,
+            "u5": 0.9,
+            "w4": -6.05,
+            "w4.read": 1.1
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "kvq8",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "q8_0"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "w4": "no difference measured",
+            "w4.read": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.11,
+            "u5": 0.16,
+            "w4": 0.01,
+            "w4.read": 0.94
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "queue_off",
+          "knob": "queue_off",
+          "change": {
+            "env": {
+              "GGML_VK_ALLOW_GRAPHICS_QUEUE": null
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -5.83,
+            "u5": -5.75
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "nodes50",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "50"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.47,
+            "u5": -0.48
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "nodes200",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "200"
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -6.86,
+            "u5": -6.84
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "mmvq_off",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_DISABLE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.02,
+            "u5": 0.0
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "mmvq_force",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_FORCE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.04,
+            "u5": 0.03
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "xfer",
+          "knob": "vk_xfer",
+          "change": {
+            "env": {
+              "GGML_VK_ASYNC_USE_TRANSFER_QUEUE": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.05,
+            "u5": -0.04
+          },
+          "outcome": "none"
+        }
+      ],
+      "patches": [],
+      "cures": [],
+      "tried": [
+        {
+          "cure": "ubatch=1024",
+          "key": "arm ubatch",
+          "with": [],
+          "says": "worse",
+          "change_pct": {
+            "u2": 0.07,
+            "u5": 0.07,
+            "cc": 0.22,
+            "cc.read": -2.83
+          },
+          "source": "improve-r1-e1",
+          "at": "2026-12-24T02:59:16+01:00"
+        }
+      ],
+      "baseline": {
+        "llama-vulkan": {
+          "w1": 168.528,
+          "w2": 168.464,
+          "w5": 168.787,
+          "w4": 126.584,
+          "u2": 168.544,
+          "u5": 168.661
+        },
+        "llama-hip": {
+          "w1": 139.506,
+          "w2": 139.551,
+          "w5": 139.549,
+          "w4": 74.021,
+          "u2": 139.598,
+          "u5": 139.51
+        }
+      },
+      "adopted": {
+        "engine": "llama-vulkan",
+        "options": {
+          "max_context": 262144
+        },
+        "config_patch": null
+      },
+      "phase_minutes": {
+        "quality": 37.4,
+        "baseline": 4.5,
+        "screen": 14.1,
+        "improve": 16.5
+      }
+    },
+    {
+      "campaign": "huihui-qwen3-5-4b-abliterated-q8-0",
+      "measured": "2026-12-31T07:09:41+01:00",
+      "values_measured": "2026-12-17T22:03:33+01:00",
+      "patches_measured": "2026-12-31T07:09:41+01:00",
+      "cures_measured": "2026-12-30T02:13:50+01:00",
+      "model": "Huihui Qwen3.5 4B Abliterated",
+      "traits": {
+        "moe": false,
+        "drafter": "none",
+        "swa": false
+      },
+      "weights_bytes": 4471435264,
+      "format": "Q8_0",
+      "context": 262144,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": null,
+      "base": {
+        "drafter": null,
+        "spec": null,
+        "kv_type": "q4_0",
+        "env": {
+          "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"
+        },
+        "flags": [
+          "--jinja",
+          "--offline",
+          "-ctk q4_0",
+          "-ctv q4_0",
+          "-fa on",
+          "-np 1"
+        ],
+        "ram_share": 0.0
+      },
+      "base_gap_pct": {
+        "u2": 0.08,
+        "u5": 0.07
+      },
+      "values": [
+        {
+          "name": "ub128",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 128
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.57,
+            "u5": -0.53
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub256",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 256
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.04,
+            "u5": 0.03
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub1024",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 1024
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.15,
+            "u5": -0.16
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "kvf16",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "f16"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.95,
+            "u5": 0.96
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "kvq8",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "q8_0"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.06,
+            "u5": 0.05
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "queue_off",
+          "knob": "queue_off",
+          "change": {
+            "env": {
+              "GGML_VK_ALLOW_GRAPHICS_QUEUE": null
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -4.83,
+            "u5": -4.77
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "nodes50",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "50"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.03,
+            "u5": 0.03
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "nodes200",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "200"
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -8.68,
+            "u5": -8.58
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "mmvq_off",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_DISABLE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.02,
+            "u5": 0.03
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "mmvq_force",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_FORCE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 1.2,
+            "u5": 1.32
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "t8",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "8"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.03,
+            "u5": 0.01
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "t12",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "12"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.02,
+            "u5": 0.06
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "lazy_off",
+          "knob": "lazy_off",
+          "change": {
+            "extra_argv": [
+              "-lzm",
+              "off"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.02,
+            "u5": 0.05
+          },
+          "outcome": "none"
+        }
+      ],
+      "patches": [
+        {
+          "name": "speed-c51",
+          "series": "speed-c51",
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "cc": "no difference measured",
+            "cc.read": "no difference measured"
+          },
+          "outcome": "none"
+        }
+      ],
+      "cures": [
+        {
+          "cure": "ubatch=1024",
+          "key": "arm ubatch",
+          "change": {
+            "options": {
+              "ubatch": 1024
+            }
+          },
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [],
+          "series": "again-improve-r1-best",
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured",
+            "cc": "no difference measured",
+            "cc.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "u2": -0.42,
+            "u5": -0.35,
+            "cc": -0.56,
+            "cc.read": 12.39,
+            "w4": -0.51,
+            "w4.read": 26.53
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0039-vulkan-dequantize-q4_0-K-V-once-a-node-in-flash-atte.patch added (one of 6 parts that changed together in series most-on-pinned-3: nothing tells the parts apart)",
+          "key": "port 0039-vulkan-dequantize-q4_0-K-V-once-a-node-in-flash-atte.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0040-vulkan-flash-attention-stages-large-K-V-in-shared-me.patch",
+            "port 0041-vulkan-bound-the-K-V-scratch-of-flash-attention-by-t.patch",
+            "port 0043-vulkan-the-int8-product-reads-a-step-of-a-K-quant-on.patch",
+            "port 0044-vulkan-the-RMS-norm-reads-its-row-in-one-go.patch",
+            "port 0045-vulkan-Q6_K-mat-vecs-of-3-columns-or-more-through-th.patch"
+          ],
+          "series": "most-on-pinned-3",
+          "verdicts": {
+            "cc": "faster",
+            "cc.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "cc": 5.96,
+            "cc.read": 18.75,
+            "w4": 1.76,
+            "w4.read": 40.71
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0040-vulkan-flash-attention-stages-large-K-V-in-shared-me.patch added (one of 6 parts that changed together in series most-on-pinned-3: nothing tells the parts apart)",
+          "key": "port 0040-vulkan-flash-attention-stages-large-K-V-in-shared-me.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0039-vulkan-dequantize-q4_0-K-V-once-a-node-in-flash-atte.patch",
+            "port 0041-vulkan-bound-the-K-V-scratch-of-flash-attention-by-t.patch",
+            "port 0043-vulkan-the-int8-product-reads-a-step-of-a-K-quant-on.patch",
+            "port 0044-vulkan-the-RMS-norm-reads-its-row-in-one-go.patch",
+            "port 0045-vulkan-Q6_K-mat-vecs-of-3-columns-or-more-through-th.patch"
+          ],
+          "series": "most-on-pinned-3",
+          "verdicts": {
+            "cc": "faster",
+            "cc.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "cc": 5.96,
+            "cc.read": 18.75,
+            "w4": 1.76,
+            "w4.read": 40.71
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0041-vulkan-bound-the-K-V-scratch-of-flash-attention-by-t.patch added (one of 6 parts that changed together in series most-on-pinned-3: nothing tells the parts apart)",
+          "key": "port 0041-vulkan-bound-the-K-V-scratch-of-flash-attention-by-t.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0039-vulkan-dequantize-q4_0-K-V-once-a-node-in-flash-atte.patch",
+            "port 0040-vulkan-flash-attention-stages-large-K-V-in-shared-me.patch",
+            "port 0043-vulkan-the-int8-product-reads-a-step-of-a-K-quant-on.patch",
+            "port 0044-vulkan-the-RMS-norm-reads-its-row-in-one-go.patch",
+            "port 0045-vulkan-Q6_K-mat-vecs-of-3-columns-or-more-through-th.patch"
+          ],
+          "series": "most-on-pinned-3",
+          "verdicts": {
+            "cc": "faster",
+            "cc.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "cc": 5.96,
+            "cc.read": 18.75,
+            "w4": 1.76,
+            "w4.read": 40.71
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0043-vulkan-the-int8-product-reads-a-step-of-a-K-quant-on.patch added (one of 6 parts that changed together in series most-on-pinned-3: nothing tells the parts apart)",
+          "key": "port 0043-vulkan-the-int8-product-reads-a-step-of-a-K-quant-on.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0039-vulkan-dequantize-q4_0-K-V-once-a-node-in-flash-atte.patch",
+            "port 0040-vulkan-flash-attention-stages-large-K-V-in-shared-me.patch",
+            "port 0041-vulkan-bound-the-K-V-scratch-of-flash-attention-by-t.patch",
+            "port 0044-vulkan-the-RMS-norm-reads-its-row-in-one-go.patch",
+            "port 0045-vulkan-Q6_K-mat-vecs-of-3-columns-or-more-through-th.patch"
+          ],
+          "series": "most-on-pinned-3",
+          "verdicts": {
+            "cc": "faster",
+            "cc.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "cc": 5.96,
+            "cc.read": 18.75,
+            "w4": 1.76,
+            "w4.read": 40.71
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0044-vulkan-the-RMS-norm-reads-its-row-in-one-go.patch added (one of 6 parts that changed together in series most-on-pinned-3: nothing tells the parts apart)",
+          "key": "port 0044-vulkan-the-RMS-norm-reads-its-row-in-one-go.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0039-vulkan-dequantize-q4_0-K-V-once-a-node-in-flash-atte.patch",
+            "port 0040-vulkan-flash-attention-stages-large-K-V-in-shared-me.patch",
+            "port 0041-vulkan-bound-the-K-V-scratch-of-flash-attention-by-t.patch",
+            "port 0043-vulkan-the-int8-product-reads-a-step-of-a-K-quant-on.patch",
+            "port 0045-vulkan-Q6_K-mat-vecs-of-3-columns-or-more-through-th.patch"
+          ],
+          "series": "most-on-pinned-3",
+          "verdicts": {
+            "cc": "faster",
+            "cc.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "cc": 5.96,
+            "cc.read": 18.75,
+            "w4": 1.76,
+            "w4.read": 40.71
+          },
+          "outcome": "faster"
+        },
+        {
+          "cure": "patch 0045-vulkan-Q6_K-mat-vecs-of-3-columns-or-more-through-th.patch added (one of 6 parts that changed together in series most-on-pinned-3: nothing tells the parts apart)",
+          "key": "port 0045-vulkan-Q6_K-mat-vecs-of-3-columns-or-more-through-th.patch",
+          "change": null,
+          "class": {
+            "exact": null,
+            "numerics": null
+          },
+          "findings": [],
+          "with": [
+            "port 0039-vulkan-dequantize-q4_0-K-V-once-a-node-in-flash-atte.patch",
+            "port 0040-vulkan-flash-attention-stages-large-K-V-in-shared-me.patch",
+            "port 0041-vulkan-bound-the-K-V-scratch-of-flash-attention-by-t.patch",
+            "port 0043-vulkan-the-int8-product-reads-a-step-of-a-K-quant-on.patch",
+            "port 0044-vulkan-the-RMS-norm-reads-its-row-in-one-go.patch"
+          ],
+          "series": "most-on-pinned-3",
+          "verdicts": {
+            "cc": "faster",
+            "cc.read": "faster",
+            "w4": "no difference measured",
+            "w4.read": "faster"
+          },
+          "change_pct": {
+            "cc": 5.96,
+            "cc.read": 18.75,
+            "w4": 1.76,
+            "w4.read": 40.71
+          },
+          "outcome": "faster"
+        }
+      ],
+      "tried": [],
+      "baseline": {
+        "llama-vulkan": {
+          "w1": 147.426,
+          "w2": 147.013,
+          "w5": 146.905,
+          "w4": 91.882,
+          "u2": 146.877,
+          "u5": 146.619
+        },
+        "llama-hip": {
+          "w1": 106.058,
+          "w2": 105.912,
+          "w5": 105.587,
+          "w4": 41.894,
+          "u2": 105.815,
+          "u5": 105.453
+        }
+      },
+      "adopted": {
+        "engine": "llama-vulkan",
+        "options": {
+          "max_context": 262144,
+          "ubatch": 1024
+        },
+        "config_patch": null
+      },
+      "phase_minutes": {
+        "quality": 29.6,
+        "baseline": 5.8,
+        "profile": 0.3,
+        "screen": 18.7,
+        "confirm": 48.6,
+        "numerics": 1.8,
+        "adopt": 0.1,
+        "improve": 72.0
+      }
+    }
+  ]
+}

@@ -1,0 +1,332 @@
+From ace8140c20592b9fe681632f43fa38af22639c3b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:33:45 +0100
+Subject: [PATCH] vulkan: two tokens of a draft share the decoding of K/V, and
+ a block of Q4_0 is read once
+
+A step with drafts asks 32 heads of 6 tokens over 2 K/V heads. The shader decoded every cell of K and V again for each token. Now, on RDNA3
+with 16 heads a K/V head in Q4_0, a workgroup takes two tokens (the second row tile that the shader already had), from 4 tokens and 8192
+cells on, or for a pair alone from 49152 cells on.
+
+What made it worth it, for every number of tokens:
+- a byte of Q4_0 holds a value of the first half of its block and one of the second; an invocation decodes both, so a block is read once;
+- the heads of a token share its mask: with two row tiles of one token each it is read once a cell and token, and the addition is left out where it is zero;
+- P and the decoded V are stored with the cells side by side, as the product reads them: a lane loads four values at a time instead of one;
+- the strides of the shared arrays are odd. With an even one the rows of a tile fall on the same banks, and the product took twice as long;
+- shared memory stays under 32 KiB a workgroup, so as many of them run at a time as before.
+---
+ ggml/src/ggml-vulkan/ggml-vulkan.cpp          |  21 ++-
+ .../vulkan-shaders/flash_attn_cm1.comp        | 138 ++++++++++++++++--
+ tests/test-backend-ops.cpp                    |  18 +++
+ 3 files changed, 157 insertions(+), 20 deletions(-)
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index d07e958..b2d0434 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -9613,23 +9613,23 @@ bool ggml_vk_flash_attn_coopmat_shmem_support(const vk_device& device, const vk_
+     const uint32_t acctype = f32acc ? 4 : 2;
+     const uint32_t f16vec4 = 8;
+ 
+-    const uint32_t tmpsh = (Bc / MatBc) * sizeof(float);
++    const uint32_t tmpsh = 3 * (Bc / MatBc) * sizeof(float); // tmpsh and tok_mask_flags
+     // DATA_A_IQ4_NL is compiled into the FA shaders unconditionally, so its shared table is always allocated.
+     const uint32_t iq_shmem = 16 * sizeof(ggml_fp16_t);
+ 
+-    const uint32_t qstride = hsk_pad / 4 + 2;
++    const uint32_t qstride = hsk_pad / 4 + 1;
+     const uint32_t Qf = (params.q_in_regs ? 1 : Br * qstride) * f16vec4;
+ 
+-    const uint32_t psh_stride = Br / 4 + 2;
++    const uint32_t psh_stride = Bc / 4 + 1;
+     const uint32_t qchunk_stride = 4 * 16 / 4 + 2;
+-    const uint32_t Psh = std::max(Bc * psh_stride, params.q_in_regs ? Br * qchunk_stride : 0) * f16vec4;
++    const uint32_t Psh = std::max(Br * psh_stride, params.q_in_regs ? Br * qchunk_stride : 0) * f16vec4;
+ 
+-    const uint32_t sfshstride = (hsk <= 128) ? (Br + 8) : Br;
++    const uint32_t sfshstride = (hsk <= 128) ? (Br + 4) : Br;
+     const uint32_t sfsh = Bc * sfshstride * acctype;
+ 
+     const uint32_t kvshstride = (params.shmem_staging ? std::max(hsk_pad, hsv_pad) : MatBr) / 4 + 2;
+     const uint32_t vsh_stride = MatBc / 4 * row_split;
+-    const uint32_t ksh = ((kvshstride >= vsh_stride) ? (Bc * kvshstride) : (Bc * vsh_stride)) * f16vec4;
++    const uint32_t ksh = Bc * std::max(kvshstride, vsh_stride + 1) * f16vec4;
+ 
+     const uint32_t slope = Br * acctype;
+ 
+@@ -9980,6 +9980,15 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+             fold_pays = neq1 > tuning_params.block_rows ||
+                         (CEIL_DIV(neq1, fold_tok) * fold_params.block_rows <= neq1 * tuning_params.block_rows && split_blocks >= 16);
+             fold_pays = fold_pays && ggml_vk_flash_attn_scalar_shmem_support(ctx->device, fold_params, HSK, HSV, f32acc, k_type_eff, v_type_eff);
++        } else if (tuning_params.path == FA_COOPMAT1 && gqa_ratio == tuning_params.block_rows) {
++            // The heads of a token fill a row tile, and the shader takes two: a second token shares the decoding of K/V. Measured on RDNA3 with 16 heads
++            // a K/V head in Q4_0: from 4 tokens and 8192 cells on, and a pair alone from 49152 cells on. Three tokens gain nothing: their second tile is half empty.
++            // Above 128 the shared memory of a workgroup passes 32 KiB, and half as many of them run at a time
++            fold_params.block_rows = 2 * tuning_params.block_rows;
++            fold_pays = ctx->device->architecture == AMD_RDNA3 && HSK <= 128 && HSV <= 128 &&
++                        k_type_eff == GGML_TYPE_Q4_0 && v_type_eff == GGML_TYPE_Q4_0 &&
++                        (neq1 >= 4 ? KV >= 8192 : neq1 == 2 && KV >= 49152) &&
++                        ggml_vk_flash_attn_coopmat_shmem_support(ctx->device, fold_params, HSK, HSV, f32acc, k_type_eff, v_type_eff);
+         }
+         // the mask opt bits are read for row block 0, so it has to hold every token
+         if (fold_pays && fold_params.path == tuning_params.path && fold_params.block_rows >= 2 * gqa_ratio && fold_params.block_rows >= neq1) {
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
+index 6c14e92..b4cc669 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_cm1.comp
+@@ -42,29 +42,49 @@ layout (binding = 2) readonly buffer VV4 {FLOAT_TYPEV4 data_vv4[];};
+ layout (binding = 3) readonly buffer M {float16_t data_m[];};
+ 
+ shared float tmpsh[row_split];
++// Two row tiles of one token each: the heads of a token share its mask, so a block has one value for each cell and token. (Tokens that share a tile
++// do not always divide its rows: three of 5 heads leave one over.)
++const bool TOK_MASK = q_tiles > 1 && GQA_TOK == q_tiles && !USE_BIAS && !USE_SPARSE && MASK_ENABLE && WorkGroupSize >= Bc * q_tiles;
++shared uint tok_mask_flags[2 * row_split];
+ 
+-const uint32_t qstride = HSK_pad / 4 + 2;
++const uint32_t qstride = HSK_pad / 4 + 1;
+ shared FLOAT_TYPEV4 Qf[Q_IN_REGS ? 1 : (Br * qstride)];
+ 
+-const uint psh_stride = Br / 4 + 2;
++// P is stored with the cells side by side, as the product reads it: a lane then loads four values at a time. The strides of the shared arrays
++// are odd (a padding of one vec4): the rows of an even stride fall on the same banks, which doubled the time of a product on RDNA3
++const uint32_t psh_stride = Bc / 4 + 1;
+ const uint32_t qchunk_dtiles = 4;
+ const uint32_t qchunk_stride = qchunk_dtiles * 16 / 4 + 2;
+-const uint32_t psh_size = Bc * psh_stride;
++const uint32_t psh_size = Br * psh_stride;
+ const uint32_t qchunk_size = Q_IN_REGS ? Br * qchunk_stride : 0;
+ shared FLOAT_TYPEV4 Psh[psh_size >= qchunk_size ? psh_size : qchunk_size];
+ 
+ // Avoid padding for hsk==256 to make it fit in 48KB shmem.
+-const uint32_t sfshstride = (HSK <= 128) ? (Br / 4 + 2) : Br / 4;
++const uint32_t sfshstride = (HSK <= 128) ? (Br / 4 + 1) : Br / 4;
+ shared ACC_TYPEV4 sfsh[Bc * sfshstride];
+ 
+ const uint32_t D_pad = HSK_pad > HSV_pad ? HSK_pad : HSV_pad;
+ const uint32_t kvsh_stride = (SHMEM_STAGING != 0 ? D_pad : MatBr) / 4 + 2;
+ const uint v_cols = MatBc / 4 * row_split; // total cols, 4 vec4s per MatBc * number of subgroups
+ const uint vsh_stride = v_cols;
+-shared FLOAT_TYPEV4 kvsh[(kvsh_stride >= vsh_stride) ? (Bc * kvsh_stride) : (Bc * vsh_stride)];
++shared FLOAT_TYPEV4 kvsh[(kvsh_stride >= vsh_stride + 1) ? (Bc * kvsh_stride) : (Bc * (vsh_stride + 1))];
+ 
+ shared ACC_TYPE slope[Br];
+ 
++#if !defined(BFLOAT16)
++// A byte of Q4_0 holds a value of the first half of its block and one of the second: an invocation decodes both, so a block is read once
++// (the sizes have constants of their own: glslang makes a branch of an && after a remainder, and a constant cannot have one)
++const bool PAIR_K_SIZE = HSK % 32 == 0 && HSK <= 256;
++const bool PAIR_K = USE_DECODE_K && FaTypeK == GGML_TYPE_Q4_0 && SHMEM_STAGING == 0 && !USE_KV_ROWS && PAIR_K_SIZE;
++const bool PAIR_V_SIZE = HSV % 32 == 0 && HSV <= 256;
++const bool PAIR_V = USE_DECODE_V && FaTypeV == GGML_TYPE_Q4_0 && SHMEM_STAGING == 0 && !USE_KV_ROWS && PAIR_V_SIZE;
++#else
++const bool PAIR_K = false;
++const bool PAIR_V = false;
++#endif
++const uint32_t pair_stride = 2 * MatBr / 4 + 1; // two tiles of K
++const uint32_t vt_stride = Bc / 4 + 1;          // PAIR_V stores V as P, with the cells side by side
++
+ // row-tiled builds stage the PV result through sfsh
+ const uint32_t osh_stride = row_split * MatBr / 4;
+ shared O_TYPEV4 pvsh[q_tiles > 1 ? 2 : Br * osh_stride];
+@@ -235,7 +255,39 @@ void main() {
+             mask_cache[idx] = f16vec4(0);
+         }
+ 
+-        if (MASK_ENABLE) {
++        bool tok_mask_add = false;
++        if (TOK_MASK) {
++            const uint32_t c = tid % Bc;
++            const uint32_t t = (tid / Bc) % q_tiles;
++            const uint32_t cell = j * Bc + c;
++            const bool in_kv = !KV_bounds_check || cell < KV;
++            const float16_t mv = in_kv ? data_m[m_offset + min(gqa_iq1 * GQA_TOK + t, p.nem1 - 1) * KV + cell] : float16_t(0.0);
++            Psh[tid] = FLOAT_TYPEV4(mv);
++            // bit 0: a cell is seen, bit 1: a value is not zero. Two sets of flags: a block that is left early is followed by no other barrier
++            const uint32_t set = (j & 1) * row_split;
++            const uint f = (subgroupAny(in_kv && float(mv) > NEG_FLT_MAX_OVER_2) ? 1u : 0u) | (subgroupAny(float(mv) != 0.0) ? 2u : 0u);
++            if (gl_SubgroupInvocationID == 0) {
++                tok_mask_flags[set + gl_SubgroupID] = f;
++            }
++            barrier();
++            uint all = 0;
++            [[unroll]] for (uint s = 0; s < gl_NumSubgroups; ++s) {
++                all |= tok_mask_flags[set + s];
++            }
++            if ((all & 1u) == 0) {
++                continue;
++            }
++            tok_mask_add = (all & 2u) != 0;
++            if (tok_mask_add) {
++                [[unroll]] for (uint32_t idx = 0; idx < Bc * Br / 4; idx += gl_WorkGroupSize.x) {
++                    const uint32_t cc = (idx + tid) / (Br / 4);
++                    const uint32_t r = (idx + tid) % (Br / 4);
++                    const uint32_t tt = r / (MatBr / 4);
++                    mask_cache[idx / WorkGroupSize] = f16vec4(float(Psh[tt * Bc + cc].x));
++                }
++                barrier();
++            }
++        } else if (MASK_ENABLE) {
+             if (USE_MASK_OPT && mask_opt_idx != j / 16) {
+                 mask_opt_idx = j / 16;
+                 mask_opt = data_mask_opt[mo_offset + mask_opt_idx];
+@@ -413,7 +465,32 @@ void main() {
+             // For quants we always need to dequant into kvsh; for f16/bf16 we can load
+             // directly from global memory when alignment / bounds allow it.
+             const bool stage_k = USE_DECODE_K || KV_bounds_check || GATHER_KV || d * 16 + 16 > HSK;
+-            if (stage_k) {
++            if (PAIR_K) {
++#if !defined(BFLOAT16)
++                if (d % 2 == 0) {
++                    barrier();
++                    [[unroll]] for (uint32_t idx = 0; idx < Bc * MatBr / 4; idx += gl_WorkGroupSize.x) {
++                        const uint32_t col_vec = (idx + tid) % (MatBr / 4);
++                        const uint32_t row = (idx + tid) / (MatBr / 4);
++                        if (idx + tid < Bc * MatBr / 4) {
++                            FLOAT_TYPEV4 lo = FLOAT_TYPEV4(0), hi = FLOAT_TYPEV4(0);
++                            uint32_t kcol;
++                            if (fa_kv_index(j * Bc + row, kcol)) {
++                                const uint ib = k_offset + kcol * k_stride + d / 2;
++                                const uint a = uint(k_packed_q4_0.data[ib].qs[col_vec * 2]);
++                                const uint b = uint(k_packed_q4_0.data[ib].qs[col_vec * 2 + 1]);
++                                const FLOAT_TYPE dl = FLOAT_TYPE(k_packed_q4_0.data[ib].d);
++                                lo = dl * (FLOAT_TYPEV4(a & 0xF, (a >> 8) & 0xF, b & 0xF, (b >> 8) & 0xF) - FLOAT_TYPE(8.0f));
++                                hi = dl * (FLOAT_TYPEV4((a >> 4) & 0xF, a >> 12, (b >> 4) & 0xF, b >> 12) - FLOAT_TYPE(8.0f));
++                            }
++                            kvsh[row * pair_stride + col_vec] = lo;
++                            kvsh[row * pair_stride + MatBr / 4 + col_vec] = hi;
++                        }
++                    }
++                    barrier();
++                }
++#endif
++            } else if (stage_k) {
+                 barrier();
+                 [[unroll]] for (uint32_t idx = 0; idx < Bc * MatBr / 4; idx += gl_WorkGroupSize.x) {
+                     uint32_t col_vec = (idx + tid) % (MatBr / 4);
+@@ -445,7 +522,10 @@ void main() {
+                 barrier();
+             }
+ 
+-            if (stage_k) {
++            if (PAIR_K) {
++                const uint coord = (gl_SubgroupID * MatBc) * pair_stride + (d % 2) * MatBr / 4;
++                coopMatLoad(KMat, kvsh, coord, pair_stride, gl_CooperativeMatrixLayoutRowMajor);
++            } else if (stage_k) {
+                 uint coord = (gl_SubgroupID * MatBc) * kvsh_stride;
+                 coopMatLoad(KMat, kvsh, coord, kvsh_stride, gl_CooperativeMatrixLayoutRowMajor);
+             } else {
+@@ -489,7 +569,7 @@ void main() {
+             barrier();
+         }
+ 
+-        if (MASK_ENABLE && (mask_opt_bits != MASK_OPT_ALL_ZERO || USE_BIAS)) {
++        if (TOK_MASK ? tok_mask_add : (MASK_ENABLE && (mask_opt_bits != MASK_OPT_ALL_ZERO || USE_BIAS))) {
+             [[unroll]] for (uint32_t idx = 0; idx < Bc * Br / 4; idx += gl_WorkGroupSize.x) {
+                 uint32_t c = (idx + tid) / (Br / 4);
+                 uint32_t r = (idx + tid) % (Br / 4);
+@@ -546,14 +626,18 @@ void main() {
+             [[unroll]] for (uint32_t r = 0; r < rows_per_thread; r += 4) {
+                 const uint row = tile_row(r);
+                 if (KV_bounds_check && j * Bc + col >= KV) {
+-                    Psh[col * psh_stride + row / 4] = FLOAT_TYPEV4(0.0f);
++                    [[unroll]] for (uint32_t k = 0; k < 4; ++k) {
++                        Psh[(row + k) * psh_stride + col / 4][col % 4] = FLOAT_TYPE(0.0f);
++                    }
+                 } else {
+                     const vec4 mfvec = vec4(Mf[r], Mf[r + 1], Mf[r + 2], Mf[r + 3]);
+                     const FLOAT_TYPEV4 Pf = FLOAT_TYPEV4(exp(vec4(sfsh[row / 4 + col * sfshstride]) - mfvec));
+                     [[unroll]] for (uint32_t vec_idx = 0; vec_idx < 4; ++vec_idx) {
+                         Lf[r + vec_idx] += Pf[vec_idx];
+                     }
+-                    Psh[col * psh_stride + row / 4] = Pf;
++                    [[unroll]] for (uint32_t k = 0; k < 4; ++k) {
++                        Psh[(row + k) * psh_stride + col / 4][col % 4] = Pf[k];
++                    }
+                 }
+             }
+         }
+@@ -616,7 +700,31 @@ void main() {
+             // For quants we always preload via kvsh. For f16/bf16 we only preload when
+             // alignment / bounds force it (otherwise we coopMatLoad direct from data_vv4).
+             const bool stage_v = USE_DECODE_V || KV_bounds_check || GATHER_KV;
+-            if (stage_v) {
++            if (PAIR_V) {
++#if !defined(BFLOAT16)
++                [[unroll]] for (uint32_t i = 0; i < v_loads_per_thread / 2; ++i) {
++                    const uint idx = i * gl_WorkGroupSize.x + tid;
++                    const uint row = idx / (v_cols / 2);
++                    const uint pc = idx % (v_cols / 2); // four vec4 of the first half of each block, and their fellows 16 values on
++                    const uint col = (pc / 4) * 8 + pc % 4;
++                    const uint v_col = hsv_tile * MatBc * row_split + col * 4;
++                    FLOAT_TYPEV4 lo = FLOAT_TYPEV4(0), hi = FLOAT_TYPEV4(0);
++                    uint32_t v_row;
++                    if (fa_kv_index(j * Bc + row, v_row) && v_col < HSV) {
++                        const uint ib = v_offset + v_row * v_stride + v_col / 32;
++                        const uint a = uint(v_packed_q4_0.data[ib].qs[(pc % 4) * 2]);
++                        const uint b = uint(v_packed_q4_0.data[ib].qs[(pc % 4) * 2 + 1]);
++                        const FLOAT_TYPE dl = FLOAT_TYPE(v_packed_q4_0.data[ib].d);
++                        lo = dl * (FLOAT_TYPEV4(a & 0xF, (a >> 8) & 0xF, b & 0xF, (b >> 8) & 0xF) - FLOAT_TYPE(8.0f));
++                        hi = dl * (FLOAT_TYPEV4((a >> 4) & 0xF, a >> 12, (b >> 4) & 0xF, b >> 12) - FLOAT_TYPE(8.0f));
++                    }
++                    [[unroll]] for (uint32_t k = 0; k < 4; ++k) {
++                        kvsh[(col * 4 + k) * vt_stride + row / 4][row % 4] = lo[k];
++                        kvsh[(col * 4 + 16 + k) * vt_stride + row / 4][row % 4] = hi[k];
++                    }
++                }
++#endif
++            } else if (stage_v) {
+                 [[unroll]] for (uint32_t i = 0; i < v_loads_per_thread; ++i) {
+                     const uint idx = i * gl_WorkGroupSize.x + tid;
+                     const uint row = idx / v_cols;
+@@ -660,6 +768,8 @@ void main() {
+                         const uint v_tile_row = j * Bc + bc_chunk * MatBc;
+                         const uint v_tile_offset = v_offset / 4 + v_tile_row * v_stride / 4 + hsv_offset / 4;
+                         coopMatLoad(QMat, data_vv4, v_tile_offset, v_stride / 4, gl_CooperativeMatrixLayoutRowMajor);
++                    } else if (PAIR_V) {
++                        coopMatLoad(QMat, kvsh, gl_SubgroupID * MatBc * vt_stride + bc_chunk * MatBr / 4, vt_stride, gl_CooperativeMatrixLayoutColumnMajor);
+                     } else {
+                         const uint v_tile_offset = bc_chunk * MatBr * v_cols + gl_SubgroupID * (MatBc / 4);
+                         coopMatLoad(QMat, kvsh, v_tile_offset, vsh_stride, gl_CooperativeMatrixLayoutRowMajor);
+@@ -669,10 +779,10 @@ void main() {
+                         coopMatLoad(QMat, kvsh, v_tile_offset, kvsh_stride, gl_CooperativeMatrixLayoutRowMajor);
+                     }
+ 
+-                    coopMatLoad(KMat, Psh, bc_chunk * MatBc * psh_stride, psh_stride, gl_CooperativeMatrixLayoutColumnMajor);
++                    coopMatLoad(KMat, Psh, bc_chunk * MatBc / 4, psh_stride, gl_CooperativeMatrixLayoutRowMajor);
+                     PVMat0 = coopMatMulAdd(KMat, QMat, PVMat0);
+                     if (q_tiles > 1) {
+-                        coopMatLoad(KMat, Psh, bc_chunk * MatBc * psh_stride + MatBc / 4, psh_stride, gl_CooperativeMatrixLayoutColumnMajor);
++                        coopMatLoad(KMat, Psh, MatBr * psh_stride + bc_chunk * MatBc / 4, psh_stride, gl_CooperativeMatrixLayoutRowMajor);
+                         PVMat1 = coopMatMulAdd(KMat, QMat, PVMat1);
+                     }
+                 }
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 19c6362..52cae52 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -16121,6 +16121,24 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  8704, 100,    0,  8476));
+     test_cases.emplace_back(new test_flash_attn_ext_cache_mask( 2, 39168, 512,    0, 38528));
+     test_cases.emplace_back(new test_flash_attn_ext_cache_mask( 2, 39168, 512,    0, 38528, 20));
++    // the steps of a draft: a backend may give two tokens to a row tile, of which one sees a cell that its fellow does not, and only from some length on.
++    // A window leaves whole blocks out, and its ring goes around its end
++    for (int64_t nb : {1, 2, 3, 4, 5, 6, 8}) {
++        test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  2560, nb, 2048,  1021));
++        test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  8192, nb,    0,  8000));
++        test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16,  8960, nb, 2048,  8955));
++        test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16, 33792, nb,    0, 33661));
++    }
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16, 49152, 2,     0, 48000));
++    test_cases.emplace_back(new test_flash_attn_ext_cache_mask(16, 33792, 6,     0, 33661, 20));
++    // no mask, and K/V rows that are no multiple of the tile
++    for (int64_t nb : {1, 2, 5, 6}) {
++        test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {16, 1}, 8200, nb, false, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
++        test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {16, 1}, 8197, nb,  true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
++        for (int64_t hs : {32, 64, 96, 192, 256}) {
++            test_cases.emplace_back(new test_flash_attn_ext(hs, hs, 2, {16, 1}, 8192, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 2, 1, 3}, false));
++        }
++    }
+     // so deep that a backend may load K/V in another way
+     test_cases.emplace_back(new test_flash_attn_ext_cache_mask( 2, 294912, 512,   0, 294400));
+     // the f16 copies of K/V take 8, 80 and 128 MiB

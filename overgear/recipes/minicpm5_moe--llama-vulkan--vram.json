@@ -1,0 +1,321 @@
+{
+  "schema": 2,
+  "key": {
+    "arch": "minicpm5_moe",
+    "engine": "llama-vulkan",
+    "memory": "vram"
+  },
+  "entries": [
+    {
+      "campaign": "minicpm5-15b-a2-5b-i1-iq3-s",
+      "measured": "2026-12-09T00:45:07+01:00",
+      "values_measured": "2026-12-09T00:45:07+01:00",
+      "patches_measured": null,
+      "cures_measured": null,
+      "model": "MiniCPM5 15B A2.5B",
+      "traits": null,
+      "weights_bytes": 6584828800,
+      "format": "IQ3_S",
+      "context": 131072,
+      "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB",
+      "build": null,
+      "base": {
+        "drafter": null,
+        "spec": null,
+        "kv_type": "q4_0",
+        "env": {
+          "GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"
+        },
+        "flags": [
+          "--jinja",
+          "--offline",
+          "-ctk q4_0",
+          "-ctv q4_0",
+          "-fa on",
+          "-np 1"
+        ],
+        "ram_share": 0.0
+      },
+      "base_gap_pct": {
+        "u2": 0.16,
+        "u5": 0.11
+      },
+      "values": [
+        {
+          "name": "ub128",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 128
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.01,
+            "u5": -0.01
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub256",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 256
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.02,
+            "u5": -0.01
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "ub1024",
+          "knob": "ub",
+          "change": {
+            "options": {
+              "ubatch": 1024
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.04,
+            "u5": 0.0
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "kvf16",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "f16"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "faster",
+            "u5": "faster"
+          },
+          "change_pct": {
+            "u2": 4.12,
+            "u5": 4.14
+          },
+          "outcome": "faster"
+        },
+        {
+          "name": "kvq8",
+          "knob": "kv",
+          "change": {
+            "config_patch": {
+              "llama": {
+                "<engine>": {
+                  "kv_type": "q8_0"
+                }
+              }
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.18,
+            "u5": 0.09
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "queue_off",
+          "knob": "queue_off",
+          "change": {
+            "env": {
+              "GGML_VK_ALLOW_GRAPHICS_QUEUE": null
+            }
+          },
+          "verdicts": {
+            "u2": "slower",
+            "u5": "slower"
+          },
+          "change_pct": {
+            "u2": -9.54,
+            "u5": -9.14
+          },
+          "outcome": "slower"
+        },
+        {
+          "name": "nodes50",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "50"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -2.4,
+            "u5": -2.25
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "nodes200",
+          "knob": "vk_nodes",
+          "change": {
+            "env": {
+              "GGML_VK_MAX_NODES_PER_SUBMIT": "200"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.09,
+            "u5": -0.05
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "mmvq_off",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_DISABLE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.19,
+            "u5": 0.31
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "mmvq_force",
+          "knob": "vk_mmvq",
+          "change": {
+            "env": {
+              "GGML_VK_FORCE_MMVQ": "1"
+            }
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.06,
+            "u5": -0.07
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "t8",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "8"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.08,
+            "u5": 0.02
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "t12",
+          "knob": "threads",
+          "change": {
+            "extra_argv": [
+              "-t",
+              "12"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": 0.05,
+            "u5": -0.02
+          },
+          "outcome": "none"
+        },
+        {
+          "name": "lazy_off",
+          "knob": "lazy_off",
+          "change": {
+            "extra_argv": [
+              "-lzm",
+              "off"
+            ]
+          },
+          "verdicts": {
+            "u2": "no difference measured",
+            "u5": "no difference measured"
+          },
+          "change_pct": {
+            "u2": -0.05,
+            "u5": -0.08
+          },
+          "outcome": "none"
+        }
+      ],
+      "patches": [],
+      "cures": [],
+      "tried": [],
+      "baseline": {
+        "llama-vulkan": {
+          "w1": 271.505,
+          "w2": 270.258,
+          "w5": 269.246,
+          "w4": 156.269,
+          "u2": 270.166,
+          "u5": 269.32
+        },
+        "llama-hip": {
+          "w1": 162.15,
+          "w2": 161.584,
+          "w5": 161.312,
+          "w4": 66.104,
+          "u2": 161.168,
+          "u5": 160.988
+        }
+      },
+      "adopted": null,
+      "phase_minutes": {
+        "baseline": 5.5,
+        "profile": 0.6,
+        "screen": 11.8,
+        "confirm": 7.9,
+        "numerics": 1.9
+      }
+    }
+  ]
+}

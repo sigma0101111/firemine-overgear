@@ -1,0 +1,110 @@
+From ed46c0f3494c5d3444aed98566d798604227f98b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 20:34:32 +0100
+Subject: [PATCH 1/4] feat(inkling): --dump-ref writes one file per prompt when
+ --prompt-ids has several lines
+
+Ported from firemine's patch 0001 to v0.2.23: v0.2.23's --dump-ref still reads one
+prompt, so a --prompt-ids @file with one id list per line is a set of prompts: each is run
+from a reset slot 0 and dumped to OUT.0, OUT.1, ... in the usual dump format, one model
+load for a whole A/B set.  A single line behaves as before.  Tooling for the KL checks of
+the next two ports; no engine behaviour changes.
+---
+ engine/src/inkling2/ink_main.cpp | 70 ++++++++++++++++++++------------
+ 1 file changed, 43 insertions(+), 27 deletions(-)
+
+diff --git a/engine/src/inkling2/ink_main.cpp b/engine/src/inkling2/ink_main.cpp
+index b18b476c7..e639fea8c 100644
+--- a/engine/src/inkling2/ink_main.cpp
++++ b/engine/src/inkling2/ink_main.cpp
+@@ -418,7 +418,9 @@ static int cmd_kld_eval(const std::string& model_path, const std::string& ref_pa
+     return 0;
+ }
+ 
+-// Dump teacher-forced FP32 reference logits for --kld-eval parity checks across formats & backends
++// Dump teacher-forced FP32 reference logits for --kld-eval parity checks across formats & backends.
++// --prompt-ids with several lines (an @file, one id list per line): every line is a separate prompt (slot 0 reset in between) and its dump goes to
++// OUT_PATH.0, OUT_PATH.1, ... in the same file format, so one model load serves a whole A/B set of prompts.
+ static int cmd_dump_ref(const std::string& model_path, const std::string& out_path,
+                         const std::string& prompt_ids_str, const BackendOpts& bopts, bool force_cpu) {
+     InkModelFile mf;
+@@ -429,36 +431,50 @@ static int cmd_dump_ref(const std::string& model_path, const std::string& out_pa
+         fprintf(stderr, "init: %s\n", err.c_str());
+         return 1;
+     }
+-    std::vector<int32_t> ids;
+-    if (!prompt_ids_str.empty()) {
+-        if (!parse_id_list(prompt_ids_str, ids, err)) { fprintf(stderr, "%s\n", err.c_str()); return 2; }
+-    } else {
+-        ids = {1, 2, 3, 4, 5, 6, 7, 8};
++    std::vector<std::string> prompts;
++    for (size_t pos = 0; pos < prompt_ids_str.size();) {
++        size_t q = prompt_ids_str.find('\n', pos);
++        if (q == std::string::npos) q = prompt_ids_str.size();
++        const std::string line = prompt_ids_str.substr(pos, q - pos);
++        if (line.find_first_of("0123456789") != std::string::npos) prompts.push_back(line);
++        pos = q + 1;
+     }
+-    const int32_t n_tok = static_cast<int32_t>(ids.size());
++    const bool multi = prompts.size() > 1;
++    if (prompts.empty()) prompts.push_back(std::string());
+     const int32_t V = mf.m.c.vocab_unpadded;
+-    std::vector<float> logits(static_cast<size_t>(n_tok) * V);
+-    StepBatch batch;
+-    // INK_DUMP_CHUNK=n feeds the tokens n at a time (1 = the single-token decode kernels), default: all in one batch
+-    int dump_chunk = n_tok;
+-    if (const char* dc = std::getenv("INK_DUMP_CHUNK"); dc && std::atoi(dc) > 0) dump_chunk = std::min<int>(std::atoi(dc), n_tok);
+-    for (int i0 = 0; i0 < n_tok; i0 += dump_chunk) {
+-        const int i1 = std::min<int>(n_tok, i0 + dump_chunk);
+-        batch.clear();
+-        for (int i = i0; i < i1; ++i) batch.push(0, i, ids[i], true);
+-        if (!backend->forward_batch(batch, logits.data() + static_cast<size_t>(i0) * V, nullptr, err)) {
+-            fprintf(stderr, "forward: %s\n", err.c_str());
+-            return 1;
++    for (size_t pi = 0; pi < prompts.size(); ++pi) {
++        std::vector<int32_t> ids;
++        if (!prompts[pi].empty()) {
++            if (!parse_id_list(prompts[pi], ids, err)) { fprintf(stderr, "%s\n", err.c_str()); return 2; }
++        } else {
++            ids = {1, 2, 3, 4, 5, 6, 7, 8};
++        }
++        if (pi > 0) backend->reset_slot(0);
++        const int32_t n_tok = static_cast<int32_t>(ids.size());
++        std::vector<float> logits(static_cast<size_t>(n_tok) * V);
++        StepBatch batch;
++        // INK_DUMP_CHUNK=n feeds the tokens n at a time (1 = the single-token decode kernels), default: all in one batch
++        int dump_chunk = n_tok;
++        if (const char* dc = std::getenv("INK_DUMP_CHUNK"); dc && std::atoi(dc) > 0) dump_chunk = std::min<int>(std::atoi(dc), n_tok);
++        for (int i0 = 0; i0 < n_tok; i0 += dump_chunk) {
++            const int i1 = std::min<int>(n_tok, i0 + dump_chunk);
++            batch.clear();
++            for (int i = i0; i < i1; ++i) batch.push(0, i, ids[i], true);
++            if (!backend->forward_batch(batch, logits.data() + static_cast<size_t>(i0) * V, nullptr, err)) {
++                fprintf(stderr, "forward: %s\n", err.c_str());
++                return 1;
++            }
+         }
++        const std::string path = multi ? out_path + "." + std::to_string(pi) : out_path;
++        FILE* f = std::fopen(path.c_str(), "wb");
++        if (!f) { fprintf(stderr, "dump-ref: cannot write %s\n", path.c_str()); return 1; }
++        std::fwrite(&n_tok, 4, 1, f);
++        std::fwrite(&V, 4, 1, f);
++        std::fwrite(ids.data(), 4, n_tok, f);
++        std::fwrite(logits.data(), 4, logits.size(), f);
++        std::fclose(f);
++        printf("[dump-ref] wrote %s (n_tok=%d, V=%d, backend=%s)\n", path.c_str(), n_tok, V, backend->backend_name());
+     }
+-    FILE* f = std::fopen(out_path.c_str(), "wb");
+-    if (!f) { fprintf(stderr, "dump-ref: cannot write %s\n", out_path.c_str()); return 1; }
+-    std::fwrite(&n_tok, 4, 1, f);
+-    std::fwrite(&V, 4, 1, f);
+-    std::fwrite(ids.data(), 4, n_tok, f);
+-    std::fwrite(logits.data(), 4, logits.size(), f);
+-    std::fclose(f);
+-    printf("[dump-ref] wrote %s (n_tok=%d, V=%d, backend=%s)\n", out_path.c_str(), n_tok, V, backend->backend_name());
+     return 0;
+ }
+ 
+-- 
+2.56.0
+

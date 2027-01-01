@@ -1,0 +1,1632 @@
+From 2038c3ffb241005d831a619c44f89f7bc86bc0fa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 20:57:51 +0100
+Subject: [PATCH 2/4] feat(inkling hip): keep a GGUF's Q8_0 dense matrices as
+ Q8_0 on gfx1100, int8 GEMV kernels
+
+Port of firemine's patch 0002 to v0.2.23.  On one gfx1100 HIP GPU the attention matrices, the
+token embedding and the unembedding that a GGUF stores as Q8_0 stay Q8_0 (fmt 106, "Q8H")
+instead of being expanded to rounded BF16: 4,125 MB instead of 5,766 MB read per decode token
+of Inkling-2-Mini UD-Q4_K_XL, and the file's own weights.  STRATA_INK_Q8_0_DENSE=0 goes back
+to BF16 (A/B).  Several GPUs and the CPU backend keep BF16.
+
+Layout (ink_q8h_pack): rows of 272-byte super-blocks, 8 fp16 scales then 16 lane chunks of 16
+int8 in the order a wave32 reads them.  Kernels: M = 1 GEMV (2 rows per wave, fused QKVRG +
+sinks and fused wo + ShortConv variants), M = 2..16 multi-row GEMV (the verify windows of a
+drafter: row m is bitwise the value the one-token step gives), wide batches (prefill) expand
+the matrix once to BF16 in a scratch buffer and use the BF16 GEMMs, embedding lookup and the
+unembedding kernels (softcap, argmax, the screens) read Q8H directly.
+
+What changed in the port:
+- DFlash 2 (new in v0.2.23) scores its draft rows against the trunk's unembedding in the
+  trunk's own format: k_hdf2_head_logits has an fmt 106 branch (q8h_row_acc, the hidden rows
+  stay FP32) and the backend accepts fmt 106 for the drafter.  Without it the drafter would
+  refuse the format and not start.
+- The loader keeps v0.2.23's compact GSQ-RCO trunk first (Q8H is for the plain trunk only).
+- STRATA_INK_Q8_0_DENSE=1 (force on another HIP GPU) is gone: the R9700 and Strix Halo paths
+  of v0.2.23 read the BF16 copies of these matrices, so only gfx1100 gets Q8H; the
+  forward_tree_verify_commit_halo copy of the QKVRG block is the Strix Halo path and is not
+  touched.
+- The settings register entry of STRATA_INK_Q8_0_DENSE is updated by hand (a full
+  regeneration moves hundreds of unrelated lines).
+
+Checks (RX 7900 XTX, Inkling-2-Mini-heretic UD-Q4_K_XL):
+- ink_hip_test: 36 PASS, the Q8H cases against the double-precision dequantisation (rel L2
+  about 1.1e-7, limit 1e-5; rows bitwise equal to the single-row call; BF16 expansion bit for
+  bit), plus a new case of DFlash 2's head logits on a Q8H table (rel L2 1.1e-7, row bitwise
+  independent of n).
+- First-token and per-position KL of the 27-prompt set (981 positions, prefill batch), v0.2.23
+  BF16 against this binary: report identical to the 2026-11-24 study on v0.2.21 (mean 0.023391,
+  first token mean 0.003217, max 0.031077, top-1 100 % of 27).
+- STRATA_INK_Q8_0_DENSE=0: the logits of all 27 prompts are byte-identical to v0.2.23's own.
+- Server, greedy, 5 frozen prompts twice: --draft dflash2 gives the same 10 answers byte for
+  byte as --draft off (drafts accepted, so the drafter ran on the Q8H unembedding).
+---
+ .../src/inkling2/hip/ink_hip_backend.hip.cpp  | 189 ++++++--
+ engine/src/inkling2/hip/ink_hip_codecs.hip.h  | 351 ++++++++++++++
+ engine/src/inkling2/hip/ink_hip_df2.hip.h     |  10 +-
+ engine/src/inkling2/hip/ink_hip_ops.hip.h     |  49 +-
+ engine/src/inkling2/hip/ink_hip_test.hip.cpp  | 445 ++++++++++++++++++
+ engine/src/inkling2/hip/ink_hip_tree.hip.h    |  22 +
+ engine/src/inkling2/ink_backend.h             |   2 +
+ engine/src/inkling2/ink_gguf_loader.h         |  32 +-
+ engine/src/inkling2/ink_main.cpp              |  10 +
+ engine/src/inkling2/ink_manifest.h            |   2 +
+ engine/src/inkling2/ink_q8f_pack.h            |  30 ++
+ terminal/data/settings-register.json          |  12 +-
+ 12 files changed, 1113 insertions(+), 41 deletions(-)
+
+diff --git a/engine/src/inkling2/hip/ink_hip_backend.hip.cpp b/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
+index d0920da6c..c79e23c65 100644
+--- a/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
++++ b/engine/src/inkling2/hip/ink_hip_backend.hip.cpp
+@@ -978,6 +978,11 @@ public:
+                     std::memcpy(pt.buf.host_ptr, sec1.data() + ti.off, ti.bytes);
+                 } else if (!upload_raw(pt.buf, sec1.data() + ti.off, ti.bytes, err)) return false;
+                 packed_trunk_[name] = pt;
++            } else if (ti.fmt == F_Q8_0H) {
++                // a GGUF Q8_0 dense matrix kept as stored (fmt 106): rows of 272-byte super-blocks, read by the k_q8h_* kernels
++                GpuBuffer b;
++                if (!upload_raw(b, sec1.data() + ti.off, ti.bytes, err)) return false;
++                trunk_q8h_[name] = b;
+             } else if (is_large_2d_matmul(name, ti)) {
+                 auto f32 = decode_sec1_f32(sec1.data(), ti);
+                 auto bf16 = f32_vec_to_bf16(f32);
+@@ -1085,6 +1090,58 @@ public:
+             }
+         }
+ 
++        // The same concatenation for Q8H matrices (a row is self-contained, so the rows of the five matrices simply follow each other),
++        // and the BF16 scratch the wide-batch GEMMs (prefill) read a Q8H matrix through, sized for the largest one.
++        trunk_qkvrg_q8h_.resize(c_.n_phys);
++        if (!trunk_q8h_.empty()) {
++            size_t max_elems = 0, q8h_bytes_exact = 0;
++            for (const auto& kv : model.m.trunk) {
++                if (kv.second.fmt == F_Q8_0H && kv.first != embed_k && kv.first != unemb_k) {
++                    max_elems = std::max(max_elems, static_cast<size_t>(kv.second.numel()));
++                    q8h_bytes_exact += static_cast<size_t>(kv.second.bytes);
++                }
++            }
++            for (int il = 0; il < c_.n_phys; ++il) {
++                const std::string p = "model.llm.layers." + std::to_string(il) + ".attn.";
++                const std::string ks[5] = {
++                    p + "wq_du.weight", p + "wr_du.weight", p + "gate_attn.weight",
++                    p + "wk_dv.weight", p + "wv_dv.weight"
++                };
++                // the exact byte counts come from the manifest: GpuBuffer::bytes is rounded up to 4 KiB
++                bool all_q = true;
++                size_t tot_b = 0;
++                size_t sz[5] = {0, 0, 0, 0, 0};
++                for (int j = 0; j < 5; ++j) {
++                    auto it = trunk_q8h_.find(ks[j]);
++                    if (it == trunk_q8h_.end()) { all_q = false; break; }
++                    sz[j] = static_cast<size_t>(model.m.trunk.at(ks[j]).bytes);
++                    tot_b += sz[j];
++                }
++                if (all_q && tot_b > 0) {
++                    GpuBuffer cat;
++                    if (alloc_gpu_buffer(cat, tot_b, mem_info_.is_uma) == hipSuccess) {
++                        size_t off = 0;
++                        for (int j = 0; j < 5; ++j) {
++                            auto& b = trunk_q8h_.at(ks[j]);
++                            (void)hipMemcpy(cat.dev_ptr + off, b.dev_ptr, sz[j], hipMemcpyDeviceToDevice);
++                            off += sz[j];
++                        }
++                        for (int j = 0; j < 5; ++j) {
++                            free_gpu_buffer(trunk_q8h_.at(ks[j]));
++                            trunk_q8h_.erase(ks[j]);
++                        }
++                        trunk_qkvrg_q8h_[il] = cat;
++                        max_elems = std::max(max_elems, tot_b / kQ8hSuperBytes * 256);
++                    }
++                }
++            }
++            if (max_elems > 0 && !hip_ok(alloc_gpu_buffer(sc_q8h_bf16_, max_elems * sizeof(uint16_t), mem_info_.is_uma), "q8h bf16 scratch", err)) return false;
++            size_t q8h_mats = trunk_q8h_.size();
++            for (const auto& cb : trunk_qkvrg_q8h_) q8h_mats += cb.dev_ptr ? 5 : 0;
++            std::fprintf(stderr, "[ink-hip] dense Q8_0 kept as stored (Q8H, int8 GEMV kernels): %zu matrices, %.1f MiB (the BF16 copy would be %.1f MiB); wide-batch BF16 scratch %.1f MiB\n",
++                         q8h_mats, q8h_bytes_exact / 1048576.0, q8h_bytes_exact * (32.0 / 17.0) / 1048576.0, sc_q8h_bf16_.bytes / 1048576.0);
++        }
++
+         // 2. Load embedded DSpark tensors to GPU if present & enabled
+         has_dspark_ = opts.enable_dspark && ink2::dormant_dspark_allowed() && dspark_cfg_.present;   // DFlash 2 is the only drafter: no embedded DSpark until its HIP port lands
+         if (has_dspark_) {
+@@ -2745,7 +2802,7 @@ public:
+         const auto ie = packed_trunk_.find("model.llm.embed.weight");
+         if (it == packed_trunk_.end() || ie == packed_trunk_.end() || c_.hidden != 2304) return;
+         const int fmt = it->second.info.fmt;
+-        if (!(fmt == 100 || fmt == 101 || fmt == 102 || sk_sb_bytes(fmt) > 0)) {
++        if (!(fmt == 100 || fmt == 101 || fmt == 102 || fmt == kFmtQ8H || sk_sb_bytes(fmt) > 0)) {
+             std::fprintf(stderr, "[ink-hip] DFlash 2: the unembed format %d is not supported by the HIP drafter: no drafter\n", fmt);
+             return;
+         }
+@@ -5016,7 +5073,52 @@ private:
+         }
+     }
+ 
++    // Y[M, N] = X[M, K] @ W[N, K]^T for a Q8H matrix W (fmt 106).  M <= 16: the int8 GEMV kernels, every row the arithmetic of the one-token step
++    // (so a verify window row is what the single-token step gives).  Wider (prefill): the matrix is expanded once to BF16 in a scratch buffer, the
++    // value the loader's BF16 copy has, and the BF16 GEMMs (hipBLASLt, WMMA) take it from there: the weights are read once per M tokens either way.
++    void launch_q8h_opt(const uint8_t* W, const float* X, float* Y, int M, int N, int K) {
++        if (M <= 16 || static_cast<size_t>(N) * static_cast<size_t>(K) * sizeof(uint16_t) > sc_q8h_bf16_.bytes) {
++            launch_q8h_rows(W, X, Y, M, N, K, stream_);
++            return;
++        }
++        uint16_t* wb = reinterpret_cast<uint16_t*>(sc_q8h_bf16_.dev_ptr);
++        launch_q8h_to_bf16(W, wb, N, K, stream_);
++        launch_bf16_opt(wb, X, nullptr, Y, M, N, K);
++    }
++
++    // the fused one-token QKVRG + sink GEMV of physical layer ip (BF16 or Q8H; the rows of both have the same arithmetic as the multi-row path)
++    void launch_gemv1_qkvrg(int ip, const float* X, float* Q, float* R, float* G, float* K_out, float* V_out,
++                            const float* W_sink, float* Sinks_out, int q_dim, int r_dim, int kv_dim, int n_rows, int n_sink, int K) {
++        if (trunk_qkvrg_q8h_[ip].dev_ptr != nullptr) {
++            constexpr int kRpw = 2;   // rows per wave (measured against 1: 28.8 against 31.1 us per call at 8576 x 2304)
++            const int n_blk_q = (n_rows + 8 * kRpw - 1) / (8 * kRpw);
++            k_q8h_gemv1_qkvrg<kRpw><<<n_blk_q + (n_sink + 7) / 8, 256, 0, stream_>>>(trunk_qkvrg_q8h_[ip].dev_ptr, X, Q, R, G, K_out, V_out, W_sink, Sinks_out,
++                                                                                    q_dim, r_dim, kv_dim, n_rows, n_sink, K, n_blk_q);
++        } else {
++            const int grid = (n_rows + n_sink + 7) / 8;
++            k_bf16_gemv1_qkvrg<<<grid, 256, 0, stream_>>>(reinterpret_cast<const uint16_t*>(trunk_qkvrg_[ip].dev_ptr), X, Q, R, G, K_out, V_out,
++                                                          W_sink, Sinks_out, q_dim, r_dim, kv_dim, n_rows, n_sink, K);
++        }
++    }
++
++    bool qkvrg_ready(int ip) const {
++        return trunk_qkvrg_[ip].dev_ptr != nullptr || trunk_qkvrg_q8h_[ip].dev_ptr != nullptr;
++    }
++    // rows [row0, row0 + N) of the concatenated [wq; wr; gate; wk; wv] matrix of physical layer ip, whichever type it has
++    void launch_qkvrg_linear(int ip, int row0, const float* X, float* Y, int M, int N, int K) {
++        if (trunk_qkvrg_q8h_[ip].dev_ptr != nullptr) {
++            launch_q8h_opt(trunk_qkvrg_q8h_[ip].dev_ptr + static_cast<size_t>(row0) * (K >> 8) * kQ8hSuperBytes, X, Y, M, N, K);
++        } else {
++            launch_bf16_opt(reinterpret_cast<const uint16_t*>(trunk_qkvrg_[ip].dev_ptr) + static_cast<size_t>(row0) * K, X, nullptr, Y, M, N, K);
++        }
++    }
++
+     void launch_trunk_linear(const std::string& key, const float* X, float* Y, int M, int N, int K) {
++        auto it_q8 = trunk_q8h_.find(key);
++        if (it_q8 != trunk_q8h_.end()) {
++            launch_q8h_opt(it_q8->second.dev_ptr, X, Y, M, N, K);
++            return;
++        }
+         auto it_bf = trunk_bf16_.find(key);
+         if (it_bf != trunk_bf16_.end()) {
+             launch_bf16_opt(reinterpret_cast<const uint16_t*>(it_bf->second.dev_ptr), X, nullptr, Y, M, N, K);
+@@ -5041,6 +5143,9 @@ private:
+         size_t tot = expert_gpu_arena_.bytes + d_exp_stage_.bytes + d_exp_w13_f16_.bytes + d_exp_w2_f16_.bytes;
+         tot += hybrid_.allocated_bytes();
+         for (const auto& b : trunk_qkvrg_) tot += b.bytes;
++        for (const auto& b : trunk_qkvrg_q8h_) tot += b.bytes;
++        for (const auto& kv : trunk_q8h_) tot += kv.second.bytes;
++        tot += sc_q8h_bf16_.bytes;
+         for (const auto& kv : trunk_bf16_) tot += kv.second.bytes;
+         for (const auto& kv : trunk_f32_) tot += kv.second.bytes;
+         for (const auto& kv : packed_trunk_) tot += (model_ && model_->m.embed_host_tail && kv.second.buf.host_mapped) ? 0u : kv.second.buf.bytes;
+@@ -6070,7 +6175,8 @@ private:
+                     q, r_raw, gatea, k_raw, v_raw, sinks,
+                     B, q_dim, r_dim, kv_dim, c_.n_head, D);
+                 if (sink_is_f32) sink_done = true;
+-            } else if (trunk_qkvrg_[ip].dev_ptr != nullptr) {
++            } else if (qkvrg_ready(ip)) {
++                // w_cat: the BF16 matrix (null when the layer's matrices are Q8H: the R9700 FP8 map then finds nothing and launch_gemv1_qkvrg / launch_qkvrg_linear read Q8H)
+                 const uint16_t* w_cat = reinterpret_cast<const uint16_t*>(trunk_qkvrg_[ip].dev_ptr);
+                 float* cat_out = reinterpret_cast<float*>(sc_qkvrg_out_.dev_ptr);
+                 if (!has_msgs && is_swa) {
+@@ -6090,15 +6196,14 @@ private:
+                             }
+                         }
+                         if (!ran_fp8_qkv) {
+-                            k_bf16_gemv1_qkvrg<<<(tot_n + ns + 7) / 8, 256, 0, stream_>>>(
+-                                w_cat, q_in, q, r_raw, gatea, k_raw, v_raw,
++                            launch_gemv1_qkvrg(ip, q_in, q, r_raw, gatea, k_raw, v_raw,
+                                 sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr,
+                                 sink_is_f32 ? sinks : nullptr,
+                                 q_dim, r_dim, kv_dim, tot_n, ns, D);
+                         }
+                         sink_done = sink_is_f32;
+                     } else {
+-                        launch_bf16_opt(w_cat, q_in, nullptr, cat_out, B, tot_n, D);
++                        launch_qkvrg_linear(ip, 0, q_in, cat_out, B, tot_n, D);
+                         k_split_qkvrg<<<dim3(((tot_n >> 2) + 255) / 256, B), 256, 0, stream_>>>(
+                             cat_out, q, r_raw, gatea, k_raw, v_raw, B, q_dim, r_dim, kv_dim, tot_n);
+                     }
+@@ -6119,20 +6224,19 @@ private:
+                             }
+                         }
+                         if (!ran_fp8_qrg) {
+-                            k_bf16_gemv1_qkvrg<<<(qrg_n + ns + 7) / 8, 256, 0, stream_>>>(
+-                                w_cat, q_in, q, r_raw, gatea, nullptr, nullptr,
++                            launch_gemv1_qkvrg(ip, q_in, q, r_raw, gatea, nullptr, nullptr,
+                                 sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr,
+                                 sink_is_f32 ? sinks : nullptr,
+                                 q_dim, r_dim, kv_dim, qrg_n, ns, D);
+                         }
+                         sink_done = sink_is_f32;
+                     } else {
+-                        launch_bf16_opt(w_cat, q_in, nullptr, cat_out, B, qrg_n, D);
++                        launch_qkvrg_linear(ip, 0, q_in, cat_out, B, qrg_n, D);
+                         k_split_qkvrg<<<dim3(((qrg_n >> 2) + 255) / 256, B), 256, 0, stream_>>>(
+                             cat_out, q, r_raw, gatea, nullptr, nullptr, B, q_dim, r_dim, kv_dim, qrg_n);
+                     }
+-                    launch_bf16_opt(w_cat + static_cast<size_t>(qrg_n) * D, k_in, nullptr, k_raw, B, kv_dim, D);
+-                    launch_bf16_opt(w_cat + static_cast<size_t>(qrg_n + kv_dim) * D, v_in, nullptr, v_raw, B, kv_dim, D);
++                    launch_qkvrg_linear(ip, qrg_n, k_in, k_raw, B, kv_dim, D);
++                    launch_qkvrg_linear(ip, qrg_n + kv_dim, v_in, v_raw, B, kv_dim, D);
+                 }
+             } else {
+                 launch_trunk_linear(p + ".attn.wq_du.weight", q_in, q,     B, q_dim, D);
+@@ -6142,7 +6246,7 @@ private:
+                 launch_trunk_linear(p + ".attn.gate_attn.weight", q_in, gatea, B, q_dim, D);
+             }
+             if (!sink_done) {
+-                if (exact_rows_ && B >= 2 && sink_is_f32 && trunk_qkvrg_[ip].dev_ptr != nullptr && D <= 4096 && (D & 7) == 0) {
++                if (exact_rows_ && B >= 2 && sink_is_f32 && qkvrg_ready(ip) && D <= 4096 && (D & 7) == 0) {
+                     // the one-token step projects the sinks inside k_bf16_gemv1_qkvrg: same arithmetic per row
+                     launch_f32_sink_rows_exact(f32_ptr(p + ".attn.attn_sink_proj.weight"), q_in, sinks, B, c_.n_head, D, stream_);
+                 } else {
+@@ -6480,7 +6584,8 @@ private:
+                                           ip < static_cast<int>(halo_->sf4_wo.size()) && halo_->sf4_wo[ip].ready);
+             const bool use_halo_q8_wo = (!use_halo_sf4_wo && halo_ && halo_->cfg.trunk_q8 && !exact_rows_ && B <= 16 &&
+                                          ip < static_cast<int>(halo_->q8_wo.size()) && halo_->q8_wo[ip].ready);
+-            if (!use_halo_sf4_wo && !use_halo_q8_wo && B == 1 && all_distinct_slots && rec_slot < 0 && q_dim <= 4096 && (q_dim & 7) == 0 && trunk_bf16_.count(wo_key) > 0) {
++            if (!use_halo_sf4_wo && !use_halo_q8_wo && B == 1 && all_distinct_slots && rec_slot < 0 && q_dim <= 4096 && (q_dim & 7) == 0 &&
++                (trunk_bf16_.count(wo_key) > 0 || trunk_q8h_.count(wo_key) > 0)) {
+                 const size_t vstride = static_cast<size_t>(max_slots_) * 3u * static_cast<size_t>(D) * sizeof(uint16_t);
+                 float* bsave = nullptr;
+                 if (ip % c_.block_size == 0) {
+@@ -6488,12 +6593,20 @@ private:
+                     blk_ptrs.push_back(bsave);
+                     ++n_blocks;
+                 }
+-                k_bf16_gemv1_wo_sconv<<<(D + 7) / 8, 256, 0, stream_>>>(
+-                    bf16_ptr(wo_key), aout,
+-                    reinterpret_cast<const float*>(static_sconv_.at(p + ".attn_sconv").dev_ptr),
+-                    reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr),
+-                    reinterpret_cast<uint16_t*>(d_sconv_attn_all_.dev_ptr + visit * vstride),
+-                    cur, bsave, D, q_dim);
++                const auto it_wo_q8 = trunk_q8h_.find(wo_key);
++                if (it_wo_q8 != trunk_q8h_.end()) {
++                    const float* wo_sw = reinterpret_cast<const float*>(static_sconv_.at(p + ".attn_sconv").dev_ptr);
++                    const int32_t* wo_slots = reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr);
++                    uint16_t* wo_hist = reinterpret_cast<uint16_t*>(d_sconv_attn_all_.dev_ptr + visit * vstride);
++                    k_q8h_gemv1_wo_sconv<2><<<(D + 15) / 16, 256, 0, stream_>>>(it_wo_q8->second.dev_ptr, aout, wo_sw, wo_slots, wo_hist, cur, bsave, D, q_dim);
++                } else {
++                    k_bf16_gemv1_wo_sconv<<<(D + 7) / 8, 256, 0, stream_>>>(
++                        bf16_ptr(wo_key), aout,
++                        reinterpret_cast<const float*>(static_sconv_.at(p + ".attn_sconv").dev_ptr),
++                        reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr),
++                        reinterpret_cast<uint16_t*>(d_sconv_attn_all_.dev_ptr + visit * vstride),
++                        cur, bsave, D, q_dim);
++                }
+             } else {
+                 if (use_halo_sf4_wo) {
+                     launch_halo_sf4_wo(halo_->sf4_wo[ip], aout, oproj, B, D, q_dim);
+@@ -7959,7 +8072,8 @@ private:
+                     q, r_raw, gatea, k_raw, v_raw, sinks,
+                     B, q_dim, r_dim, kv_dim, c_.n_head, D);
+                 if (sink_is_f32) sink_done = true;
+-            } else if (trunk_qkvrg_[ip].dev_ptr != nullptr) {
++            } else if (qkvrg_ready(ip)) {
++                // w_cat: the BF16 matrix (null when the layer's matrices are Q8H: the R9700 FP8 map then finds nothing and launch_gemv1_qkvrg / launch_qkvrg_linear read Q8H)
+                 const uint16_t* w_cat = reinterpret_cast<const uint16_t*>(trunk_qkvrg_[ip].dev_ptr);
+                 float* cat_out = reinterpret_cast<float*>(sc_qkvrg_out_.dev_ptr);
+                 if (!has_msgs && is_swa) {
+@@ -7979,15 +8093,14 @@ private:
+                             }
+                         }
+                         if (!ran_fp8_qkv) {
+-                            k_bf16_gemv1_qkvrg<<<(tot_n + ns + 7) / 8, 256, 0, stream_>>>(
+-                                w_cat, q_in, q, r_raw, gatea, k_raw, v_raw,
++                            launch_gemv1_qkvrg(ip, q_in, q, r_raw, gatea, k_raw, v_raw,
+                                 sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr,
+                                 sink_is_f32 ? sinks : nullptr,
+                                 q_dim, r_dim, kv_dim, tot_n, ns, D);
+                         }
+                         sink_done = sink_is_f32;
+                     } else {
+-                        launch_bf16_opt(w_cat, q_in, nullptr, cat_out, B, tot_n, D);
++                        launch_qkvrg_linear(ip, 0, q_in, cat_out, B, tot_n, D);
+                         k_split_qkvrg<<<dim3(((tot_n >> 2) + 255) / 256, B), 256, 0, stream_>>>(
+                             cat_out, q, r_raw, gatea, k_raw, v_raw, B, q_dim, r_dim, kv_dim, tot_n);
+                     }
+@@ -8008,20 +8121,19 @@ private:
+                             }
+                         }
+                         if (!ran_fp8_qrg) {
+-                            k_bf16_gemv1_qkvrg<<<(qrg_n + ns + 7) / 8, 256, 0, stream_>>>(
+-                                w_cat, q_in, q, r_raw, gatea, nullptr, nullptr,
++                            launch_gemv1_qkvrg(ip, q_in, q, r_raw, gatea, nullptr, nullptr,
+                                 sink_is_f32 ? f32_ptr(p + ".attn.attn_sink_proj.weight") : nullptr,
+                                 sink_is_f32 ? sinks : nullptr,
+                                 q_dim, r_dim, kv_dim, qrg_n, ns, D);
+                         }
+                         sink_done = sink_is_f32;
+                     } else {
+-                        launch_bf16_opt(w_cat, q_in, nullptr, cat_out, B, qrg_n, D);
++                        launch_qkvrg_linear(ip, 0, q_in, cat_out, B, qrg_n, D);
+                         k_split_qkvrg<<<dim3(((qrg_n >> 2) + 255) / 256, B), 256, 0, stream_>>>(
+                             cat_out, q, r_raw, gatea, nullptr, nullptr, B, q_dim, r_dim, kv_dim, qrg_n);
+                     }
+-                    launch_bf16_opt(w_cat + static_cast<size_t>(qrg_n) * D, k_in, nullptr, k_raw, B, kv_dim, D);
+-                    launch_bf16_opt(w_cat + static_cast<size_t>(qrg_n + kv_dim) * D, v_in, nullptr, v_raw, B, kv_dim, D);
++                    launch_qkvrg_linear(ip, qrg_n, k_in, k_raw, B, kv_dim, D);
++                    launch_qkvrg_linear(ip, qrg_n + kv_dim, v_in, v_raw, B, kv_dim, D);
+                 }
+             } else {
+                 launch_trunk_linear(p + ".attn.wq_du.weight", q_in, q, B, q_dim, D);
+@@ -8031,7 +8143,7 @@ private:
+                 launch_trunk_linear(p + ".attn.gate_attn.weight", q_in, gatea, B, q_dim, D);
+             }
+             if (!sink_done) {
+-                if (exact_rows_ && B >= 2 && sink_is_f32 && trunk_qkvrg_[ip].dev_ptr != nullptr && D <= 4096 && (D & 7) == 0) {
++                if (exact_rows_ && B >= 2 && sink_is_f32 && qkvrg_ready(ip) && D <= 4096 && (D & 7) == 0) {
+                     // the one-token step projects the sinks inside k_bf16_gemv1_qkvrg: same arithmetic per row
+                     launch_f32_sink_rows_exact(f32_ptr(p + ".attn.attn_sink_proj.weight"), q_in, sinks, B, c_.n_head, D, stream_);
+                 } else {
+@@ -9844,6 +9956,11 @@ private:
+         free_gpu_buffer(d_sconv_attn_all_); free_gpu_buffer(d_sconv_mlp_all_);
+         for (auto& b : trunk_qkvrg_) free_gpu_buffer(b);
+         trunk_qkvrg_.clear();
++        for (auto& b : trunk_qkvrg_q8h_) free_gpu_buffer(b);
++        trunk_qkvrg_q8h_.clear();
++        for (auto& kv : trunk_q8h_) free_gpu_buffer(kv.second);
++        trunk_q8h_.clear();
++        free_gpu_buffer(sc_q8h_bf16_);
+         for (auto& kv : trunk_bf16_) free_gpu_buffer(kv.second);
+         for (auto& kv : trunk_f32_) free_gpu_buffer(kv.second);
+         for (auto& kv : packed_trunk_) free_gpu_buffer(kv.second.buf);
+@@ -9992,6 +10109,11 @@ private:
+     int swa_span_cap_ = 0;  // max tokens per forward_batch_chunk so the ring margin holds (0 = no extra cap)
+ 
+     std::vector<GpuBuffer> trunk_qkvrg_;
++    // dense Q8_0 matrices kept as stored (fmt 106, Q8H): the five QKVRG matrices of a layer concatenated, the others by name; the BF16
++    // scratch a wide batch (prefill) expands one of them into
++    std::vector<GpuBuffer> trunk_qkvrg_q8h_;
++    std::unordered_map<std::string, GpuBuffer> trunk_q8h_;
++    GpuBuffer sc_q8h_bf16_;
+     std::unordered_map<std::string, GpuBuffer> trunk_bf16_;
+     std::unordered_map<std::string, GpuBuffer> trunk_f32_;
+     std::unordered_map<std::string, GpuPackedTensor> packed_trunk_;
+@@ -10133,4 +10255,15 @@ std::unique_ptr<InkBackend> make_hip_backend() {
+     return std::make_unique<HipBackend>();
+ }
+ 
++// The one GPU family the Q8H dense path (a GGUF's Q8_0 matrices kept as stored, int8 GEMV kernels) is built for and measured on: gfx1100 (RX 7900 XTX /
++// XT / GRE).  The R9700 and Strix Halo paths of this backend read the BF16 copies of these matrices, so no other GPU gets Q8H.
++bool ink_hip_q8h_supported(int gpu_index) {
++    hipDeviceProp_t dp{};
++    if (hipGetDeviceProperties(&dp, gpu_index < 0 ? 0 : gpu_index) != hipSuccess) {
++        (void)hipGetLastError();
++        return false;
++    }
++    return std::strncmp(dp.gcnArchName, "gfx1100", 7) == 0;
++}
++
+ }  // namespace ink2
+diff --git a/engine/src/inkling2/hip/ink_hip_codecs.hip.h b/engine/src/inkling2/hip/ink_hip_codecs.hip.h
+index 6c6a27ed5..3521b1728 100644
+--- a/engine/src/inkling2/hip/ink_hip_codecs.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_codecs.hip.h
+@@ -2153,6 +2153,332 @@ __global__ void __launch_bounds__(256) k_bf16_gemv1_mr(
+     }
+ }
+ 
++// =================================================================================================
++// 4b. Q8H: a GGUF Q8_0 dense matrix kept as stored (fmt 106; ink_q8h_pack in ../ink_q8f_pack.h)
++// =================================================================================================
++// A row of K weights is K/256 super-blocks of 272 bytes: 8 fp16 scales (one per 32 weights), then 16 "lane chunks" of 16 int8.  The weight
++// is int8 * scale, exact in FP32 (7 + 11 bits), so the file's own values are used and nothing is rounded to BF16.
++// A wave32 reads a row in iterations of two super-blocks (512 weights).  Lane l: g = l >> 3 (0..3), i = l & 7; it takes the lane chunk
++// (g & 1) * 8 + i of super-block 2t + (g >> 1), one aligned 16-byte load, whose byte 4p + e (p, e = 0..3) is weight
++// 128 g + 32 p + 4 i + e of the iteration.  The 8 lanes of a group so read 128 contiguous bytes of the input vector at each p, which
++// is conflict free in LDS and fully coalesced in global memory; the four scales of its four 32-weight blocks are one 8-byte load.
++// For every row the sum is the same sequence whatever the kernel or the number of input vectors it serves:
++//   per lane chunk and p   d_p = (((q0 x0) + q1 x1) + q2 x2) + q3 x3  (FMA chain),  acc = fma(scale_p, d_p, acc)  for p = 0..3
++//   per lane               the iterations in increasing order
++//   per row                wave32_sum(acc)
++// so row m of an M-row call is the value the single-token step gives (the verify windows of a drafter rely on it, #6671).
++constexpr int kFmtQ8H = 106;
++constexpr int kQ8hSuperBytes = 272;
++
++__device__ __forceinline__ float q8h_byte(uint32_t w, int i) {
++    return static_cast<float>(static_cast<int8_t>(static_cast<uint8_t>(w >> (8 * i))));
++}
++__device__ __forceinline__ float q8h_f16lo(uint32_t w) { return static_cast<float>(__builtin_bit_cast(half_t, static_cast<uint16_t>(w & 0xFFFFu))); }
++__device__ __forceinline__ float q8h_f16hi(uint32_t w) { return static_cast<float>(__builtin_bit_cast(half_t, static_cast<uint16_t>(w >> 16))); }
++
++// 4 int8 (the bytes of w) against the 4 floats x
++__device__ __forceinline__ float q8h_dot4(uint32_t w, const float4 x) {
++    float d = q8h_byte(w, 0) * x.x;
++    d = fmaf(q8h_byte(w, 1), x.y, d);
++    d = fmaf(q8h_byte(w, 2), x.z, d);
++    return fmaf(q8h_byte(w, 3), x.w, d);
++}
++
++// The lane chunk (w: 16 int8, s: its four fp16 scales) of iteration t of the row at `row` (nsb super-blocks); false when it is past the row
++__device__ __forceinline__ bool q8h_ld(const uint8_t* __restrict__ row, int nsb, int t, int lane, uint4& w, uint2& s) {
++    const int g = lane >> 3;
++    const int sbj = 2 * t + (g >> 1);
++    if (sbj >= nsb) {
++        w = make_uint4(0u, 0u, 0u, 0u);
++        s = make_uint2(0u, 0u);
++        return false;
++    }
++    const uint8_t* sb = row + static_cast<size_t>(sbj) * kQ8hSuperBytes;
++    w = *reinterpret_cast<const uint4*>(sb + 16 + (((g & 1) << 3) + (lane & 7)) * 16);
++    s = *reinterpret_cast<const uint2*>(sb + ((g & 1) << 3));
++    return true;
++}
++
++// the four float4 of an input vector one lane chunk needs (x: the vector offset to this lane's start: 512 t + 128 g + 4 i)
++struct Q8hX { float4 a, b, c, d; };
++__device__ __forceinline__ Q8hX q8h_ld_x(const float* __restrict__ x) {
++    Q8hX v;
++    v.a = *reinterpret_cast<const float4*>(x);
++    v.b = *reinterpret_cast<const float4*>(x + 32);
++    v.c = *reinterpret_cast<const float4*>(x + 64);
++    v.d = *reinterpret_cast<const float4*>(x + 96);
++    return v;
++}
++
++// acc += the lane chunk (w, s) against the input values v
++__device__ __forceinline__ float q8h_chunk_fma(const uint4 w, const uint2 s, const Q8hX v, float acc) {
++    const float d0 = q8h_dot4(w.x, v.a);
++    const float d1 = q8h_dot4(w.y, v.b);
++    const float d2 = q8h_dot4(w.z, v.c);
++    const float d3 = q8h_dot4(w.w, v.d);
++    acc = fmaf(q8h_f16lo(s.x), d0, acc);
++    acc = fmaf(q8h_f16hi(s.x), d1, acc);
++    acc = fmaf(q8h_f16lo(s.y), d2, acc);
++    return fmaf(q8h_f16hi(s.y), d3, acc);
++}
++
++// One wave over RPW consecutive rows (row0, row0 + row_stride, ...; rows_left of them exist) of nsb super-blocks against M <= MT input
++// vectors xp[m] (K floats each): acc[r][m] += this lane's share.  The loads of U iterations of all RPW rows are issued together
++// (memory-level parallelism); every input value is read once for the RPW rows (the vector costs as much bandwidth as the int8 weights).
++// The arithmetic order of an acc[r][m] depends on neither U, RPW nor MT.
++template <int RPW, int MT>
++__device__ __forceinline__ void q8h_tile_acc(const uint8_t* __restrict__ row0, size_t row_stride, int rows_left, int nsb, int lane,
++                                             const float* const (&xp)[MT], int M, float (&acc)[RPW][MT]) {
++    constexpr int T = RPW * MT;
++    constexpr int U = (T <= 2) ? 6 / RPW : ((T <= 8) ? 3 : 2);
++    const int nit = (nsb + 1) >> 1;
++    const int xo = ((lane >> 3) << 7) + ((lane & 7) << 2);
++    for (int t0 = 0; t0 < nit; t0 += U) {
++        uint4 w[RPW][U];
++        uint2 s[RPW][U];
++        bool ok[RPW][U];
++#pragma unroll
++        for (int r = 0; r < RPW; ++r) {
++#pragma unroll
++            for (int u = 0; u < U; ++u) {
++                w[r][u] = make_uint4(0u, 0u, 0u, 0u);
++                s[r][u] = make_uint2(0u, 0u);
++                ok[r][u] = (t0 + u < nit) && (r < rows_left) && q8h_ld(row0 + r * row_stride, nsb, t0 + u, lane, w[r][u], s[r][u]);
++            }
++        }
++#pragma unroll
++        for (int u = 0; u < U; ++u) {
++            if (t0 + u < nit && 2 * (t0 + u) + (lane >> 4) < nsb) {   // this lane has a chunk in this iteration
++#pragma unroll
++                for (int m = 0; m < MT; ++m) {
++                    if (m < M) {
++                        const Q8hX v = q8h_ld_x(xp[m] + (t0 + u) * 512 + xo);
++#pragma unroll
++                        for (int r = 0; r < RPW; ++r) {
++                            if (ok[r][u]) acc[r][m] = q8h_chunk_fma(w[r][u], s[r][u], v, acc[r][m]);
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
++
++// one row, MT input vectors (the unembedding and the drafter's candidate scorers: a row per wave, the vectors in registers or LDS)
++template <int MT>
++__device__ __forceinline__ void q8h_row_acc(const uint8_t* __restrict__ row, int nsb, int lane,
++                                            const float* const (&xp)[MT], int M, float (&acc)[MT]) {
++    float a2[1][MT];
++#pragma unroll
++    for (int m = 0; m < MT; ++m) a2[0][m] = acc[m];
++    q8h_tile_acc<1, MT>(row, 0, 1, nsb, lane, xp, M, a2);
++#pragma unroll
++    for (int m = 0; m < MT; ++m) acc[m] = a2[0][m];
++}
++
++// weight k (0 <= k < 256 * n) of the row at `row`, dequantised (the embedding lookup)
++__device__ __forceinline__ float q8h_weight(const uint8_t* __restrict__ row, int k) {
++    const uint8_t* sb = row + (k >> 8) * kQ8hSuperBytes;
++    const int w = k & 255;
++    const int blk = w >> 5;                                    // = 4 gh + p
++    const int chunk = ((w >> 7) << 3) + ((w & 31) >> 2);       // gh * 8 + i
++    const uint16_t h = *reinterpret_cast<const uint16_t*>(sb + (blk << 1));
++    return static_cast<float>(static_cast<int8_t>(sb[16 + chunk * 16 + ((blk & 3) << 2) + (w & 3)])) * static_cast<float>(__builtin_bit_cast(half_t, h));
++}
++
++// M = 1: the vector is read from global memory (L1/L2 resident; staging it in LDS behind a barrier measured no faster).  A wave takes RPW
++// consecutive rows (2 reads the vector once for both and measured 28.8 against 31.1 us at 8576 x 2304 with 1).  Grid: (N + 8 RPW - 1) / (8 RPW), Block: 256
++template <int RPW>
++__global__ void __launch_bounds__(256) k_q8h_gemv1(
++    const uint8_t* __restrict__ W,
++    const float* __restrict__ X,
++    float* __restrict__ Y,
++    int N, int K) {
++    const int wave = threadIdx.x >> 5;
++    const int lane = threadIdx.x & 31;
++    const int row0 = (blockIdx.x * 8 + wave) * RPW;
++
++    if (row0 >= N) return;
++    const size_t stride = static_cast<size_t>(K >> 8) * kQ8hSuperBytes;
++    float acc[RPW][1];
++#pragma unroll
++    for (int r = 0; r < RPW; ++r) acc[r][0] = 0.0f;
++    const float* xp[1] = {X};
++    q8h_tile_acc<RPW, 1>(W + static_cast<size_t>(row0) * stride, stride, N - row0, K >> 8, lane, xp, 1, acc);
++#pragma unroll
++    for (int r = 0; r < RPW; ++r) {
++        const float sum = wave32_sum(acc[r][0]);
++        if (lane == 0 && row0 + r < N) Y[row0 + r] = sum;
++    }
++}
++
++// M = 1..MT input vectors against RPW rows per wave at once, row for row the arithmetic of k_q8h_gemv1 (the vectors are read from
++// global memory, which is L2 resident, once per RPW rows).  Y[M, N] = X[M, K] @ W[N, K]^T.  Grid: ceil(N / (4 RPW)), Block: 128 (4 waves)
++template <int MT, int RPW>
++__global__ void __launch_bounds__(128) k_q8h_gemv_mr(
++    const uint8_t* __restrict__ W,
++    const float* __restrict__ X,
++    float* __restrict__ Y,
++    int M, int N, int K) {
++    const int tid = threadIdx.x;
++    const int wave = tid >> 5;
++    const int lane = tid & 31;
++    const int row0 = (blockIdx.x * 4 + wave) * RPW;
++    if (row0 >= N) return;
++    float acc[RPW][MT];
++    const float* xp[MT];
++#pragma unroll
++    for (int m = 0; m < MT; ++m) {
++        xp[m] = X + static_cast<size_t>(m) * K;
++#pragma unroll
++        for (int r = 0; r < RPW; ++r) acc[r][m] = 0.0f;
++    }
++    const size_t stride = static_cast<size_t>(K >> 8) * kQ8hSuperBytes;
++    q8h_tile_acc<RPW, MT>(W + static_cast<size_t>(row0) * stride, stride, N - row0, K >> 8, lane, xp, M, acc);
++#pragma unroll
++    for (int r = 0; r < RPW; ++r) {
++#pragma unroll
++        for (int m = 0; m < MT; ++m) {
++            const float sum = wave32_sum(acc[r][m]);
++            if (lane == 0 && m < M && row0 + r < N) Y[static_cast<size_t>(m) * N + row0 + r] = sum;
++        }
++    }
++}
++
++// Fused M = 1 QKVRG + attention-sink GEMV with direct scatter into Q, R, Gate, (K, V), Sinks: k_bf16_gemv1_qkvrg for a Q8H matrix
++// [wq(q_dim); wr(r_dim); gate(q_dim); wk(kv_dim); wv(kv_dim)], row for row k_q8h_gemv1.  K % 256 == 0.
++// Blocks 0 .. n_blk_q - 1 take 8 RPW matrix rows each, the n_sink sink rows follow, 8 per block.
++// Grid: n_blk_q + (n_sink + 7) / 8, Block: 256
++template <int RPW>
++__global__ void __launch_bounds__(256) k_q8h_gemv1_qkvrg(
++    const uint8_t* __restrict__ W,
++    const float* __restrict__ X,
++    float* __restrict__ Q,
++    float* __restrict__ R,
++    float* __restrict__ G,
++    float* __restrict__ K_out,
++    float* __restrict__ V_out,
++    const float* __restrict__ W_sink,   // nullptr or [n_sink, K] FP32
++    float* __restrict__ Sinks_out,      // nullptr or [n_sink] FP32
++    int q_dim, int r_dim, int kv_dim, int tot_n, int n_sink, int K, int n_blk_q) {
++    const int tid = threadIdx.x;
++    const int wave = tid >> 5;
++    const int lane = tid & 31;
++
++    const int k4 = K >> 2;
++    const float4* x4 = reinterpret_cast<const float4*>(X);
++
++    if (static_cast<int>(blockIdx.x) >= n_blk_q) {
++        const int sr = (static_cast<int>(blockIdx.x) - n_blk_q) * 8 + wave;
++        if (sr >= n_sink) return;
++        const float4* w4 = reinterpret_cast<const float4*>(W_sink + static_cast<size_t>(sr) * K);
++        float acc = 0.0f;
++        for (int i = lane; i < k4; i += 32) {
++            const float4 wv = w4[i];
++            const float4 xv = x4[i];
++            acc = fmaf(wv.x, xv.x, fmaf(wv.y, xv.y, fmaf(wv.z, xv.z, fmaf(wv.w, xv.w, acc))));
++        }
++        const float sum = wave32_sum(acc);
++        if (lane == 0) Sinks_out[sr] = sum;
++        return;
++    }
++
++    const int row0 = (blockIdx.x * 8 + wave) * RPW;
++    if (row0 >= tot_n) return;
++    const size_t stride = static_cast<size_t>(K >> 8) * kQ8hSuperBytes;
++    float acc[RPW][1];
++#pragma unroll
++    for (int r = 0; r < RPW; ++r) acc[r][0] = 0.0f;
++    const float* xp[1] = {X};
++    q8h_tile_acc<RPW, 1>(W + static_cast<size_t>(row0) * stride, stride, tot_n - row0, K >> 8, lane, xp, 1, acc);
++#pragma unroll
++    for (int r = 0; r < RPW; ++r) {
++        const float sum = wave32_sum(acc[r][0]);
++        const int row = row0 + r;
++        if (lane == 0 && row < tot_n) {
++            if (row < q_dim) Q[row] = sum;
++            else if (row < q_dim + r_dim) R[row - q_dim] = sum;
++            else if (row < 2 * q_dim + r_dim) G[row - (q_dim + r_dim)] = sum;
++            else if (K_out && row < 2 * q_dim + r_dim + kv_dim) K_out[row - (2 * q_dim + r_dim)] = sum;
++            else if (V_out) V_out[row - (2 * q_dim + r_dim + kv_dim)] = sum;
++        }
++    }
++}
++
++// Fused M = 1 wo_ud GEMV + post-attention ShortConv4 + residual add / block-boundary snapshot: k_bf16_gemv1_wo_sconv for a Q8H matrix.
++// Grid: (D + 8 RPW - 1) / (8 RPW), Block: 256
++template <int RPW>
++__global__ void __launch_bounds__(256) k_q8h_gemv1_wo_sconv(
++    const uint8_t* __restrict__ W,         // [D, K] Q8H (wo_ud)
++    const float* __restrict__ X,           // [K] FP32 (attn_out)
++    const float* __restrict__ static_w,    // [D, 4] FP32
++    const int32_t* __restrict__ slot_ids,  // [1]
++    uint16_t* __restrict__ hist_pool,      // [max_slots, 3, D] BF16
++    float* __restrict__ cur,               // [D] FP32 (updated in-place!)
++    float* __restrict__ blk_save,          // nullptr (non-boundary: cur += y) or [D] (boundary: blk_save=cur, cur=y)
++    int D, int K) {
++    // #6671: no FMA contraction here, so the fused and the separate forms of this step round alike (a verify window
++    // runs the separate form row by row; the one-token step runs the fused one)
++#pragma clang fp contract(off)
++    const int wave = threadIdx.x >> 5;
++    const int lane = threadIdx.x & 31;
++    const int row0 = (blockIdx.x * 8 + wave) * RPW;
++
++    if (row0 >= D) return;
++    const size_t stride = static_cast<size_t>(K >> 8) * kQ8hSuperBytes;
++    float acc[RPW][1];
++#pragma unroll
++    for (int r = 0; r < RPW; ++r) acc[r][0] = 0.0f;
++    const float* xp[1] = {X};
++    q8h_tile_acc<RPW, 1>(W + static_cast<size_t>(row0) * stride, stride, D - row0, K >> 8, lane, xp, 1, acc);
++#pragma unroll
++    for (int r = 0; r < RPW; ++r) {
++        const float x0 = wave32_sum(acc[r][0]);
++        const int row = row0 + r;
++        if (lane == 0 && row < D) {
++            const int slot = slot_ids[0];
++            uint16_t* h_slot = hist_pool + static_cast<size_t>(slot) * 3 * D;
++            const float h0 = bf16_to_f32(h_slot[0 * D + row]);
++            const float h1 = bf16_to_f32(h_slot[1 * D + row]);
++            const float h2 = bf16_to_f32(h_slot[2 * D + row]);
++            const float4 sw = *reinterpret_cast<const float4*>(static_w + static_cast<size_t>(row) * 4);
++            const float y = (x0 + sw.x * h0 + sw.y * h1 + sw.z * h2 + sw.w * x0) * 0.44721359549995793f;
++            h_slot[0 * D + row] = h_slot[1 * D + row];
++            h_slot[1 * D + row] = h_slot[2 * D + row];
++            h_slot[2 * D + row] = f32_to_bf16(x0);
++            if (blk_save != nullptr) {
++                blk_save[row] = cur[row];
++                cur[row] = y;
++            } else {
++                cur[row] += y;
++            }
++        }
++    }
++}
++
++// Q8H -> BF16 (the wide-batch GEMMs read BF16): out[n_chunks * 16] = round_to_bf16(int8 * scale), the value the loader's BF16 copy has.
++// One thread per lane chunk (16 weights; the lane chunks of a Q8H matrix are contiguous: chunk ci is super-block ci >> 4, lane chunk ci & 15).
++__global__ void __launch_bounds__(256) k_q8h_to_bf16(
++    const uint8_t* __restrict__ W, uint16_t* __restrict__ out, size_t n_chunks) {
++    const size_t ci = static_cast<size_t>(blockIdx.x) * 256 + threadIdx.x;
++    if (ci >= n_chunks) return;
++    const size_t sbg = ci >> 4;
++    const int c = static_cast<int>(ci & 15);                    // gh * 8 + i
++    const uint8_t* sb = W + sbg * kQ8hSuperBytes;
++    const uint4 w = *reinterpret_cast<const uint4*>(sb + 16 + c * 16);
++    const uint2 s = *reinterpret_cast<const uint2*>(sb + ((c >> 3) << 3));
++    const uint32_t ww[4] = {w.x, w.y, w.z, w.w};
++    const float sc[4] = {q8h_f16lo(s.x), q8h_f16hi(s.x), q8h_f16lo(s.y), q8h_f16hi(s.y)};
++    uint16_t* dst = out + sbg * 256 + ((c >> 3) << 7) + ((c & 7) << 2);
++#pragma unroll
++    for (int p = 0; p < 4; ++p) {
++        uint2 o;
++        o.x = static_cast<uint32_t>(f32_to_bf16(q8h_byte(ww[p], 0) * sc[p])) | (static_cast<uint32_t>(f32_to_bf16(q8h_byte(ww[p], 1) * sc[p])) << 16);
++        o.y = static_cast<uint32_t>(f32_to_bf16(q8h_byte(ww[p], 2) * sc[p])) | (static_cast<uint32_t>(f32_to_bf16(q8h_byte(ww[p], 3) * sc[p])) << 16);
++        *reinterpret_cast<uint2*>(dst + p * 32) = o;
++    }
++}
++
+ // Skinny Native Hardware BF16 WMMA (BM=16, BN=32 or 64, BK=64) for M=9..16 or small-N controllers (N=64)!
+ // BN=64 uses 128 threads (4 waves), BN=32 uses 64 threads (2 waves) -> saturates 32-40 CUs even for N=1024!
+ template <int BN>
+@@ -7375,6 +7701,31 @@ inline void launch_bf16_rows_exact(
+     }
+ }
+ 
++// Q8H linear Y[M, N] = X[M, K] @ W[N, K]^T (W: fmt 106, K % 256 == 0) for any M, in chunks of at most 8 rows.  Every row is the same
++// arithmetic whatever M is (see the Q8H comment above), so no row-exact variant is needed.
++inline void launch_q8h_rows(const uint8_t* W, const float* X, float* Y, int M, int N, int K, hipStream_t st) {
++    for (int m0 = 0; m0 < M; m0 += 8) {
++        const int mc = (M - m0) < 8 ? (M - m0) : 8;
++        const float* xs = X + static_cast<size_t>(m0) * K;
++        float* ys = Y + static_cast<size_t>(m0) * N;
++        if (mc == 1) {
++            k_q8h_gemv1<2><<<dim3((N + 15) / 16), 256, 0, st>>>(W, xs, ys, N, K);
++        } else if (mc <= 2) {
++            k_q8h_gemv_mr<2, 2><<<dim3((N + 7) / 8), 128, 0, st>>>(W, xs, ys, mc, N, K);
++        } else if (mc <= 4) {
++            k_q8h_gemv_mr<4, 2><<<dim3((N + 7) / 8), 128, 0, st>>>(W, xs, ys, mc, N, K);
++        } else {
++            k_q8h_gemv_mr<8, 4><<<dim3((N + 15) / 16), 128, 0, st>>>(W, xs, ys, mc, N, K);
++        }
++    }
++}
++
++// the Q8H matrix [N, K] as BF16 (the value the loader's BF16 copy has) into out[N * K]
++inline void launch_q8h_to_bf16(const uint8_t* W, uint16_t* out, int N, int K, hipStream_t st) {
++    const size_t n_chunks = static_cast<size_t>(N) * static_cast<size_t>(K) / 16;
++    k_q8h_to_bf16<<<static_cast<unsigned>((n_chunks + 255) / 256), 256, 0, st>>>(W, out, n_chunks);
++}
++
+ // #6671: the attention sink projection of k_bf16_gemv1_qkvrg (M = 1: one wave per row of an FP32 weight, lane i adds float4 groups
+ // i, i + 32, ... in turn, then the wave32 sum) for MT rows at once, row for row the same bits.
+ template <int MT>
+diff --git a/engine/src/inkling2/hip/ink_hip_df2.hip.h b/engine/src/inkling2/hip/ink_hip_df2.hip.h
+index a1c5a306e..c695ea991 100644
+--- a/engine/src/inkling2/hip/ink_hip_df2.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_df2.hip.h
+@@ -627,13 +627,19 @@ __global__ void __launch_bounds__(256) k_hdf2_head_logits(const uint8_t* __restr
+     const int tot = n * D;
+     if (fmt == 102) {
+         for (int idx = tid; idx < tot; idx += 256) u.s_bf[idx] = f32_to_bf16(hid[idx]);
+-    } else if (fmt != 101 && fmt != 100) {
++    } else if (fmt != 101 && fmt != 100 && fmt != kFmtQ8H) {
+         for (int idx = tid; idx < tot; idx += 256) u.s_h[idx] = (half_t)hid[idx];
+     }
+     __syncthreads();
+     for (int v = blockIdx.x * 8 + wave; v < V; v += gridDim.x * 8) {
+         float acc[7] = {0, 0, 0, 0, 0, 0, 0};
+-        if (fmt == 102) {
++        if (fmt == kFmtQ8H) {
++            // a GGUF Q8_0 unembedding kept as stored (ink_q8h_pack): the hidden rows stay FP32 in global memory, the weights are the file's own
++            const float* xq[7];
++#pragma unroll
++            for (int t = 0; t < 7; ++t) xq[t] = hid + (size_t)t * D;
++            q8h_row_acc<7>(unemb_raw + (size_t)v * (D >> 8) * kQ8hSuperBytes, D >> 8, lane, xq, n, acc);
++        } else if (fmt == 102) {
+             const uint16_t* wr = reinterpret_cast<const uint16_t*>(unemb_raw) + (size_t)v * D;
+             for (int k = lane * 8; k < D; k += 256) {
+                 const uint4 w8 = *reinterpret_cast<const uint4*>(wr + k);
+diff --git a/engine/src/inkling2/hip/ink_hip_ops.hip.h b/engine/src/inkling2/hip/ink_hip_ops.hip.h
+index 3764c7496..60b6d9a15 100644
+--- a/engine/src/inkling2/hip/ink_hip_ops.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_ops.hip.h
+@@ -3177,7 +3177,7 @@ __global__ void __launch_bounds__(256) k_relpos_bias_proj(
+ }
+ 
+ // Multi-format embedding lookup + embed_norm (with image embedding bypass!)
+-// fmt: 102=BF16, 101=F32, 100=Q8_ROW, 0..8=S_K
++// fmt: 102=BF16, 101=F32, 100=Q8_ROW, 106=Q8H (a GGUF Q8_0 table as stored), 0..8=S_K
+ // Grid: (B,), Block: 256
+ __global__ void __launch_bounds__(256) k_embed_lookup(
+     const uint8_t* __restrict__ emb_raw,
+@@ -3220,6 +3220,13 @@ __global__ void __launch_bounds__(256) k_embed_lookup(
+             dst[d] = v;
+             ss = fmaf(v, v, ss);
+         }
++    } else if (fmt == 106) {
++        const uint8_t* row = emb_raw + static_cast<size_t>(tok) * (D >> 8) * kQ8hSuperBytes;
++        for (int d = tid; d < D; d += 256) {
++            const float v = q8h_weight(row, d);
++            dst[d] = v;
++            ss = fmaf(v, v, ss);
++        }
+     } else if (fmt == 100) {
+         const float sc = reinterpret_cast<const float*>(emb_raw)[tok];
+         const int8_t* row = reinterpret_cast<const int8_t*>(emb_raw + static_cast<size_t>(vocab_rows) * 4) + static_cast<size_t>(tok) * D;
+@@ -3309,6 +3316,31 @@ __global__ void __launch_bounds__(256) k_unembed_softcap(
+                 }
+             }
+         }
++    } else if (fmt == 106) {
++        // a GGUF Q8_0 unembedding as stored: the row read once for n_loc <= 16 hidden rows (one kernel body per width, so one row does not pay for 16)
++        if (v < V) {
++            const uint8_t* wr = unemb_raw + static_cast<size_t>(v) * (D >> 8) * kQ8hSuperBytes;
++            if (n_loc == 1) {
++                float a1[1] = {0.0f};
++                const float* x1[1] = {hbs[0]};
++                q8h_row_acc<1>(wr, D >> 8, lane, x1, 1, a1);
++                acc[0] = a1[0];
++            } else if (n_loc <= 4) {
++                float a4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++                const float* x4[4] = {hbs[0], hbs[1], hbs[2], hbs[3]};
++                q8h_row_acc<4>(wr, D >> 8, lane, x4, n_loc, a4);
++#pragma unroll
++                for (int t = 0; t < 4; ++t) acc[t] = a4[t];
++            } else if (n_loc <= 8) {
++                float a8[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
++                const float* x8[8] = {hbs[0], hbs[1], hbs[2], hbs[3], hbs[4], hbs[5], hbs[6], hbs[7]};
++                q8h_row_acc<8>(wr, D >> 8, lane, x8, n_loc, a8);
++#pragma unroll
++                for (int t = 0; t < 8; ++t) acc[t] = a8[t];
++            } else {
++                q8h_row_acc<16>(wr, D >> 8, lane, hbs, n_loc, acc);
++            }
++        }
+     } else if (fmt == 100) {
+         if (v < V) {
+             const float sc = reinterpret_cast<const float*>(unemb_raw)[v];
+@@ -3437,6 +3469,11 @@ __global__ void __launch_bounds__(256) k5_dspark_packed_argmax_stage1(
+                 const float4 cv = *reinterpret_cast<const float4*>(s_comb + k);
+                 acc = fmaf(wv.x, cv.x, fmaf(wv.y, cv.y, fmaf(wv.z, cv.z, fmaf(wv.w, cv.w, acc))));
+             }
++        } else if (fmt == 106) {
++            float a1[1] = {0.0f};
++            const float* x1[1] = {s_comb};
++            q8h_row_acc<1>(unemb_raw + static_cast<size_t>(v) * (D >> 8) * kQ8hSuperBytes, D >> 8, lane, x1, 1, a1);
++            acc = a1[0];
+         } else if (fmt == 100) {
+             const float sc = reinterpret_cast<const float*>(unemb_raw)[v];
+             const int8_t* wr = reinterpret_cast<const int8_t*>(unemb_raw + static_cast<size_t>(vocab_rows) * 4) + static_cast<size_t>(v) * D;
+@@ -3571,6 +3608,11 @@ __global__ void __launch_bounds__(256) k5_dspark_base_top2_screen(
+                     }
+                 }
+             }
++        } else if (fmt == 106) {
++            const float* xq[7];
++#pragma unroll
++            for (int t = 0; t < 7; ++t) xq[t] = cur_steps + static_cast<size_t>(t) * D;
++            q8h_row_acc<7>(unemb_raw + static_cast<size_t>(v) * (D >> 8) * kQ8hSuperBytes, D >> 8, lane, xq, n_draft, acc);
+         } else if (fmt == 100) {
+             const float sc = reinterpret_cast<const float*>(unemb_raw)[v];
+             const int8_t* wr = reinterpret_cast<const int8_t*>(unemb_raw + static_cast<size_t>(vocab_rows) * 4) + static_cast<size_t>(v) * D;
+@@ -3733,6 +3775,11 @@ __global__ void __launch_bounds__(256) k5_dspark_cand_argmax_stage1(
+                     const float4 cv = *reinterpret_cast<const float4*>(s_corr + k);
+                     acc = fmaf(wv.x, cv.x, fmaf(wv.y, cv.y, fmaf(wv.z, cv.z, fmaf(wv.w, cv.w, acc))));
+                 }
++            } else if (fmt == 106) {
++                float a1[1] = {0.0f};
++                const float* x1[1] = {s_corr};
++                q8h_row_acc<1>(unemb_raw + static_cast<size_t>(v) * (D >> 8) * kQ8hSuperBytes, D >> 8, lane, x1, 1, a1);
++                acc = a1[0];
+             } else if (fmt == 100) {
+                 const float sc = reinterpret_cast<const float*>(unemb_raw)[v];
+                 const int8_t* wr = reinterpret_cast<const int8_t*>(unemb_raw + static_cast<size_t>(vocab_rows) * 4) + static_cast<size_t>(v) * D;
+diff --git a/engine/src/inkling2/hip/ink_hip_test.hip.cpp b/engine/src/inkling2/hip/ink_hip_test.hip.cpp
+index 95a7f527d..9820d5f53 100644
+--- a/engine/src/inkling2/hip/ink_hip_test.hip.cpp
++++ b/engine/src/inkling2/hip/ink_hip_test.hip.cpp
+@@ -5,10 +5,16 @@
+ //   - Verifies S_K (S1.5, S2_K, S3_K, S4_K, S5_K, S6_K, S8_K) standard & paired-2-row w2 (SB_0..SB_8 + sq_xd_dn!)
+ //   - Verifies k1 AttnRes + Rank-64 Loop Controller, k2 ShortConv4 (static + global dynamic), k3 Paged Flash-SWA/GQA (FP16 & FP8, B=1..64)
+ //   - Verifies k4 MoE Router Top-K, k5 Persistent On-GPU DSpark Markov Step (exact tie-break!)
++//   - Verifies Q8H (a GGUF Q8_0 dense matrix kept as stored, fmt 106): the int8 GEMV kernels M=1/4/8/16/prefill, row invariance, the fused QKVRG kernel,
++//     the BF16 expansion, the embedding lookup, the unembedding and DFlash 2's head logits against a double-precision reference that dequantises the same Q8_0 rows
+ //   - Verifies UMA coherent GTT allocator + HIP Graph capture replay + <= 1.0s TDR/MES guard!
+ // MIT License - Copyright (c) 2026 Niko1221 and the Strata contributors.
+ 
+ #include "ink_hip_ops.hip.h"
++#include "ink_hip_tree.hip.h"
++#include "strata/quant/sk_codecs.hpp"
++#include "ink_hip_df2.hip.h"
++#include "ink_q8f_pack.h"
+ 
+ #include <algorithm>
+ #include <chrono>
+@@ -435,6 +441,443 @@ bool test_loop_ctrl_up3_swa_race() {
+     return bad_new == 0;
+ }
+ 
++// ---- Q8H (fmt 106): a GGUF Q8_0 dense matrix kept as stored -------------------------------------------------------------------------------------
++float q8h_f16_to_f32(uint16_t h) { return static_cast<float>(__builtin_bit_cast(_Float16, h)); }
++uint16_t q8h_f32_to_f16(float f) { return __builtin_bit_cast(uint16_t, static_cast<_Float16>(f)); }
++uint16_t q8h_f32_to_bf16(float f) {
++    uint32_t u;
++    std::memcpy(&u, &f, 4);
++    u += 0x7FFFu + ((u >> 16) & 1u);
++    return static_cast<uint16_t>(u >> 16);
++}
++
++// a random Q8_0 tensor [rows][cols] as the GGUF stores it (34-byte blocks: fp16 d, 32 int8), the same packed as Q8H, and the exact weights in double
++struct Q8Mat {
++    int rows = 0, cols = 0;
++    std::vector<uint8_t> gguf, packed;
++    std::vector<double> w;   // dequantised: int8 * fp16 scale, exact in double
++};
++
++Q8Mat make_q8_mat(int rows, int cols, std::mt19937& rng, float wscale) {
++    Q8Mat m;
++    m.rows = rows; m.cols = cols;
++    const int nblk = cols / 32;
++    m.gguf.resize(static_cast<size_t>(rows) * nblk * 34);
++    m.w.resize(static_cast<size_t>(rows) * cols);
++    std::uniform_int_distribution<int> qd(-128, 127);
++    std::uniform_real_distribution<float> sd(0.2f, 1.0f);
++    for (int r = 0; r < rows; ++r) {
++        for (int b = 0; b < nblk; ++b) {
++            uint8_t* blk = m.gguf.data() + (static_cast<size_t>(r) * nblk + b) * 34;
++            const uint16_t h = q8h_f32_to_f16(sd(rng) * wscale);
++            std::memcpy(blk, &h, 2);
++            const double sc = static_cast<double>(q8h_f16_to_f32(h));
++            for (int j = 0; j < 32; ++j) {
++                const int q = qd(rng);
++                blk[2 + j] = static_cast<uint8_t>(static_cast<int8_t>(q));
++                m.w[static_cast<size_t>(r) * cols + b * 32 + j] = static_cast<double>(q) * sc;
++            }
++        }
++    }
++    m.packed.resize(ink2::ink_q8h_bytes(rows, cols));
++    ink2::ink_q8h_pack(m.gguf.data(), rows, cols, m.packed.data());
++    return m;
++}
++
++template <typename T>
++T* q8h_dev(const std::vector<T>& h) {
++    T* d = nullptr;
++    INK_HCK(hipMalloc(&d, h.size() * sizeof(T)));
++    INK_HCK(hipMemcpy(d, h.data(), h.size() * sizeof(T), hipMemcpyHostToDevice));
++    return d;
++}
++
++bool test_q8h() {
++    std::mt19937 rng(7);
++    std::uniform_real_distribution<float> xd(-1.0f, 1.0f);
++    bool ok = true;
++    // tolerances: FP32 accumulation of K = 2304..3072 products against a double reference: relative L2 error 1e-5 (observed ~1e-7); the prefill
++    // path rounds the weights to BF16 (as the loader's BF16 copy does) and X to BF16 inside the WMMA kernel: 8e-3 against the BF16-weight reference
++    const double kTolGemv = 1e-5, kTolPrefill = 8e-3;
++
++    // 1. GEMV kernels: N deliberately not a multiple of 8, K = 2304 (hidden) and 3072 (the o-projection)
++    for (int K : {2304, 3072}) {
++        const int N = 1003;
++        Q8Mat m = make_q8_mat(N, K, rng, 0.02f);
++        uint8_t* d_w = q8h_dev(m.packed);
++        float* d_x = nullptr; float* d_y = nullptr; float* d_y1 = nullptr;
++        const int Mmax = 64;
++        INK_HCK(hipMalloc(&d_x, sizeof(float) * Mmax * K));
++        INK_HCK(hipMalloc(&d_y, sizeof(float) * Mmax * N));
++        INK_HCK(hipMalloc(&d_y1, sizeof(float) * N));
++        std::vector<float> hx(static_cast<size_t>(Mmax) * K);
++        for (auto& v : hx) v = xd(rng);
++        INK_HCK(hipMemcpy(d_x, hx.data(), hx.size() * 4, hipMemcpyHostToDevice));
++        std::vector<double> ref_all(static_cast<size_t>(Mmax) * N);
++        for (int mrow = 0; mrow < Mmax; ++mrow)
++            for (int n = 0; n < N; ++n) {
++                double acc = 0.0;
++                for (int k = 0; k < K; ++k) acc += m.w[static_cast<size_t>(n) * K + k] * static_cast<double>(hx[static_cast<size_t>(mrow) * K + k]);
++                ref_all[static_cast<size_t>(mrow) * N + n] = acc;
++            }
++        // row-by-row reference outputs of the single-row call, to check that row m of an M-row call is the same bits
++        std::vector<float> one(static_cast<size_t>(Mmax) * N);
++        for (int mrow = 0; mrow < Mmax; ++mrow) {
++            launch_q8h_rows(d_w, d_x + static_cast<size_t>(mrow) * K, d_y1, 1, N, K, nullptr);
++            INK_HCK(hipDeviceSynchronize());
++            INK_HCK(hipMemcpy(one.data() + static_cast<size_t>(mrow) * N, d_y1, sizeof(float) * N, hipMemcpyDeviceToHost));
++        }
++        for (int M : {1, 2, 3, 4, 8, 11, 16}) {
++            launch_q8h_rows(d_w, d_x, d_y, M, N, K, nullptr);
++            INK_HCK(hipDeviceSynchronize());
++            std::vector<float> got(static_cast<size_t>(M) * N);
++            INK_HCK(hipMemcpy(got.data(), d_y, got.size() * 4, hipMemcpyDeviceToHost));
++            std::vector<float> ref(got.size());
++            for (size_t i = 0; i < ref.size(); ++i) ref[i] = static_cast<float>(ref_all[i]);
++            double max_abs = 0.0;
++            const double err = rel_l2_err(ref, got, &max_abs);
++            const bool same_bits = std::memcmp(got.data(), one.data(), got.size() * 4) == 0;
++            const bool pass = err < kTolGemv && same_bits;
++            ok &= pass;
++            std::printf("[ink-hip-test] q8h gemv N=%d K=%d M=%2d: rel L2 %.2e (limit %.0e), max|d| %.2e, rows == single-row call bitwise: %s -> %s\n",
++                        N, K, M, err, kTolGemv, max_abs, same_bits ? "yes" : "NO", pass ? "PASS" : "FAIL");
++        }
++        // prefill size: expand to BF16 (checked bit for bit against the host rounding), then the BF16 GEMM the backend uses
++        {
++            uint16_t* d_wb = nullptr;
++            INK_HCK(hipMalloc(&d_wb, sizeof(uint16_t) * static_cast<size_t>(N) * K));
++            launch_q8h_to_bf16(d_w, d_wb, N, K, nullptr);
++            INK_HCK(hipDeviceSynchronize());
++            std::vector<uint16_t> got_b(static_cast<size_t>(N) * K);
++            INK_HCK(hipMemcpy(got_b.data(), d_wb, got_b.size() * 2, hipMemcpyDeviceToHost));
++            size_t bad = 0;
++            for (size_t i = 0; i < got_b.size(); ++i)
++                if (got_b[i] != q8h_f32_to_bf16(static_cast<float>(m.w[i]))) ++bad;
++            ok &= (bad == 0);
++            std::printf("[ink-hip-test] q8h -> BF16 N=%d K=%d: %zu of %zu values differ from the host rounding of the dequantised weight -> %s\n",
++                        N, K, bad, got_b.size(), bad == 0 ? "PASS" : "FAIL");
++            const int M = Mmax;
++            launch_bf16_linear(d_wb, d_x, nullptr, d_y, M, N, K, strata::hip_uma::AmdGen::Rdna3, nullptr);
++            INK_HCK(hipDeviceSynchronize());
++            std::vector<float> got(static_cast<size_t>(M) * N);
++            INK_HCK(hipMemcpy(got.data(), d_y, got.size() * 4, hipMemcpyDeviceToHost));
++            std::vector<float> ref(got.size());
++            for (int mrow = 0; mrow < M; ++mrow)
++                for (int n = 0; n < N; ++n) {
++                    double acc = 0.0;
++                    for (int k = 0; k < K; ++k)
++                        acc += static_cast<double>(__builtin_bit_cast(float, static_cast<uint32_t>(got_b[static_cast<size_t>(n) * K + k]) << 16)) *
++                               static_cast<double>(hx[static_cast<size_t>(mrow) * K + k]);
++                    ref[static_cast<size_t>(mrow) * N + n] = static_cast<float>(acc);
++                }
++            double max_abs = 0.0;
++            const double err = rel_l2_err(ref, got, &max_abs);
++            ok &= err < kTolPrefill;
++            std::printf("[ink-hip-test] q8h prefill (BF16 expansion + BF16 GEMM) N=%d K=%d M=%d: rel L2 vs BF16-weight reference %.2e (limit %.0e) -> %s\n",
++                        N, K, M, err, kTolPrefill, err < kTolPrefill ? "PASS" : "FAIL");
++            (void)hipFree(d_wb);
++        }
++        (void)hipFree(d_w); (void)hipFree(d_x); (void)hipFree(d_y); (void)hipFree(d_y1);
++    }
++
++    // 2. the fused one-token QKVRG GEMV (+ attention sinks) scatters exactly what the separate rows give
++    {
++        const int q_dim = 3072, r_dim = 384, kv_dim = 1024, K = 2304, n_sink = 24;
++        const int tot_n = 2 * q_dim + r_dim + 2 * kv_dim;
++        Q8Mat m = make_q8_mat(tot_n, K, rng, 0.02f);
++        uint8_t* d_w = q8h_dev(m.packed);
++        std::vector<float> hx(K), hs(static_cast<size_t>(n_sink) * K);
++        for (auto& v : hx) v = xd(rng);
++        for (auto& v : hs) v = xd(rng) * 0.05f;
++        float* d_x = q8h_dev(hx);
++        float* d_s = q8h_dev(hs);
++        float *d_q, *d_r, *d_g, *d_k, *d_v, *d_sink, *d_ref;
++        INK_HCK(hipMalloc(&d_q, 4 * q_dim)); INK_HCK(hipMalloc(&d_r, 4 * r_dim)); INK_HCK(hipMalloc(&d_g, 4 * q_dim));
++        INK_HCK(hipMalloc(&d_k, 4 * kv_dim)); INK_HCK(hipMalloc(&d_v, 4 * kv_dim)); INK_HCK(hipMalloc(&d_sink, 4 * n_sink));
++        INK_HCK(hipMalloc(&d_ref, 4 * tot_n));
++        const int n_blk_q = (tot_n + 15) / 16;
++        k_q8h_gemv1_qkvrg<2><<<n_blk_q + (n_sink + 7) / 8, 256>>>(d_w, d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q);
++        launch_q8h_rows(d_w, d_x, d_ref, 1, tot_n, K, nullptr);
++        INK_HCK(hipDeviceSynchronize());
++        std::vector<float> ref(tot_n), q(q_dim), r(r_dim), g(q_dim), k(kv_dim), v(kv_dim), sk(n_sink);
++        INK_HCK(hipMemcpy(ref.data(), d_ref, 4 * tot_n, hipMemcpyDeviceToHost));
++        INK_HCK(hipMemcpy(q.data(), d_q, 4 * q_dim, hipMemcpyDeviceToHost));
++        INK_HCK(hipMemcpy(r.data(), d_r, 4 * r_dim, hipMemcpyDeviceToHost));
++        INK_HCK(hipMemcpy(g.data(), d_g, 4 * q_dim, hipMemcpyDeviceToHost));
++        INK_HCK(hipMemcpy(k.data(), d_k, 4 * kv_dim, hipMemcpyDeviceToHost));
++        INK_HCK(hipMemcpy(v.data(), d_v, 4 * kv_dim, hipMemcpyDeviceToHost));
++        INK_HCK(hipMemcpy(sk.data(), d_sink, 4 * n_sink, hipMemcpyDeviceToHost));
++        const bool same = std::memcmp(q.data(), ref.data(), 4 * q_dim) == 0 &&
++                          std::memcmp(r.data(), ref.data() + q_dim, 4 * r_dim) == 0 &&
++                          std::memcmp(g.data(), ref.data() + q_dim + r_dim, 4 * q_dim) == 0 &&
++                          std::memcmp(k.data(), ref.data() + 2 * q_dim + r_dim, 4 * kv_dim) == 0 &&
++                          std::memcmp(v.data(), ref.data() + 2 * q_dim + r_dim + kv_dim, 4 * kv_dim) == 0;
++        double sink_err = 0.0;
++        for (int i = 0; i < n_sink; ++i) {
++            double acc = 0.0;
++            for (int j = 0; j < K; ++j) acc += static_cast<double>(hs[static_cast<size_t>(i) * K + j]) * static_cast<double>(hx[j]);
++            sink_err = std::max(sink_err, std::abs(acc - static_cast<double>(sk[i])));
++        }
++        const bool pass = same && sink_err < 1e-4;
++        ok &= pass;
++        std::printf("[ink-hip-test] q8h fused QKVRG (%d rows + %d sinks): scatter == separate rows bitwise: %s, sink max|d| %.2e -> %s\n",
++                    tot_n, n_sink, same ? "yes" : "NO", sink_err, pass ? "PASS" : "FAIL");
++        for (void* p : {static_cast<void*>(d_w), static_cast<void*>(d_x), static_cast<void*>(d_s), static_cast<void*>(d_q), static_cast<void*>(d_r),
++                        static_cast<void*>(d_g), static_cast<void*>(d_k), static_cast<void*>(d_v), static_cast<void*>(d_sink), static_cast<void*>(d_ref)})
++            (void)hipFree(p);
++    }
++
++    // 3. the embedding lookup and the unembedding (+ softcap) on a Q8H table
++    {
++        const int V_rows = 4099, D = 2304, V = 4093;
++        Q8Mat m = make_q8_mat(V_rows, D, rng, 0.03f);
++        uint8_t* d_t = q8h_dev(m.packed);
++        // embedding: 3 tokens, then RMS norm with weights w and eps
++        const std::vector<int32_t> toks = {5, 4098, 1234};
++        std::vector<float> nw(D);
++        for (auto& v : nw) v = 0.5f + xd(rng) * 0.25f;
++        int32_t* d_tok = q8h_dev(toks);
++        float* d_nw = q8h_dev(nw);
++        std::vector<int32_t> noimg(3, -1);
++        int32_t* d_noimg = q8h_dev(noimg);
++        float* d_out = nullptr;
++        INK_HCK(hipMalloc(&d_out, 4 * 3 * D));
++        k_embed_lookup<<<3, 256>>>(d_t, kFmtQ8H, V_rows, d_nw, d_tok, d_noimg, nullptr, d_out, 3, D, 1e-6f);
++        INK_HCK(hipDeviceSynchronize());
++        std::vector<float> got(3 * D), ref(3 * D);
++        INK_HCK(hipMemcpy(got.data(), d_out, 4 * 3 * D, hipMemcpyDeviceToHost));
++        for (int t = 0; t < 3; ++t) {
++            double ss = 0.0;
++            for (int d = 0; d < D; ++d) { const double w = m.w[static_cast<size_t>(toks[t]) * D + d]; ss += w * w; }
++            const double inv = 1.0 / std::sqrt(ss / D + 1e-6);
++            for (int d = 0; d < D; ++d) ref[t * D + d] = static_cast<float>(m.w[static_cast<size_t>(toks[t]) * D + d] * inv * nw[d]);
++        }
++        double max_abs = 0.0;
++        double err = rel_l2_err(ref, got, &max_abs);
++        ok &= err < 1e-6;
++        std::printf("[ink-hip-test] q8h embedding lookup + norm: rel L2 %.2e (limit 1e-06) -> %s\n", err, err < 1e-6 ? "PASS" : "FAIL");
++        (void)hipFree(d_tok); (void)hipFree(d_nw); (void)hipFree(d_noimg); (void)hipFree(d_out);
++
++        // unembedding: n_want = 1, 3, 9 and 16 hidden rows, softcap 30
++        const int B = 16;
++        std::vector<float> hh(static_cast<size_t>(B) * D);
++        for (auto& v : hh) v = xd(rng) * 2.0f;
++        float* d_h = q8h_dev(hh);
++        std::vector<int32_t> want(B);
++        for (int i = 0; i < B; ++i) want[i] = B - 1 - i;   // a permutation, to exercise the indirection
++        int32_t* d_want = q8h_dev(want);
++        float* d_lg = nullptr;
++        INK_HCK(hipMalloc(&d_lg, sizeof(float) * B * V));
++        std::vector<float> one(static_cast<size_t>(B) * V);
++        for (int n_want : {1, 3, 9, 16}) {
++            k_unembed_softcap<<<dim3((V + 7) / 8, (n_want + 15) / 16), 256>>>(d_t, kFmtQ8H, V_rows, d_h, d_want, d_lg, n_want, V, D, 30.0f);
++            INK_HCK(hipDeviceSynchronize());
++            std::vector<float> lg(static_cast<size_t>(n_want) * V), lref(lg.size());
++            INK_HCK(hipMemcpy(lg.data(), d_lg, lg.size() * 4, hipMemcpyDeviceToHost));
++            for (int t = 0; t < n_want; ++t) {
++                const float* h = hh.data() + static_cast<size_t>(want[t]) * D;
++                for (int v = 0; v < V; ++v) {
++                    double acc = 0.0;
++                    for (int d = 0; d < D; ++d) acc += m.w[static_cast<size_t>(v) * D + d] * static_cast<double>(h[d]);
++                    lref[static_cast<size_t>(t) * V + v] = static_cast<float>(30.0 * std::tanh(acc / 30.0));
++                }
++            }
++            double mx = 0.0;
++            err = rel_l2_err(lref, lg, &mx);
++            // the arithmetic does not depend on how many rows share the weight pass: the n_want = 1 result is the first row of the others
++            bool same_bits = true;
++            if (n_want == 1) std::memcpy(one.data(), lg.data(), lg.size() * 4);
++            else same_bits = std::memcmp(one.data(), lg.data(), sizeof(float) * V) == 0;
++            const bool pass = err < 1e-5 && same_bits;
++            ok &= pass;
++            std::printf("[ink-hip-test] q8h unembed+softcap n_want=%2d V=%d: rel L2 %.2e, max|d| %.2e, row 0 == n_want 1 bitwise: %s -> %s\n",
++                        n_want, V, err, mx, same_bits ? "yes" : "NO", pass ? "PASS" : "FAIL");
++        }
++        (void)hipFree(d_h); (void)hipFree(d_want); (void)hipFree(d_lg);
++
++        // DFlash 2's head: raw logits of n <= 7 hidden rows against the same Q8H table (k_hdf2_head_logits, D = 2304); the arithmetic of a row does not depend on n
++        std::vector<float> hd(static_cast<size_t>(7) * D);
++        for (auto& v : hd) v = xd(rng) * 2.0f;
++        float* d_hd = q8h_dev(hd);
++        float* d_hl = nullptr;
++        INK_HCK(hipMalloc(&d_hl, sizeof(float) * 7 * V));
++        std::vector<float> first(V);
++        for (int n : {1, 4, 7}) {
++            strata::ink::hdf2::k_hdf2_head_logits<<<97, 256>>>(d_t, kFmtQ8H, V_rows, d_hd, d_hl, n, D, V);
++            INK_HCK(hipDeviceSynchronize());
++            std::vector<float> lg(static_cast<size_t>(n) * V), lref(lg.size());
++            INK_HCK(hipMemcpy(lg.data(), d_hl, lg.size() * 4, hipMemcpyDeviceToHost));
++            for (int t = 0; t < n; ++t) {
++                for (int v = 0; v < V; ++v) {
++                    double acc = 0.0;
++                    for (int d = 0; d < D; ++d) acc += m.w[static_cast<size_t>(v) * D + d] * static_cast<double>(hd[static_cast<size_t>(t) * D + d]);
++                    lref[static_cast<size_t>(t) * V + v] = static_cast<float>(acc);
++                }
++            }
++            double mx = 0.0;
++            err = rel_l2_err(lref, lg, &mx);
++            bool same_bits = true;
++            if (n == 1) std::memcpy(first.data(), lg.data(), sizeof(float) * V);
++            else same_bits = std::memcmp(first.data(), lg.data(), sizeof(float) * V) == 0;
++            const bool pass = err < 1e-5 && same_bits;
++            ok &= pass;
++            std::printf("[ink-hip-test] q8h DFlash 2 head logits n=%d V=%d: rel L2 %.2e, max|d| %.2e, row 0 == n 1 bitwise: %s -> %s\n",
++                        n, V, err, mx, same_bits ? "yes" : "NO", pass ? "PASS" : "FAIL");
++        }
++        (void)hipFree(d_hd); (void)hipFree(d_hl); (void)hipFree(d_t);
++    }
++    return ok;
++}
++
++// Kernel bandwidth at the sizes of one decode token (set INK_Q8H_BENCH=1): 24 distinct matrices visited in turn 48 times (the loop layers run
++// three times), so the weights come from DRAM, not from the 96 MB Infinity Cache.  Q8H against BF16 for the fused QKVRG GEMV, the o-projection and
++// the unembedding.
++void bench_q8h() {
++    std::mt19937 rng(11);
++    auto timed = [&](const char* what, double bytes_per_call, int calls_per_rep, auto&& fn) {
++        hipEvent_t e0, e1;
++        INK_HCK(hipEventCreate(&e0)); INK_HCK(hipEventCreate(&e1));
++        for (int i = 0; i < calls_per_rep; ++i) fn(i);   // warm-up
++        INK_HCK(hipDeviceSynchronize());
++        float best = 1e30f;
++        for (int rep = 0; rep < 6; ++rep) {
++            INK_HCK(hipEventRecord(e0));
++            for (int i = 0; i < calls_per_rep; ++i) fn(i);
++            INK_HCK(hipEventRecord(e1));
++            INK_HCK(hipEventSynchronize(e1));
++            float ms = 0.0f;
++            INK_HCK(hipEventElapsedTime(&ms, e0, e1));
++            best = std::min(best, ms);
++        }
++        const double us = best * 1000.0 / calls_per_rep;
++        std::printf("[bench q8h] %-34s %7.2f us/call  %6.1f GB/s  (%d calls)\n", what, us, bytes_per_call / (us * 1e-6) / 1e9, calls_per_rep);
++    };
++    const int K = 2304, Kwo = 3072, nm = 24, visits = 48;
++    const int q_dim = 3072, r_dim = 384, kv_dim = 1024, tot_n = 2 * q_dim + r_dim + 2 * kv_dim, n_sink = 24;
++    std::vector<uint8_t> hrand(static_cast<size_t>(tot_n) * (K / 256) * 272);
++    for (auto& b : hrand) b = static_cast<uint8_t>(rng());
++    // keep the fp16 scales finite and small: set every scale's exponent byte to 0x2c..0x30 (about 0.06..0.5)
++    for (size_t sb = 0; sb < hrand.size() / 272; ++sb)
++        for (int j = 0; j < 8; ++j) hrand[sb * 272 + 2 * j + 1] = static_cast<uint8_t>(0x2c + (rng() & 3));
++    std::vector<uint8_t*> wq(nm), wo(nm);
++    std::vector<uint16_t*> wqb(nm), wob(nm);
++    for (int m = 0; m < nm; ++m) {
++        INK_HCK(hipMalloc(&wq[m], hrand.size()));
++        INK_HCK(hipMemcpy(wq[m], hrand.data(), hrand.size(), hipMemcpyHostToDevice));
++        INK_HCK(hipMalloc(&wo[m], static_cast<size_t>(2304) * (Kwo / 256) * 272));
++        INK_HCK(hipMemcpy(wo[m], hrand.data(), static_cast<size_t>(2304) * (Kwo / 256) * 272, hipMemcpyHostToDevice));
++        INK_HCK(hipMalloc(&wqb[m], static_cast<size_t>(tot_n) * K * 2));
++        INK_HCK(hipMemcpy(wqb[m], hrand.data(), static_cast<size_t>(tot_n) * K * 2, hipMemcpyHostToDevice));
++        INK_HCK(hipMalloc(&wob[m], static_cast<size_t>(2304) * Kwo * 2));
++        INK_HCK(hipMemcpy(wob[m], hrand.data(), static_cast<size_t>(2304) * Kwo * 2, hipMemcpyHostToDevice));
++    }
++    std::vector<float> hx(4096);
++    for (auto& v : hx) v = std::uniform_real_distribution<float>(-1, 1)(rng);
++    float* d_x = q8h_dev(hx);
++    std::vector<float> hs(static_cast<size_t>(n_sink) * K, 0.01f);
++    float* d_s = q8h_dev(hs);
++    float *d_q, *d_r, *d_g, *d_k, *d_v, *d_sink, *d_y;
++    INK_HCK(hipMalloc(&d_q, 4 * q_dim)); INK_HCK(hipMalloc(&d_r, 4 * r_dim)); INK_HCK(hipMalloc(&d_g, 4 * q_dim));
++    INK_HCK(hipMalloc(&d_k, 4 * kv_dim)); INK_HCK(hipMalloc(&d_v, 4 * kv_dim)); INK_HCK(hipMalloc(&d_sink, 4 * n_sink));
++    INK_HCK(hipMalloc(&d_y, 4 * 4096));
++    for (int rpw : {1, 2}) {
++        const int n_blk_q = (tot_n + 8 * rpw - 1) / (8 * rpw);
++        char name[96];
++        std::snprintf(name, sizeof(name), "QKVRG q8h rpw=%d (8576x2304)", rpw);
++        timed(name, static_cast<double>(hrand.size()), visits, [&](int i) {
++            if (rpw == 2) k_q8h_gemv1_qkvrg<2><<<n_blk_q + 3, 256>>>(wq[i % nm], d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q);
++            else          k_q8h_gemv1_qkvrg<1><<<n_blk_q + 3, 256>>>(wq[i % nm], d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K, n_blk_q);
++        });
++        std::snprintf(name, sizeof(name), "o-proj q8h rpw=%d (2304x3072)", rpw);
++        timed(name, 2304.0 * (Kwo / 256) * 272, visits, [&](int i) {
++            if (rpw == 2) k_q8h_gemv1<2><<<(2304 + 15) / 16, 256>>>(wo[i % nm], d_x, d_y, 2304, Kwo);
++            else          k_q8h_gemv1<1><<<(2304 + 7) / 8, 256>>>(wo[i % nm], d_x, d_y, 2304, Kwo);
++        });
++    }
++    timed("QKVRG bf16 (8576x2304)", static_cast<double>(tot_n) * K * 2, visits, [&](int i) {
++        k_bf16_gemv1_qkvrg<<<(tot_n + n_sink + 7) / 8, 256>>>(wqb[i % nm], d_x, d_q, d_r, d_g, d_k, d_v, d_s, d_sink, q_dim, r_dim, kv_dim, tot_n, n_sink, K);
++    });
++    timed("o-proj bf16 (2304x3072)", 2304.0 * Kwo * 2, visits, [&](int i) {
++        k_bf16_gemv1_lds<<<(2304 + 7) / 8, 256>>>(wob[i % nm], d_x, nullptr, d_y, 2304, Kwo);
++    });
++    // the BF16 expansion the wide batches (prefill) use, at the size of the QKVRG matrix and the o-projection
++    {
++        uint16_t* d_bf = nullptr;
++        INK_HCK(hipMalloc(&d_bf, static_cast<size_t>(tot_n) * K * 2));
++        timed("q8h -> bf16 expand (8576x2304)", static_cast<double>(hrand.size()) + static_cast<double>(tot_n) * K * 2, visits, [&](int i) { launch_q8h_to_bf16(wq[i % nm], d_bf, tot_n, K, nullptr); });
++        timed("q8h -> bf16 expand (2304x3072)", 2304.0 * (Kwo / 256) * 272 + 2304.0 * Kwo * 2, visits, [&](int i) { launch_q8h_to_bf16(wo[i % nm], d_bf, 2304, Kwo, nullptr); });
++        (void)hipFree(d_bf);
++    }
++    // verify windows: M rows against the same matrices (Q8H kernels against the row-exact BF16 ones)
++    {
++        std::vector<float> hxm(static_cast<size_t>(16) * 3072);
++        for (auto& v : hxm) v = std::uniform_real_distribution<float>(-1, 1)(rng);
++        float* d_xm = q8h_dev(hxm);
++        float* d_ym = nullptr;
++        INK_HCK(hipMalloc(&d_ym, sizeof(float) * 16 * 9000));
++        for (int M : {2, 4, 8, 16}) {
++            char name[96];
++            std::snprintf(name, sizeof(name), "QKVRG q8h M=%d", M);
++            timed(name, static_cast<double>(hrand.size()), visits, [&](int i) { launch_q8h_rows(wq[i % nm], d_xm, d_ym, M, tot_n, K, nullptr); });
++            std::snprintf(name, sizeof(name), "QKVRG bf16 rows-exact M=%d", M);
++            timed(name, static_cast<double>(tot_n) * K * 2, visits, [&](int i) { launch_bf16_rows_exact(wqb[i % nm], d_xm, nullptr, d_ym, M, tot_n, K, strata::hip_uma::AmdGen::Rdna3, nullptr); });
++            std::snprintf(name, sizeof(name), "o-proj q8h M=%d", M);
++            timed(name, 2304.0 * (Kwo / 256) * 272, visits, [&](int i) { launch_q8h_rows(wo[i % nm], d_xm, d_ym, M, 2304, Kwo, nullptr); });
++            std::snprintf(name, sizeof(name), "o-proj bf16 rows-exact M=%d", M);
++            timed(name, 2304.0 * Kwo * 2, visits, [&](int i) { launch_bf16_rows_exact(wob[i % nm], d_xm, nullptr, d_ym, M, 2304, Kwo, strata::hip_uma::AmdGen::Rdna3, nullptr); });
++        }
++        (void)hipFree(d_xm); (void)hipFree(d_ym);
++    }
++    // unembedding: 200058 rows
++    const int V = 200058, D = 2304;
++    uint8_t* d_ue8 = nullptr; uint16_t* d_ue16 = nullptr;
++    const size_t ue8_bytes = static_cast<size_t>(201024) * (D / 256) * 272;
++    INK_HCK(hipMalloc(&d_ue8, ue8_bytes));
++    INK_HCK(hipMemcpy(d_ue8, hrand.data(), hrand.size(), hipMemcpyHostToDevice));
++    INK_HCK(hipMemset(d_ue8 + hrand.size(), 0x20, ue8_bytes - hrand.size()));
++    INK_HCK(hipMalloc(&d_ue16, static_cast<size_t>(201024) * D * 2));
++    INK_HCK(hipMemset(d_ue16, 0x3c, static_cast<size_t>(201024) * D * 2));
++    int32_t* d_want = nullptr; float* d_lg = nullptr;
++    const int32_t zero = 0;
++    INK_HCK(hipMalloc(&d_want, 4)); INK_HCK(hipMemcpy(d_want, &zero, 4, hipMemcpyHostToDevice));
++    INK_HCK(hipMalloc(&d_lg, 4 * 16 * static_cast<size_t>(V)));
++    timed("unembed q8h B=1 (200058x2304)", static_cast<double>(ue8_bytes), 6, [&](int) {
++        k_unembed_softcap<<<dim3((V + 7) / 8, 1), 256>>>(d_ue8, 106, 201024, d_x, d_want, d_lg, 1, V, D, 30.0f);
++    });
++    timed("unembed bf16 B=1 (200058x2304)", static_cast<double>(201024) * D * 2, 6, [&](int) {
++        k_unembed_softcap<<<dim3((V + 7) / 8, 1), 256>>>(reinterpret_cast<const uint8_t*>(d_ue16), 102, 201024, d_x, d_want, d_lg, 1, V, D, 30.0f);
++    });
++    {
++        std::vector<float> hxu(static_cast<size_t>(16) * D);
++        for (auto& v : hxu) v = std::uniform_real_distribution<float>(-1, 1)(rng);
++        float* d_hu = q8h_dev(hxu);
++        std::vector<int32_t> wi(16);
++        for (int i = 0; i < 16; ++i) wi[i] = i;
++        int32_t* d_wi = q8h_dev(wi);
++        float* d_bv = nullptr; int32_t* d_bi = nullptr;
++        INK_HCK(hipMalloc(&d_bv, 4 * 16 * 256)); INK_HCK(hipMalloc(&d_bi, 4 * 16 * 256));
++        for (int B : {4, 8, 16}) {
++            char name[96];
++            std::snprintf(name, sizeof(name), "unembed+softcap q8h n_want=%d", B);
++            timed(name, static_cast<double>(ue8_bytes), 6, [&](int) { k_unembed_softcap<<<dim3((V + 7) / 8, (B + 15) / 16), 256>>>(d_ue8, 106, 201024, d_hu, d_wi, d_lg, B, V, D, 30.0f); });
++            std::snprintf(name, sizeof(name), "unembed+softcap bf16 n_want=%d", B);
++            timed(name, static_cast<double>(201024) * D * 2, 6, [&](int) { k_unembed_softcap<<<dim3((V + 7) / 8, (B + 15) / 16), 256>>>(reinterpret_cast<const uint8_t*>(d_ue16), 102, 201024, d_hu, d_wi, d_lg, B, V, D, 30.0f); });
++        }
++        for (int B : {4, 8, 12}) {
++            char name[96];
++            std::snprintf(name, sizeof(name), "unembed argmax q8h M=%d", B);
++            auto run = [&](const uint8_t* w, int fmt) {
++                if (B == 4) k_unembed_argmax_batch_stage1<4><<<256, 256>>>(w, fmt, 201024, d_hu, nullptr, d_bv, d_bi, B, V, D);
++                else if (B == 8) k_unembed_argmax_batch_stage1<8><<<256, 256>>>(w, fmt, 201024, d_hu, nullptr, d_bv, d_bi, B, V, D);
++                else k_unembed_argmax_batch_stage1<12><<<256, 256>>>(w, fmt, 201024, d_hu, nullptr, d_bv, d_bi, B, V, D);
++            };
++            timed(name, static_cast<double>(ue8_bytes), 6, [&](int) { run(d_ue8, 106); });
++            std::snprintf(name, sizeof(name), "unembed argmax bf16 M=%d", B);
++            timed(name, static_cast<double>(201024) * D * 2, 6, [&](int) { run(reinterpret_cast<const uint8_t*>(d_ue16), 102); });
++        }
++    }
++}
++
+ }  // namespace
+ 
+ int main() {
+@@ -463,6 +906,8 @@ int main() {
+     ok &= test_mx8(gen, is_uma);
+     ok &= test_flash_swa_and_dspark(is_uma);
+     ok &= test_loop_ctrl_up3_swa_race();
++    ok &= test_q8h();
++    if (std::getenv("INK_Q8H_BENCH")) bench_q8h();
+     bench_sf4_bw(gen, is_uma);
+ 
+     std::printf("[ink-hip-test] OVERALL: %s\n", ok ? "PASS" : "FAIL");
+diff --git a/engine/src/inkling2/hip/ink_hip_tree.hip.h b/engine/src/inkling2/hip/ink_hip_tree.hip.h
+index 10cf85c7f..248b267b7 100644
+--- a/engine/src/inkling2/hip/ink_hip_tree.hip.h
++++ b/engine/src/inkling2/hip/ink_hip_tree.hip.h
+@@ -210,6 +210,11 @@ __global__ void __launch_bounds__(256) k5_beam_cand_scores(
+                 }
+             }
+         }
++    } else if (fmt == 106) {
++        const float* xq[kBeamW];
++#pragma unroll
++        for (int w = 0; w < kBeamW; ++w) xq[w] = corr + static_cast<size_t>(w) * D;
++        q8h_row_acc<kBeamW>(unemb_raw + static_cast<size_t>(v) * (D >> 8) * kQ8hSuperBytes, D >> 8, lane, xq, W_active, acc);
+     } else if (fmt == 100) {
+         const float fsc = reinterpret_cast<const float*>(unemb_raw)[v];
+         const int8_t* wr = reinterpret_cast<const int8_t*>(unemb_raw + static_cast<size_t>(vocab_rows) * 4) + static_cast<size_t>(v) * D;
+@@ -1036,6 +1041,23 @@ __global__ void __launch_bounds__(256) k_unembed_argmax_batch_stage1(
+                     }
+                 }
+             }
++#pragma unroll
++            for (int m = 0; m < MT; ++m) {
++                if (m < M) {
++                    const float z = wave32_sum(acc[m]);
++                    if (lane == 0 && (z > best_v[m] || (z == best_v[m] && v < best_i[m]))) {
++                        best_v[m] = z; best_i[m] = v;
++                    }
++                }
++            }
++        }
++    } else if (fmt == 106) {
++        for (int v = blockIdx.x * 8 + wave; v < V; v += stride) {
++            float acc[MT];
++            const float* xq[MT];
++#pragma unroll
++            for (int m = 0; m < MT; ++m) { acc[m] = 0.0f; xq[m] = h_norm + static_cast<size_t>(m) * D; }
++            q8h_row_acc<MT>(unemb_raw + static_cast<size_t>(v) * (D >> 8) * kQ8hSuperBytes, D >> 8, lane, xq, M, acc);
+ #pragma unroll
+             for (int m = 0; m < MT; ++m) {
+                 if (m < M) {
+diff --git a/engine/src/inkling2/ink_backend.h b/engine/src/inkling2/ink_backend.h
+index aad9d9f84..8ff0065d6 100644
+--- a/engine/src/inkling2/ink_backend.h
++++ b/engine/src/inkling2/ink_backend.h
+@@ -294,6 +294,8 @@ std::unique_ptr<InkBackend> make_ep_cuda_backend();
+ #endif
+ #ifdef INKLING_ENABLE_HIP
+ std::unique_ptr<InkBackend> make_hip_backend();
++// true when the GPU is one the Q8H dense path (a GGUF's Q8_0 matrices kept as stored) is measured on: gfx1100
++bool ink_hip_q8h_supported(int gpu_index);
+ #endif
+ #ifdef INKLING_ENABLE_METAL
+ std::unique_ptr<InkBackend> make_metal_backend();
+diff --git a/engine/src/inkling2/ink_gguf_loader.h b/engine/src/inkling2/ink_gguf_loader.h
+index 5982bfb15..08fc21cb1 100644
+--- a/engine/src/inkling2/ink_gguf_loader.h
++++ b/engine/src/inkling2/ink_gguf_loader.h
+@@ -52,6 +52,14 @@ inline bool& compact_trunk_allowed() {
+     return v;
+ }
+ 
++// Set by the HIP front end (ink_main.cpp), as above but for the HIP backend: the dense matrices that the file stores as Q8_0 (the attention
++// matrices, the token embedding, the unembedding) stay Q8_0 in fmt 106 (F_Q8_0H): rows of 272-byte super-blocks, 8 fp16 scales then 256 int8
++// (ink_q8h_pack).  Needs cols % 256 == 0; a matrix that does not qualify is expanded to BF16 as before.
++inline bool& keep_q8_0_dense_h() {
++    static bool v = false;
++    return v;
++}
++
+ // A GGUF file whose routed experts use the GSQ-RCO types (IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_S gate/up, Q2_0 down): about 9.5 GB of experts, which only fit
+ // a 12 GB card when the trunk is compact (host embedding, Q8_0 attention, Q8_ROW unembed) instead of 3.9 GB of BF16.
+ inline bool type_is_rco_only(uint32_t t) noexcept { return t == 16 || t == 17 || t == 19 || t == 21 || t == 22 || t == 42; }
+@@ -598,27 +606,33 @@ struct GgufAdapter {
+             return true;
+         };
+ 
+-        // A dense matrix: a Q8_0 one stays Q8_0 when the CUDA front end asked for it, anything else goes through copy_mat_bf16.
++        // A dense matrix: a Q8_0 one stays Q8_0 when the CUDA or the HIP front end asked for it, anything else goes through copy_mat_bf16.
+         //   frag == false (the embedding table): fmt 104, as stored, row by row: [rows][cols/32] fp16 scales, then [rows][cols] int8.
+         //   frag == true (the attention matrices): fmt 105, in the order the int8 tensor-core GEMM reads (k_ink_gemm_q8f in
+         //   cuda/ink_kernels.cuh): per 16-row tile and 32-wide block 512 bytes, one 16-byte A fragment per lane, then the scales
+         //   [rows/16][cols/32][16] fp16.
++        //   HIP (keep_q8_0_dense_h, both values of frag): fmt 106, rows of cols/256 super-blocks of 272 bytes (ink_q8h_pack).
+         auto copy_mat_dense = [&](const std::string& gguf_name, const std::string& canon_name, int64_t rows, int64_t cols, bool frag) -> bool {
+             // compact trunk (GSQ-RCO files): every attention matrix becomes FMT_Q8ROW, the layout the SQ packs use and the sm_120 kernels are tuned for
+             if (compact_trunk && frag) return copy_mat_q8row(gguf_name, canon_name, rows, rows, cols);
++            // the HIP Q8H layout is for the plain (non-compact) trunk only
++            const bool hip_h = gguf_detail::keep_q8_0_dense_h() && !compact_trunk;
+             const strata::TensorInfo* ti = nullptr;
+-            const uint8_t* ptr = gguf_detail::keep_q8_0_dense() ? tensor_ptr(*model, gguf_name, ti) : nullptr;
+-            if (!ptr || !ti || ti->type != 8 || (cols % 32) != 0 || ((rows * cols) % 256) != 0 || (frag && (rows % 16) != 0)) {
++            const uint8_t* ptr = (gguf_detail::keep_q8_0_dense() || hip_h) ? tensor_ptr(*model, gguf_name, ti) : nullptr;
++            if (!ptr || !ti || ti->type != 8 || (cols % 32) != 0 || ((rows * cols) % 256) != 0 || (!hip_h && frag && (rows % 16) != 0) ||
++                (hip_h && (cols % 256) != 0)) {
+                 return copy_mat_bf16(gguf_name, canon_name, rows, cols);
+             }
+             const size_t nblk = static_cast<size_t>(cols / 32);
+             const size_t nr = static_cast<size_t>(rows);
+-            const size_t nb = nr * nblk * 2 + nr * static_cast<size_t>(cols);
++            const size_t nb = hip_h ? ink_q8h_bytes(nr, static_cast<size_t>(cols)) : nr * nblk * 2 + nr * static_cast<size_t>(cols);
+             size_t off = align64(sec1_arena.size());
+             sec1_arena.resize(off + nb, 0);
+             uint8_t* out0 = sec1_arena.data() + off;
+             const size_t rb = nblk * 34;   // a Q8_0 block: fp16 d, then 32 int8
+-            if (!frag) {
++            if (hip_h) {
++                ink_q8h_pack(ptr, nr, static_cast<size_t>(cols), out0);
++            } else if (!frag) {
+                 uint8_t* sc_out = out0;
+                 uint8_t* q_out = out0 + nr * nblk * 2;
+                 for (size_t r = 0; r < nr; ++r) {
+@@ -633,7 +647,7 @@ struct GgufAdapter {
+             }
+             TInfoT out_ti;
+             out_ti.name = canon_name;
+-            out_ti.fmt = frag ? 105 : 104; // F_Q8_0F / F_Q8_0
++            out_ti.fmt = hip_h ? 106 : (frag ? 105 : 104); // F_Q8_0H / F_Q8_0F / F_Q8_0
+             out_ti.shape = {rows, cols};
+             out_ti.off = off;
+             out_ti.bytes = nb;
+@@ -676,9 +690,10 @@ struct GgufAdapter {
+         const int kv_dim = c.n_kv * c.head_dim;
+ 
+         // the CUDA embedding kernel finds the int8 plane of a Q8_0 table at 201,024 rows (kInkVocabPad, as for Q8_ROW)
++        // (the HIP embedding kernel takes any row count)
+         if (compact_trunk) {
+             // the embedding goes last in Section 1 (below), the runner keeps it in pinned host RAM
+-        } else if (c.vocab_padded == 201024) {
++        } else if (c.vocab_padded == 201024 || gguf_detail::keep_q8_0_dense_h()) {
+             if (!copy_mat_dense("token_embd.weight", "model.llm.embed.weight", c.vocab_padded, D, false)) return false;
+         } else if (!copy_mat_bf16("token_embd.weight", "model.llm.embed.weight", c.vocab_padded, D)) {
+             return false;
+@@ -689,6 +704,9 @@ struct GgufAdapter {
+             const int64_t n_src = std::min<int64_t>(c.vocab_padded, c.vocab_unpadded);
+             const int64_t n_pad = (static_cast<int64_t>(c.vocab_unpadded) + 3) & ~static_cast<int64_t>(3);
+             if (!copy_mat_q8row("output.weight", "model.llm.unembed.weight", n_src, n_pad, D)) return false;
++        } else if (gguf_detail::keep_q8_0_dense_h()) {
++            // the unembedding: Q8_0 stays Q8_0 on HIP (fmt 106: half the bytes of the BF16 copy per token), BF16 everywhere else
++            if (!copy_mat_dense("output.weight", "model.llm.unembed.weight", c.vocab_padded, D, false)) return false;
+         } else if (!copy_mat_bf16("output.weight", "model.llm.unembed.weight", c.vocab_padded, D)) {
+             return false;
+         }
+diff --git a/engine/src/inkling2/ink_main.cpp b/engine/src/inkling2/ink_main.cpp
+index e639fea8c..8cefc9a1c 100644
+--- a/engine/src/inkling2/ink_main.cpp
++++ b/engine/src/inkling2/ink_main.cpp
+@@ -1218,6 +1218,16 @@ int main(int argc, char** argv) {
+         ink2::gguf_detail::compact_trunk_allowed() = true;
+     }
+ #endif
++#ifdef INKLING_ENABLE_HIP
++    // One HIP GPU of the family it is built for (gfx1100): a GGUF's Q8_0 dense matrices (attention, token embedding, unembedding) stay as stored in the
++    // HIP layout (fmt 106, ink_q8h_pack): about half the bytes of the rounded BF16 copy per token, and the file's own weights.
++    // STRATA_INK_Q8_0_DENSE=0 goes back to BF16 (for A/B runs).  Any other GPU (the R9700 and Strix Halo paths read the BF16 copies), several GPUs and the
++    // CPU backend keep BF16.
++    if (!cfg.force_cpu && !mode_info && !mode_export && cfg.bopts.gpus == 1 && cfg.bopts.layer_split.empty()) {
++        const char* q8e = std::getenv("STRATA_INK_Q8_0_DENSE");
++        ink2::gguf_detail::keep_q8_0_dense_h() = !(q8e && q8e[0] == '0') && ink2::ink_hip_q8h_supported(cfg.bopts.gpu_index);
++    }
++#endif
+ 
+     if (mode_info) return cmd_info(info_file, cfg.vision_path, cfg.bopts.dspark_path);
+     if (mode_export) return cmd_export_tokenizer(export_file, export_dir);
+diff --git a/engine/src/inkling2/ink_manifest.h b/engine/src/inkling2/ink_manifest.h
+index 5f507623f..269b83f85 100644
+--- a/engine/src/inkling2/ink_manifest.h
++++ b/engine/src/inkling2/ink_manifest.h
+@@ -36,6 +36,7 @@ enum WFmt : int {
+     F_F32      = 101,
+     F_BF16     = 102,
+     F_F16      = 103,
++    F_Q8_0H    = 106,   // a GGUF Q8_0 dense matrix kept as stored, HIP layout (ink_q8h_pack): the loader makes it, the HIP backend reads it
+ };
+ 
+ inline int fmt_from_str(const std::string& s) {
+@@ -62,6 +63,7 @@ inline const char* fmt_name(int fmt) {
+         case F_BF16: return "BF16";
+         case F_F16: return "F16";
+         case F_Q8ROW: return "Q8_ROW";
++        case F_Q8_0H: return "Q8_0H";
+         case F_S1_25: return "S1_25";
+         case F_S1_5: return "S1_5";
+         case F_S2: return "S2_K";
+diff --git a/engine/src/inkling2/ink_q8f_pack.h b/engine/src/inkling2/ink_q8f_pack.h
+index b2716d9a6..0b23d478a 100644
+--- a/engine/src/inkling2/ink_q8f_pack.h
++++ b/engine/src/inkling2/ink_q8f_pack.h
+@@ -6,6 +6,13 @@
+ //   qpack [rows/16][cols/32][32 lanes][16 B]: lane (g = lane >> 2, t = lane & 3) holds the four A registers of mma.m16n8k32 (s8)
+ //         a0 = row g, k t*4..+3   a1 = row g+8, k t*4..+3   a2 = row g, k 16+t*4..+3   a3 = row g+8, k 16+t*4..+3
+ //   scales [rows/16][cols/32][16] fp16: the block scale of each row of the tile.
++//
++// ink_q8h_pack: the HIP layout (format 106, k_q8h_* in hip/ink_hip_codecs.hip.h).  `cols` % 256 == 0.  A row is cols/256 super-blocks of 272 bytes:
++//   8 fp16 scales (one per 32 weights), then 16 lane chunks of 16 int8: chunk gh * 8 + i (gh = 0..1, i = 0..7), byte 4 p + e (p, e = 0..3), is the
++//   weight 128 gh + 32 p + 4 i + e of the super-block.  A wave32 lane reads its chunk as one aligned 16-byte load and its four scales as one 8-byte
++//   load, and the 8 lanes i = 0..7 read 128 contiguous bytes of the input vector at each p (conflict free in LDS, coalesced in global memory).
++//   The bytes of the file's Q8_0 tensor, only regrouped (34 * 8 = 272 bytes per 256 weights in both layouts).  Rows are self-contained, so a
++//   concatenation of matrices with the same cols is a matrix.
+ #pragma once
+ 
+ #include <cstddef>
+@@ -41,4 +48,27 @@ inline void ink_q8f_pack(const uint8_t* src, size_t rows, size_t cols, uint8_t*
+     }
+ }
+ 
++constexpr size_t kInkQ8hSuperBytes = 272;
++
++inline size_t ink_q8h_bytes(size_t rows, size_t cols) { return rows * (cols / 256) * kInkQ8hSuperBytes; }
++
++inline void ink_q8h_pack(const uint8_t* src, size_t rows, size_t cols, uint8_t* out) {
++    const size_t nsb = cols / 256;
++    const size_t rb = (cols / 32) * 34;
++    for (size_t r = 0; r < rows; ++r) {
++        for (size_t sb = 0; sb < nsb; ++sb) {
++            uint8_t* dst = out + (r * nsb + sb) * kInkQ8hSuperBytes;
++            const uint8_t* blk = src + r * rb + sb * 8 * 34;
++            for (size_t j = 0; j < 8; ++j) std::memcpy(dst + 2 * j, blk + j * 34, 2);   // the 8 scales
++            for (size_t gh = 0; gh < 2; ++gh) {
++                for (size_t i = 0; i < 8; ++i) {
++                    for (size_t p = 0; p < 4; ++p) {   // lane chunk gh * 8 + i, bytes 4 p .. 4 p + 3: block 4 gh + p, weights 4 i .. 4 i + 3
++                        std::memcpy(dst + 16 + (gh * 8 + i) * 16 + p * 4, blk + (gh * 4 + p) * 34 + 2 + i * 4, 4);
++                    }
++                }
++            }
++        }
++    }
++}
++
+ }  // namespace ink2
+diff --git a/terminal/data/settings-register.json b/terminal/data/settings-register.json
+index b4f9de584..b68ad51a7 100644
+--- a/terminal/data/settings-register.json
++++ b/terminal/data/settings-register.json
+@@ -19774,7 +19774,13 @@
+    "reads": [
+     {
+      "file": "engine/src/inkling2/ink_main.cpp",
+-     "line": 1191,
++     "line": 1207,
++     "backend": "cuda-hip",
++     "fn": "getenv"
++    },
++    {
++     "file": "engine/src/inkling2/ink_main.cpp",
++     "line": 1227,
+      "backend": "cuda-hip",
+      "fn": "getenv"
+     }
+@@ -19794,8 +19800,8 @@
+    "last_commit": "c60259fa6a",
+    "last_date": "2026-11-23",
+    "status": "rollback",
+-   "owner": "inkling2/cuda",
+-   "note": "strata-inkling CUDA, one GPU of compute capability 8.6 only (0221 INKSPEED; the int8 GEMM loses at one token on sm_89 and sm_120): a GGUF's Q8_0 dense matrices stay Q8_0 and run on the int8 tensor cores; =0 goes back to BF16 (A/B).",
++   "owner": "inkling2/cuda-hip",
++   "note": "strata-inkling, one GPU. CUDA: compute capability 8.6 only (0221 INKSPEED; the int8 GEMM loses at one token on sm_89 and sm_120): a GGUF's Q8_0 dense matrices stay Q8_0 and run on the int8 tensor cores. HIP: gfx1100 only (RX 7900 XTX/XT, the GPU it is built for; the R9700 and Strix Halo paths read the BF16 copies): the attention matrices, the token embedding and the unembedding stay Q8_0 (fmt 106) and run on int8 GEMV kernels, decode 77 -> 90.5 tok/s with the drafter off on an RX 7900 XTX (UD-Q4_K_XL, v0.2.21). =0 goes back to BF16 (A/B).",
+    "retire_after": "",
+    "retired_in": ""
+   },
+-- 
+2.56.0
+

@@ -1,0 +1,47 @@
+diff --git a/loader.py b/loader.py
+--- a/loader.py
++++ b/loader.py
+@@ -10,7 +10,7 @@
+ from .dequant import is_quantized, dequantize_tensor
+ 
+ IMG_ARCH_LIST = {"flux", "sd1", "sdxl", "sd3", "aura", "hidream", "cosmos", "ltxv", "hyvid", "wan", "lumina2", "qwen_image", "qwen_image21"}
+-TXT_ARCH_LIST = {"t5", "t5encoder", "llama", "qwen2vl", "qwen3", "qwen3vl", "gemma3"}
++TXT_ARCH_LIST = {"t5", "t5encoder", "llama", "qwen2vl", "qwen3", "qwen3vl", "gemma3", "gemma4"}
+ VIS_TYPE_LIST = {"clip-vision", "mmproj"}
+ 
+ def get_orig_shape(reader, tensor_name):
+@@ -466,6 +466,25 @@
+     
+     del reader
+     return torch.ByteTensor(list(spm.SerializeToString()))
++
++def gemma4_comfy_tensors(sd):
++    """
++    firemine: Gemma4 text encoders made by firemine's scripts/gguf-text-encoder.py (LTX-2.5's, with its text
++    projections) keep ComfyUI's own tensor names, so the state dict goes to ComfyUI as it is. Only what the GGUF types
++    change comes back: uint8 data stored as I8 (tokenizer_json, hf_asset__*), and the bf16 tensors (norms, biases,
++    token embeddings, the unused vision and audio towers), which the loader above turned into float32 (1D) or left
++    packed: plain bf16 holds them exactly, as ComfyUI's safetensors path does, and no packed token table is expanded
++    whole at every call. Only the Q8_0 weights stay GGML tensors.
++    """
++    for key, tensor in list(sd.items()):
++        qtype = getattr(tensor, "tensor_type", None)
++        if qtype == gguf.GGMLQuantizationType.I8:
++            sd[key] = tensor.as_subclass(torch.Tensor).view(torch.uint8)
++        elif qtype == gguf.GGMLQuantizationType.BF16:
++            sd[key] = dequantize_tensor(tensor, dtype=torch.bfloat16)
++        elif qtype is None and tensor.dtype == torch.float32:
++            sd[key] = tensor.to(torch.bfloat16)
++    return sd
+ 
+ def gguf_clip_loader(path):
+     sd, extra = gguf_sd_loader(path, is_text_model=True)
+@@ -501,6 +520,8 @@
+         if arch == "qwen2vl":
+             vsd = gguf_mmproj_loader(path)
+             sd.update(vsd)
++    elif arch == "gemma4":
++        sd = gemma4_comfy_tensors(sd)
+     else:
+         pass
+     return sd
