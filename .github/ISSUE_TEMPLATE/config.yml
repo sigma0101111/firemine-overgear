@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: The table of cards
+    url: https://github.com/sigma0101111/firemine-overgear/blob/main/docs/cards.md
+    about: Which Radeon cards were tried, and with what result

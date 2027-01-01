@@ -1,0 +1,41 @@
+name: I tried it on my card
+description: What firemine did on your Radeon, a number or a failure. A report needs no agreement and no signature
+labels: ["card"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. A card that is slow, writes nonsense or does not start is as useful to know as one that works.
+        A report needs **no agreement and no signature**: those are for changes to the code. Its figures may go into the table of cards, `docs/cards.md`, with a link to this page.
+        Everything here is public. **Please remove personal data** from what you paste: your name, home folders (`/home/...`), names of computers, addresses, keys, and what you wrote to a model.
+        A security problem? Do not write it here: see SECURITY.md.
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go?
+      options:
+        - It worked
+        - It worked, but it was slow
+        - It wrote wrong text
+        - It did not start
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The report
+      description: What `scripts/firemine report` prints, whole. If that command did not run, write here your card and its memory, the processor, the RAM, the system and the model file.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you did and what you saw. For wrong text, the question and the answer. For a build or a start that failed, the last lines of what it said (the logs of the engines are in `~/.local/state/firemine/logs`). If all went well, nothing is needed here.
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      options:
+        - label: I removed personal data from everything above
+          required: true
