@@ -44,7 +44,7 @@ Search only `firemine/`, `overgear/`, `tests/`, `scripts/`, `engines/` and `docs
 
 | Path | What it is | Tests (`tests/launcher/` unless another folder is named) |
 |---|---|---|
-| `firemine/cli.py`, `scripts/firemine` | the `firemine` command. `serve` runs the launcher (one per GPU, a lock file). `start`, `stop`, `status`, `bench` and `calibrate` talk to the running launcher over HTTP. `claude` starts Claude Code on a local model | `test_cli.py` |
+| `firemine/cli.py`, `scripts/firemine` | the `firemine` command. `serve` runs the launcher (one per GPU, a lock file). `start`, `stop`, `status`, `bench` and `calibrate` talk to the running launcher over HTTP; `report` needs none. `claude` starts Claude Code on a local model | `test_cli.py` |
 | `scripts/firemine-open`, `scripts/firemine-rescue` | the desktop icon: it opens the page, and starts the launcher first when none answers. When none answers then either, it runs the second one, which takes back overgear's last repairs of `firemine/` (section 3) and imports nothing of the repository | `test_scripts.py`, `test_rescue.py` |
 | `firemine/config.py` | the configuration. Precedence: command line, then `FIREMINE_*` variables, then `~/.config/firemine/config.json`, then `defaults()`. One section per engine | `test_hardware_config.py` |
 | `firemine/registry.py`, `jsonstore.py`, `benchdb.py` | registered models (by explicit path), benchmark records, atomic JSON files with a lock | `test_registry.py` |
@@ -61,6 +61,7 @@ Search only `firemine/`, `overgear/`, `tests/`, `scripts/`, `engines/` and `docs
 | `firemine/proxy.py`, `efforts.py` | the way of a `/v1` request to the engine and back: rewrites, the relayed answer, the hang-up when the client leaves; the effort words that a model's chat template accepts | `test_proxy_system.py`, `test_efforts.py` |
 | `firemine/overgear_link.py` | what overgear does on this PC, read from its files; it never imports overgear | `test_overgear_link.py`, `tests/overgear/test_link.py` |
 | `firemine/calibrate.py`, `bench.py` | calibration (tries every runnable engine, keeps the fastest) and benchmark suites | `test_calibrate.py`, `test_bench.py` |
+| `firemine/report.py` | `firemine report`: what was measured, as a block for a public issue. **Print no text of a record**: a number, a word of a list of this program or the match of a strict pattern, and add the new field to `PrivacyTest` | `test_report.py` |
 | `firemine/opencode.py`, `claudeterm.py` | opencode and Claude Code on a local model: flags, environment, the terminal in the browser | `test_httpd.py`, `test_claude_terminal.py` |
 | `firemine/media.py`, `mediajobs.py`, `workflows/` | picture and clip jobs on ComfyUI and stable-diffusion.cpp | `test_media.py` |
 | `firemine/gui/` | the Control Center page (strict CSP: no inline scripts in `index.html`), the strip of what overgear does (`overgear.js`), and the terminal page (`terminal.html`). Its texts are Italian | `test_gui_pages.py` (runs the scripts under node, in the small browser of `fake_browser.py`), `test_gui.py` |

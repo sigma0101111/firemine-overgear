@@ -3,7 +3,7 @@
 `--tree DIR --out DIR [--tests] [--jobs N]` is what overgear's variants use: the pinned engine source plus a change, built with
 exactly the flags of the pinned build into a directory of its own. A pinned build is made in the folder beside the one in use and takes
 its place by a link (`PlaceBuildTest`; the functions of `scripts/build-place.sh` alone are in test_build_place.py). Each test runs a copy of
-the scripts inside a temporary repository, with fake `git`, `cmake`, `ninja`, `glslc`, `ccache`, `ldd`, `date` and `python` first on PATH
+the scripts inside a temporary repository, with fake `git`, `cmake`, `ninja`, `glslc`, `ccache`, `ldd`, `date`, `c++` and `python` first on PATH
 that append their argv to a log, a fake ROCm, and `HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME` in a temporary directory: nothing is
 fetched, nothing is compiled, and neither the repository's build directories nor ~/.cache/firemine are touched. The fakes answer what the
 scripts ask: `git rev-parse HEAD` prints the pin read from the script (`PlaceBuildTest` runs the real git, on a small upstream of its own),
@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from firemine import build_stamp
-from overgear import trees
+from overgear import mend, trees
 from tests.overgear.test_build_place import files_of, git
 
 REPO = Path(__file__).resolve().parents[2]
@@ -64,6 +64,11 @@ FAKE_LDD = r'''#!/bin/bash
 '''
 FAKE_DATE = r'''#!/bin/bash
 echo "$FAKE_NOW"
+'''
+# A C++ compiler is asked for one thing, where it finds the Vulkan library: it answers with the bare name when there is none (FAKE_NO_VULKAN).
+FAKE_CXX = r'''#!/bin/bash
+[[ "$*" == -print-file-name=libvulkan.so ]] || exit 1
+if [[ -n "${FAKE_NO_VULKAN:-}" ]]; then echo libvulkan.so; else echo /usr/lib/libvulkan.so; fi
 '''
 
 # One program under every other name: it appends [name, *argv] to $FAKE_LOG and answers the few questions the scripts ask. A build starts seven of them, so it starts Python without `site` and does
@@ -186,10 +191,10 @@ class BuildScriptBase(unittest.TestCase):
             os.symlink(REPO / "scripts" / name, self.repo / "scripts" / name)
         self.fakes = self.tmp / "fakes"
         self.fakes.mkdir()
-        for name, program in {"git": FAKE_GIT, "ldd": FAKE_LDD, "date": FAKE_DATE, **dict.fromkeys(("cmake", "ninja", "glslc", "ccache", "python"), FAKE_TOOL)}.items():
+        for name, program in {"git": FAKE_GIT, "ldd": FAKE_LDD, "date": FAKE_DATE, "c++": FAKE_CXX, **dict.fromkeys(("cmake", "ninja", "glslc", "ccache", "python"), FAKE_TOOL)}.items():
             self.fake(name, program)
         self.rocm = self.tmp / "rocm"
-        for package in ("hip", "hipblas", "hipblaslt"):
+        for package in ("hip", "hipblas", "hipblaslt", "rocblas"):
             (self.rocm / "lib" / "cmake" / package).mkdir(parents=True)
         clang = self.rocm / "lib" / "llvm" / "bin" / "clang++"
         clang.parent.mkdir(parents=True)
@@ -216,7 +221,7 @@ class BuildScriptBase(unittest.TestCase):
     def environment(self, script, **extra):
         text = (REPO / "scripts" / script).read_text()
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("XDG_", "FIREMINE_", "GIT_")) and key not in ("PYTHON", "ROCM_PATH", "STRATA_TEST_TARGETS")}
+               if not key.startswith(("XDG_", "FIREMINE_", "GIT_")) and key not in ("PYTHON", "ROCM_PATH", "STRATA_TEST_TARGETS", "VULKAN_SDK")}
         # What a caller may have exported: the scripts' own variables must not be read from the environment.
         env.update(TREE=str(self.tmp / "inherited-tree"), OUT=str(self.tmp / "inherited-out"), JOBS="7", AGAIN="1", BACK="1", ONLY_PYTHON="1", VENV=str(self.tmp / "inherited-venv"))
         env.update(HOME=str(self.tmp / "home"), XDG_CACHE_HOME=str(self.cache), XDG_DATA_HOME=str(self.data),
@@ -384,10 +389,105 @@ class LlamaTreeTest(BuildScriptBase):
                 done = self.run_script(self.SCRIPT, "--backend", "cuda", "--arch", "gfx1100", *options, expect=2)
                 self.assertEqual((done.stderr, self.calls()), ("error: unknown backend: cuda (vulkan or hip)\n", []))
 
-    def test_a_hip_build_with_no_compiler_says_what_is_missing(self):
-        done = self.run_script(self.SCRIPT, "--backend", "hip", "--arch", "gfx1100", expect=1, ROCM_PATH="/nowhere")
-        self.assertIn("error: ROCm clang++ not found under /nowhere (sudo pacman -S rocm-hip-sdk)\n", done.stderr)
-        self.assertEqual(self.calls("cmake"), [])
+    # What a build needs: what the error says of it, and its package on Arch, on Debian and Ubuntu, and on Fedora.
+    NEEDS = {"git": ("git is missing", "git", "git", "git"), "cmake": ("cmake is missing", "cmake", "cmake", "cmake"), "ninja": ("ninja is missing", "ninja", "ninja-build", "ninja-build"),
+             "python3": ("python3 is missing", "python", "python3", "python3"), "c++": ("no C++ compiler", "gcc", "g++", "gcc-c++"), "glslc": ("glslc is missing", "shaderc", "glslc", "glslc")}
+    LIBRARY = ("the Vulkan library (libvulkan.so) is missing", "vulkan-icd-loader", "libvulkan-dev", "vulkan-loader-devel")
+    UNASKED = ("the Vulkan library (libvulkan.so) cannot be looked for with no C++ compiler", *LIBRARY[1:])   # so that one command installs all that a PC with no compiler lacks
+
+    def system_without(self, *programs):
+        """A PATH with the fakes but for these programs, and with nothing else of this PC than what a script runs before it looks for them."""
+        path = Path(tempfile.mkdtemp(dir=self.tmp))
+        for tool in ("bash", "basename", "dirname", "find", "flock", "mkdir", "nproc", "readlink", "realpath", "rm"):
+            (path / tool).symlink_to(shutil.which(tool))
+        for tool in self.NEEDS:
+            if tool not in programs:
+                (path / tool).symlink_to(self.fakes / ("python" if tool == "python3" else tool))
+        return str(path)
+
+    def assert_lacks(self, done, *needs):
+        """The error names each thing that is missing with its package on Arch, in the form that `mend` reads, and then one command for all of them on each other system. Nothing was run."""
+        self.assertEqual(done.stderr, "".join(f"error: {what} (sudo pacman -S {arch})\n" for what, arch, _, _ in needs)
+                         + "  Debian/Ubuntu: sudo apt install %s; Fedora: sudo dnf install %s (only Arch-based systems were tried)\n" % (" ".join(need[2] for need in needs), " ".join(need[3] for need in needs)))
+        self.assertEqual(mend.LACKS.search(done.stderr)[1], needs[0][1])
+        self.assertEqual((done.stdout, self.calls()), ("", []), "it is said before anything is fetched or compiled")
+
+    def test_what_is_missing_is_named_with_its_packages_before_anything_is_fetched(self):
+        for program, need in self.NEEDS.items():
+            with self.subTest(program=program):
+                needs = (need, self.UNASKED) if program == "c++" else (need,)
+                self.assert_lacks(self.run_script(self.SCRIPT, "--backend", "vulkan", expect=1, PATH=self.system_without(program), PYTHON=""), *needs)
+        everything = self.run_script(self.SCRIPT, "--backend", "vulkan", expect=1, PATH=self.system_without(*self.NEEDS), PYTHON="")
+        self.assert_lacks(everything, *self.NEEDS.values(), self.UNASKED)
+        tree = self.run_script(self.SCRIPT, "--backend", "vulkan", "--tree", str(self.tree), "--out", str(self.out), expect=1, PATH=self.system_without("c++"))
+        self.assert_lacks(tree, self.NEEDS["c++"], self.UNASKED)
+        self.assertFalse((self.cache / "firemine" / (self.CHECKOUT + ".a")).exists() or self.out.exists())
+
+    def test_a_compiler_of_another_name_is_one_too(self):
+        for name in ("g++", "clang++"):
+            with self.subTest(name=name):
+                path = self.system_without("c++", "glslc")
+                (Path(path) / name).symlink_to(self.fakes / "c++")
+                self.assert_lacks(self.run_script(self.SCRIPT, "--backend", "vulkan", expect=1, PATH=path), self.NEEDS["glslc"])
+
+    def test_a_vulkan_build_needs_the_library_and_cmake_finds_it(self):
+        """Its folder is another one on each family of systems: the script names none."""
+        self.assert_lacks(self.run_script(self.SCRIPT, "--backend", "vulkan", expect=1, FAKE_NO_VULKAN="1"), self.LIBRARY)
+        self.pinned("vulkan")
+        self.assertEqual([word for call in self.calls("cmake") for word in call if "libvulkan" in word or "Vulkan_LIBRARY" in word], [])
+        self.forget()
+        self.run_script(self.SCRIPT, "--backend", "vulkan", "--again", FAKE_NO_VULKAN="1", VULKAN_SDK=str(self.tmp / "sdk"))  # cmake looks there first, and the compiler does not
+        self.assertEqual(len(self.builds()), 1)
+
+    def test_a_hip_build_needs_nothing_of_vulkan(self):
+        (self.fakes / "glslc").unlink()
+        self.run_script(self.SCRIPT, "--backend", "hip", "--arch", "gfx1100", FAKE_NO_VULKAN="1")
+        self.assertEqual(len(self.builds()), 1)
+
+    def test_a_hip_build_with_no_rocm_says_what_is_missing_before_anything_is_fetched(self):
+        for options in ((), ("--tree", str(self.tree), "--out", str(self.out))):
+            with self.subTest(options=options):
+                done = self.run_script(self.SCRIPT, "--backend", "hip", *options, expect=1, ROCM_PATH="/nowhere")
+                self.assertRegex(done.stderr, r"\Aerror: ROCm clang\+\+ not found under /nowhere \(sudo pacman -S rocm-hip-sdk\)\n  Debian/Ubuntu: .*; Fedora: .*; only Arch-based systems were tried\n\Z")
+                self.assertEqual(mend.LACKS.search(done.stderr)[1], "rocm-hip-sdk")
+                self.assertEqual((done.stdout, self.calls()), ("", []))
+
+    def test_a_rocm_that_has_the_compiler_alone_is_not_enough_for_hip(self):
+        """On Arch ROCm's OpenCL brings the compiler and no HIP. Both backends would then be tried, and the HIP one would fail after the whole Vulkan build and take it down."""
+        for package in ("rocblas", "hipblas", "hip"):   # each time one more is gone, and the first one that is missing is named
+            shutil.rmtree(self.rocm / "lib" / "cmake" / package)
+            with self.subTest(package=package):
+                self.forget()
+                named = self.run_script(self.SCRIPT, "--backend", "hip", "--arch", "gfx1100", expect=1)
+                self.assertTrue(named.stderr.startswith(f"error: ROCm {package} not found under {self.rocm} (sudo pacman -S rocm-hip-sdk)\n"), named.stderr)
+                self.assertEqual(self.calls(), [])
+        done = self.run_script(self.SCRIPT)
+        self.assertTrue(done.stdout.startswith(f"only Vulkan is built: no ROCm hip under {self.rocm}. "), done.stdout)
+        self.assertEqual(len(self.builds()), 1)
+        self.configure(self.MARKERS["vulkan"])
+
+    def test_with_no_backend_named_and_no_rocm_the_vulkan_build_is_made_and_one_line_says_so(self):
+        """A card that only Vulkan can use, or a PC where nobody installed ROCm: no HIP target is asked for, so the run does not need to find a card."""
+        done = self.run_script(self.SCRIPT, ROCM_PATH="/nowhere")
+        [line] = [line for line in done.stdout.splitlines() if "HIP" in line]
+        self.assertEqual(line, done.stdout.splitlines()[0], "before the long work")
+        for words in ("only Vulkan is built", "/nowhere", "sudo pacman -S rocm-hip-sdk", "Debian/Ubuntu: ", "amdrocm-core-dev", "Fedora: ", "only Arch-based systems were tried"):
+            self.assertIn(words, line)
+        self.assertEqual([call for call in self.calls("python") if call[1] == "-c"], [], "the launcher was not asked for the card")
+        self.assertEqual(len(self.builds()), 1)
+        self.configure(self.MARKERS["vulkan"])
+        self.assertTrue((self.repo / self.BUILD / "vulkan" / "bin" / "llama-server").is_file())
+        self.assertEqual(sorted(path.name for path in (self.repo / self.BUILD).iterdir()), ["vulkan", "vulkan.a"])
+        self.assertIn(f"Built: {self.BUILD}/vulkan/bin/llama-server\n", done.stdout)
+        self.assertNotIn("hip/bin", done.stdout)
+
+    def test_with_no_backend_named_and_rocm_there_both_are_built(self):
+        done = self.run_script(self.SCRIPT, "--arch", "gfx1100")
+        self.assertIn("HIP target: gfx1100\n", done.stdout)
+        self.assertNotIn("only Vulkan", done.stdout)
+        for backend in ("vulkan", "hip"):
+            self.configure(self.MARKERS[backend])
+            self.assertTrue((self.repo / self.BUILD / backend / "bin" / "llama-server").is_file())
 
     def arch_calls(self):
         return [index for index, call in enumerate(self.calls()) if call[:3] == ["python", "-m", "firemine.llama_arch"]]
@@ -1805,6 +1905,20 @@ class PlaceBuildTest(BuildScriptBase):
                 self.assertEqual(self.leads(script), ("b", "b"))
                 self.run_script(script, "--arch", "gfx1100", "--backend", "vulkan", "--back")
                 self.assertEqual(self.leads(script), ("a", "a"))
+
+    def test_back_leaves_out_a_hip_build_that_was_never_made(self):
+        """A PC with no ROCm has the Vulkan build alone: the run with no backend named goes back with that one, as it is the one that such a run builds."""
+        for script in LLAMA_SCRIPTS:
+            with self.subTest(script=script):
+                for number in (0, 1):
+                    self.pin(script, number)
+                    self.run_script(script, ROCM_PATH="/nowhere")
+                self.assertEqual(self.leads(script), ("b", "b"))
+                self.pin(script, 0)
+                self.run_script(script, "--back", ROCM_PATH="/nowhere")
+                self.assertEqual(self.leads(script), ("a", "a"))
+                done = self.run_script(script, "--backend", "hip", "--back", expect=1)
+                self.assertIn(f"error: the other build of {BUILD_DIRS[script][:-6]}hip is not there", done.stderr, "one that is named is not left out")
 
     def test_back_of_a_build_that_never_changed_place_does_nothing(self):
         for script in ENGINE_BUILDS:

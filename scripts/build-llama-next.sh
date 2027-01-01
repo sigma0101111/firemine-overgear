@@ -16,7 +16,7 @@
 # in all three scripts (scripts/build-llama-fm.sh is the third), and test_the_three_scripts_share_their_build_structure
 # (tests/launcher/test_llama_arch.py) fails when any other line of code differs.
 #
-#   scripts/build-llama-next.sh                   both backends, those that are not built yet
+#   scripts/build-llama-next.sh                   both backends, those that are not built yet (Vulkan alone where there is no ROCm)
 #   scripts/build-llama-next.sh --backend vulkan  one of: vulkan, hip
 #   scripts/build-llama-next.sh --again           build, whatever is there
 #   scripts/build-llama-next.sh --back            go back to the build of before: no compile, no network
@@ -26,7 +26,8 @@
 #
 # llama.cpp is fetched once at the commit below, and the patches of scripts/llama-next-patches (in name order) are applied to a
 # clean checkout of that commit. The Vulkan backend needs the Vulkan and SPIR-V headers: when the system has none they are fetched into
-# ~/.cache/firemine, so nothing is installed system-wide.
+# ~/.cache/firemine, so nothing is installed system-wide. The programs and the library that a build needs are looked for first: what is missing
+# is named with its packages before anything is fetched.
 #
 # The checkout, ~/.cache/firemine/llama.cpp-next, and each build, build-llama-next/<backend>, are names that lead to one of two folders
 # beside them, <name>.a and <name>.b (scripts/build-place.sh). The script works in the folders that are not in use and the names lead there
@@ -114,15 +115,82 @@ if [[ ! -v TREE ]]; then
     place_begin "$LLAMA" "$(build_name vulkan)" "$(build_name hip)"
     if [[ "$BACK" == 1 ]]; then   # it needs no compiler and no ROCm: a system update may be what broke them
         NAMES=()
-        for backend in "${BACKENDS[@]}"; do NAMES+=("$(build_name "$backend")"); done
+        for backend in "${BACKENDS[@]}"; do   # with no backend named, one that was never built (HIP on a PC with no ROCm) is left out
+            [[ "$BACKEND_OPTIONS" == 0 && -z "$(place_in_use "$(build_name "$backend")")" ]] || NAMES+=("$(build_name "$backend")")
+        done
         place_back "$REPO/scripts/$(basename "$0")" "$PATCHES" "$LLAMA" "${NAMES[@]}"
         exit 0
     fi
 fi
 
-for tool in git cmake ninja; do
-    command -v "$tool" >/dev/null || { echo "error: $tool is missing (sudo pacman -S $tool)" >&2; exit 1; }
-done
+# The HIP compiler under ROCm, as the HIP build finds it: nothing when there is none.
+hip_compiler() {
+    local candidate
+    for candidate in "$ROCM/lib/llvm/bin/clang++" "$ROCM/llvm/bin/clang++"; do
+        [[ ! -x "$candidate" ]] || { echo "$candidate"; return; }
+    done
+}
+
+# The first thing that the HIP build needs under ROCm and that is not there: the compiler, or a package that ggml's HIP backend asks cmake for.
+# The compiler alone is no sign of the others: on Arch ROCm's OpenCL brings it too. Nothing when all are there.
+rocm_lacks() {
+    local package
+    [[ -n "$(hip_compiler)" ]] || { echo clang++; return; }
+    for package in hip hipblas rocblas; do
+        [[ -d "$ROCM/lib/cmake/$package" ]] || { echo "$package"; return; }
+    done
+}
+
+# What a build needs of the system is looked for here, before anything is fetched or compiled. All that is missing is named in one run: a line
+# for each thing with its package on Arch (overgear/mend.py reads these lines), then one command for Debian and Ubuntu and one for Fedora.
+# lacks WHAT ARCH DEBIAN FEDORA: notes one thing that is missing and its three packages.
+DEBIAN=()
+FEDORA=()
+lacks() {
+    echo "error: $1 (sudo pacman -S $2)" >&2
+    DEBIAN+=("$3")
+    FEDORA+=("$4")
+}
+command -v git >/dev/null || lacks "git is missing" git git git
+command -v cmake >/dev/null || lacks "cmake is missing" cmake cmake cmake
+command -v ninja >/dev/null || lacks "ninja is missing" ninja ninja-build ninja-build
+command -v "${PYTHON:-python3}" >/dev/null || lacks "python3 is missing" python python3 python3
+CXX_FOUND="$(command -v c++ || command -v g++ || command -v clang++ || true)"
+[[ -n "$CXX_FOUND" ]] || lacks "no C++ compiler" gcc g++ gcc-c++
+if [[ " ${BACKENDS[*]} " == *" vulkan "* ]]; then
+    command -v glslc >/dev/null || lacks "glslc is missing" shaderc glslc glslc
+    # cmake finds the library by itself, in a folder that is another one on each system. Whether there is one is asked of the compiler, which
+    # answers with a path or with the bare name; it does not know the folder of a Vulkan SDK (VULKAN_SDK), where cmake looks too. With no
+    # compiler the library is named all the same, so that one command installs everything.
+    if [[ -z "${VULKAN_SDK:-}" ]]; then
+        why=""
+        if [[ -z "$CXX_FOUND" ]]; then
+            why="cannot be looked for with no C++ compiler"
+        elif [[ "$("$CXX_FOUND" -print-file-name=libvulkan.so)" != /* ]]; then
+            why="is missing"
+        fi
+        [[ -z "$why" ]] || lacks "the Vulkan library (libvulkan.so) $why" vulkan-icd-loader libvulkan-dev vulkan-loader-devel
+    fi
+fi
+if [[ ${#DEBIAN[@]} -gt 0 ]]; then
+    echo "  Debian/Ubuntu: sudo apt install ${DEBIAN[*]}; Fedora: sudo dnf install ${FEDORA[*]} (only Arch-based systems were tried)" >&2
+    exit 1
+fi
+
+# HIP needs ROCm, and Vulkan does not: with no ROCm a run that names no backend builds Vulkan alone, and one that names HIP ends here.
+LOST="$(rocm_lacks)"
+if [[ " ${BACKENDS[*]} " == *" hip "* && -n "$LOST" ]]; then
+    others="Debian/Ubuntu: AMD's amdrocm-core-dev, see https://rocm.docs.amd.com; Fedora: its rocm-devel goes to folders that this script does not know"
+    others+="; only Arch-based systems were tried"
+    if [[ "$BACKEND_OPTIONS" == 0 ]]; then
+        echo "only Vulkan is built: no ROCm $LOST under $ROCM. For HIP too, sudo pacman -S rocm-hip-sdk and run this again ($others)"
+        BACKENDS=(vulkan)
+    else
+        echo "error: ROCm $LOST not found under $ROCM (sudo pacman -S rocm-hip-sdk)" >&2
+        echo "  $others" >&2
+        exit 1
+    fi
+fi
 
 # The gfx target of the GPU the launcher's configuration names (`gpu` in its config file or FIREMINE_GPU), read
 # with the launcher's own code; a --gpu or --config given to `firemine serve` is not seen here.
@@ -175,7 +243,6 @@ fi
 COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS="$TESTS_OPTION" -DLLAMA_BUILD_EXAMPLES=OFF)
 
 build_vulkan() {
-    command -v glslc >/dev/null || { echo "error: glslc is missing (sudo pacman -S shaderc)" >&2; exit 1; }
     local args=()
     if [[ ! -f /usr/include/vulkan/vulkan.h || ! -f /usr/include/spirv/unified1/spirv.hpp ]]; then
         local sdk="$CACHE/vk-sdk"
@@ -186,28 +253,17 @@ build_vulkan() {
                 -DVULKAN_HEADERS_ENABLE_MODULE=OFF >/dev/null
             cmake --install "$CACHE/$headers/build" >/dev/null
         done
-        args=(-DCMAKE_PREFIX_PATH="$sdk" -DVulkan_INCLUDE_DIR="$sdk/include" -DVulkan_LIBRARY=/usr/lib/libvulkan.so)
+        args=(-DCMAKE_PREFIX_PATH="$sdk" -DVulkan_INCLUDE_DIR="$sdk/include")
     fi
     cmake -S "$SRC" -B "$(build_dir vulkan)" "${COMMON[@]}" -DGGML_VULKAN=ON "${args[@]}" "${LAUNCHERS[@]}"
     # llama-tokenize reads only the vocabulary: it shows how a prompt is cut into tokens, with no GPU
     cmake --build "$(build_dir vulkan)" --target llama-server llama-tokenize "${TEST_TARGETS[@]}" -j"$JOBS"
 }
 
-# The HIP compiler under ROCm, as the HIP build finds it: nothing when there is none.
-hip_compiler() {
-    local candidate
-    for candidate in "$ROCM/lib/llvm/bin/clang++" "$ROCM/llvm/bin/clang++"; do
-        [[ ! -x "$candidate" ]] || { echo "$candidate"; return; }
-    done
-}
-
 build_hip() {
-    local hipcxx
-    hipcxx="$(hip_compiler)"
-    [[ -n "$hipcxx" ]] || { echo "error: ROCm clang++ not found under $ROCM (sudo pacman -S rocm-hip-sdk)" >&2; exit 1; }
     HIP_PLATFORM=amd ROCM_PATH="$ROCM" HIP_PATH="$ROCM" \
         cmake -S "$SRC" -B "$(build_dir hip)" "${COMMON[@]}" -DGGML_HIP=ON -DGPU_TARGETS="$ARCH" \
-        -DCMAKE_HIP_COMPILER="$hipcxx" -DCMAKE_PREFIX_PATH="$ROCM" \
+        -DCMAKE_HIP_COMPILER="$(hip_compiler)" -DCMAKE_PREFIX_PATH="$ROCM" \
         -DCMAKE_HIP_FLAGS="-I$ROCM/include --rocm-path=$ROCM" "${HIP_LAUNCHERS[@]}"
     cmake --build "$(build_dir hip)" --target llama-server "${TEST_TARGETS[@]}" -j"$JOBS"
 }

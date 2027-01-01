@@ -729,8 +729,9 @@ class Supervisor:
                 phase = "loading" if self._ready_at is None else "serving"
                 self._told_to_stop = self._error is None and (proc.returncode in STOP_EXIT_CODES or (proc.returncode == 0 and phase == "serving"))
                 reason = self._error or "%s %s" % (self._engine, exit_reason(self._exit, "while " + phase))
-                tail = [line for line in self._lines if not line.startswith("=== ")][-FAILURE_TAIL_LINES:]
-                self._error = reason + ("\n" + "\n".join(tail) if tail else "")
+                said = [line for line in self._lines if not line.startswith("=== ")]
+                meaning = self._adapter.explain(said)  # of all it said: llama-server writes its usage after an error
+                self._error = "\n".join([reason, *said[-FAILURE_TAIL_LINES:], *([meaning] if meaning else [])])
                 self._set_state("failed")
             self._remove_run_file()
 

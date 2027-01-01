@@ -566,7 +566,7 @@ class IntakeTest(PhasesBase):
         c = Campaign.create(os.path.dirname(self.c.dir), os.path.join(self.work, "gone.gguf"), "Q8_0", CONTEXT, "t5")
         code, out, err = self.cli("intake", c.state["slug"], "--root", self.root)
         self.assertEqual((code, out), (1, ""))
-        self.assertRegex(err, r"^overgear: .*gone.gguf does not exist\n$")
+        self.assertRegex(err, r"^overgear: .*gone.gguf does not exist: the GGUF files in .* are m.gguf\n$")
 
     def test_the_root_option_is_not_in_the_help(self):
         out = io.StringIO()

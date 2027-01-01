@@ -1,13 +1,15 @@
 """Command line: python3 -m firemine <command> (scripts/firemine wraps it).
 
-classify, add, remove, models, matrix and engine-env work on the local files directly; start, stop, status
+classify, add, remove, models, matrix, engine-env and report work on the local files directly; start, stop, status
 and bench talk to the running launcher (`firemine serve`), which owns the engine process.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
+import http.client
 import json
 import os
 import shutil
@@ -18,7 +20,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import __version__, cardroom, classify, config as config_module, engines, hardware, httpd, jsonstore, matrix, opencode
+from . import __version__, cardroom, classify, config as config_module, engines, hardware, httpd, jsonstore, matrix, opencode, report
 from .benchdb import BenchDB
 from .engines.base import DRAFTERS
 from .engines.llama import FLAVOURS, LOAD_MODES
@@ -112,6 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
     measure.add_argument("--no-start", action="store_true", help="leave the GPU free afterwards")
     measure.add_argument("--engine", action="append", choices=sorted(matrix.ENGINES),
                          help="measure only this engine (repeatable)")
+    command("report", "print this PC and what was measured on it as a short block to paste into a public issue (works without `serve`)").add_argument(
+        "id", nargs="?", help="registered model id (default: the model that was measured last)")
     code = command("opencode", "add the registered models to opencode as provider `firemine`")
     code.add_argument("--port", type=int, help="the launcher's port (default 8080)")
     code.add_argument("--file", help="opencode configuration file (default ~/.config/opencode/opencode.json)")
@@ -234,7 +238,7 @@ def cmd_models(app: httpd.App, args) -> int:
         label = (model["quant"] or {}).get("label", "?")
         print("%-40s %-12s %-22s -> %s" % (model["id"], model["arch"] or "?", label, outcome))
     if not models:
-        print("no models registered: firemine add <path>")
+        print("no models registered: scripts/firemine add <path>")
     return 0
 
 
@@ -260,7 +264,28 @@ def cmd_matrix(app: httpd.App, args) -> int:
     return 0
 
 
+def cmd_report(app: httpd.App, args) -> int:
+    """The block goes to the output and every word for its reader to the error output, so that neither a copy of the block nor a pipe has them."""
+    registered = [entry["id"] for entry in app.registry.list() if not (entry.get("descriptor") or {}).get("media")]  # a picture or clip model has no benchmark
+    if args.id and args.id not in registered:
+        raise CliError("no registered language model %r (`scripts/firemine models` lists them)" % args.id)
+    block, measured = report.make(app, args.id)
+    print(block, flush=True)
+    if not measured:
+        print("\nfiremine: nothing measured yet. While `scripts/firemine serve` runs in another terminal:", file=sys.stderr)
+        if not registered:
+            print("  scripts/firemine add FILE", file=sys.stderr)
+        print("  scripts/firemine calibrate %s" % (args.id or (registered[0] if len(registered) == 1 else "ID")), file=sys.stderr)
+    print("firemine: read the block before you send it: it shows the name of the model's file", file=sys.stderr)
+    return 0
+
+
 # ------------------------------------------------------------ commands that need the launcher
+
+def another_port(port: int) -> str:
+    """What to do when another program has the launcher's port: every command reads the variable, so one line in each terminal is enough."""
+    return "`export FIREMINE_PORT=%d` in each terminal" % (port + 10)
+
 
 def call(config: dict, method: str, path: str, body=None, timeout: float = 30):
     """(status, answer) of the launcher; CliError when it refuses, is not there, or says nothing for `timeout` seconds."""
@@ -272,16 +297,26 @@ def call(config: dict, method: str, path: str, body=None, timeout: float = 30):
                                      headers={"Content-Type": "application/json"})
     if config.get("api_key"):
         request.add_header("Authorization", "Bearer " + config["api_key"])
+    foreign = CliError("port %d answers, but not as firemine's launcher: another program is there. Start `scripts/firemine serve` on another port, with %s"
+                       % (config["port"], another_port(config["port"])))
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read()
             return response.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as error:
-        payload = json.loads(error.read() or b"{}")
-        raise CliError("%s (%s)" % (payload.get("error", {}).get("message", error.reason),
-                                    payload.get("error", {}).get("code", error.code))) from None
+        try:
+            with error:
+                refusal = json.loads(error.read())["error"]
+            message, code = refusal["message"], refusal["code"]
+        except (ValueError, LookupError, TypeError):
+            raise foreign from None
+        if not isinstance(code, str):  # llama-server, whose own port is 8080 too, puts the number of the HTTP status there
+            raise foreign from None
+        raise CliError("%s (%s)" % (message, code)) from None
+    except (ValueError, http.client.HTTPException):
+        raise foreign from None
     except (urllib.error.URLError, OSError) as error:
-        raise CliError("the launcher is not answering on port %d (%s): start it with `firemine serve`"
+        raise CliError("the launcher is not answering on port %d (%s): start it with `scripts/firemine serve` in another terminal"
                        % (config["port"], getattr(error, "reason", error))) from None
 
 
@@ -374,6 +409,8 @@ def cmd_calibrate(config: dict, args) -> int:
     if job["state"] != "done":
         raise CliError("calibration failed: %s" % job.get("error"))
     print("fastest: %s" % (job["choice"] or "no engine ran"))
+    if not job["choice"]:  # an engine that failed is not tried again until it is asked for
+        print("  the engines' own words: %s\n  to try again: scripts/firemine calibrate %s --force" % (os.path.join(config["state_dir"], "logs"), args.id))
     return 0 if job["choice"] else 1
 
 
@@ -486,7 +523,12 @@ def cmd_serve(config: dict, args, recovered: list) -> int:
         server = None
         try:
             # bound before the queue is taken up: a launcher that cannot have its port starts no job's load before it exits
-            server = httpd.make_server(app, config["host"], config["port"], quiet=not args.verbose)
+            try:
+                server = httpd.make_server(app, config["host"], config["port"], quiet=not args.verbose)
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                raise CliError("another program uses port %d: give firemine another one with %s, and start it again" % (config["port"], another_port(config["port"]))) from None
             app.recovered = recovered
             for path in (config["config_file"], *data):
                 # one that was edited by hand is the good one now that the launcher has started from it. Under its lock: a program
@@ -519,7 +561,7 @@ def cmd_serve(config: dict, args, recovered: list) -> int:
 # ------------------------------------------------------------ main
 
 LOCAL = {"classify": cmd_classify, "add": cmd_add, "remove": cmd_remove, "models": cmd_models, "matrix": cmd_matrix,
-         "engine-env": cmd_engine_env, "opencode": cmd_opencode}
+         "engine-env": cmd_engine_env, "opencode": cmd_opencode, "report": cmd_report}
 REMOTE = {"start": cmd_start, "bench": cmd_bench, "calibrate": cmd_calibrate, "claude": cmd_claude}
 
 

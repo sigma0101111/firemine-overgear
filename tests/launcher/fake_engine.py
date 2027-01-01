@@ -8,7 +8,7 @@ headers at /v1/echo; a POST to /v1/echo or to /v1/messages answers with the JSON
 stream stops after its first chunk: a test that removes it decides how long a request lasts. `GET /pace` answers the tokens a second that
 the delay of the chunks makes ({"tok_s": 50.0} for 0.02 s), which a busy machine does not change.
 
-An engine that crashes prints a line and ends with exit code 3, or by the signal of --fake-signal: --fake-die-after-s so many seconds after its
+An engine that crashes prints a line (`simulated engine crash`, or the text of --fake-last-words) and ends with exit code 3, or by the signal of --fake-signal: --fake-die-after-s so many seconds after its
 start, for a crash while it loads; --fake-die-at-chunk once it has sent so many chunks, counted over all its streams, for a crash in the
 middle of a request, which no count of seconds promises (a loaded machine may take them all to start it).
 
@@ -35,6 +35,7 @@ def parse():
     parser.add_argument("--fake-die-after-s", type=float, default=None)
     parser.add_argument("--fake-die-at-chunk", type=int, default=None)
     parser.add_argument("--fake-signal", default=None)  # die by this signal (SIGSEGV) instead of exit code 3
+    parser.add_argument("--fake-last-words", default="simulated engine crash")
     parser.add_argument("--fake-ignore-term", action="store_true")
     parser.add_argument("--fake-child-pid-file", default=None)
     parser.add_argument("--fake-chunks", type=int, default=5)
@@ -150,7 +151,7 @@ def die_later(seconds):
 
 
 def die():
-    print("fatal: simulated engine crash", flush=True)
+    print("fatal: " + ARGS.fake_last_words, flush=True)
     if ARGS.fake_signal:  # Python leaves SIGSEGV and SIGABRT at their default action: the process dies by them
         os.kill(os.getpid(), signal.Signals[ARGS.fake_signal])
         time.sleep(5)

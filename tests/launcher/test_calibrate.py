@@ -1,10 +1,51 @@
-"""The calibration of a start that the caller gives (`start` of `POST /api/calibrate` as an object): overgear's `adopt` measures the start that it is about to write in the registry, and until it is written nothing of that
+"""What a calibration says when no engine ran, and the calibration of a start that the caller gives (`start` of `POST /api/calibrate` as an object): overgear's `adopt` measures the start that it is about to write in the registry, and until it is written nothing of that
 calibration is the model's own. The calibrations of a model's own start are in test_llama.py and test_strata_q4.py, the route's in test_httpd.py."""
 
 from firemine import httpd
 
 from . import fixtures, helpers
 from .test_llama import AppCase
+
+
+class NoEngineRanTest(AppCase):
+    """A PC that built llama-vulkan alone and has no Vulkan driver for its card. The HIP engine, not built, is what the matrix would then name as its choice."""
+    NO_DEVICE = """error while handling argument "--device": invalid device: Vulkan0
+
+usage:
+-dev,  --device <dev1,dev2,..>          comma-separated list of devices to use for offloading (none = don t
+                                        offload)
+                                        use --list-devices to see a list of available devices
+                                        (env: LLAMA_ARG_DEVICE)
+
+
+to show complete usage, run with -h"""  # llama-server's own words, but for an apostrophe
+
+    def setUp(self):
+        super().setUp()
+        self.app.adapters["llama-vulkan"] = helpers.llama_adapter(self.dir, "--fake-load-s", "30", "--fake-die-after-s", "0.2", "--fake-last-words", self.NO_DEVICE)
+        self.app.adapters["llama-hip"] = httpd.engines_module.LlamaAdapter("llama-hip", "")
+
+    def test_the_reason_is_the_engine_that_failed_and_not_the_one_that_is_not_built(self):
+        self.app.calibrate(self.model, True, False)
+        job = self.finished()
+        self.assertEqual((job["state"], job["error"], job["choice"]), ("done", None, None), job)
+        [step] = job["engines"]
+        self.assertEqual((step["engine"], step["state"]), ("llama-vulkan", "failed"))
+        self.assertTrue(step["error"].startswith("llama-vulkan exited with code 3 while loading; no Vulkan driver"), step["error"])
+        self.assertIn("vulkan-radeon", step["error"])
+        self.assertIn("mesa-vulkan-drivers", step["error"])
+
+    def test_a_start_says_it_too(self):
+        """The launcher would start the engine that is not built: why the one that is there cannot run comes first."""
+        self.app.calibrate(self.model, False, False)
+        self.finished()
+        with self.assertRaises(httpd.ApiError) as raised:
+            self.app.start_engine(self.model, None, {})
+        self.assertEqual(raised.exception.code, "engine_not_runnable")
+        self.assertRegex(raised.exception.message, "^no engine can run [^ ]+ now: llama-vulkan did not run when the launcher measured it: .*no Vulkan driver.*; llama-hip is not built")
+        with self.assertRaises(httpd.ApiError) as raised:  # an engine that was asked for is refused for what it lacks
+            self.app.start_engine(self.model, "llama-hip", {})
+        self.assertRegex(raised.exception.message, "^llama-hip cannot run [^ ]+: llama-hip is not built")
 
 
 class GivenStartTest(AppCase):

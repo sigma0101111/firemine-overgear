@@ -428,6 +428,7 @@ class App:
         app = self if patch is None else self._patched(engine, patch)
         if decision is None or app is not self:
             decision = app.decide(entry["descriptor"], hardware)
+        chosen = engine is None
         engine = engine or decision["choice"]
         if engine is None:
             raise ApiError(400, "no_eligible_engine", decision["reason"]["message"],
@@ -451,7 +452,10 @@ class App:
             blocking = ("engine_not_built", "engine_broken", "strata_pack_missing", "strata_q4_not_prepared")
             problems = [g["message"] for g in row["gates"] if not g["ok"]] + \
                        [w["message"] for w in row["warnings"] if w["code"] in blocking]
-            raise ApiError(400, "engine_not_runnable", "%s cannot run %s: %s" % (engine, entry["id"], "; ".join(problems)),
+            failed = ["%s %s" % (name, g["message"]) for name, other in decision["engines"].items() for g in other["gates"] if g["code"] == "calibration" and not g["ok"]] if chosen else []
+            # nobody asked for this engine: it is the one that is left when those that are built did not run, and why they did not comes first
+            who = "no engine can run %s now" % entry["id"] if failed else "%s cannot run %s" % (engine, entry["id"])
+            raise ApiError(400, "engine_not_runnable", "%s: %s" % (who, "; ".join(failed + problems)),
                            engine=engine, resource=_lacking(row), problem=app.engine_problems().get(engine))
         limited = [w for w in row["warnings"] if w["code"] == "context_limited"]  # llama.cpp and strata-q4 make their row for it
         if requested and limited:
@@ -1316,7 +1320,7 @@ class App:
         root = self.config["repo_root"]
         adapter = self.adapters.get(engine)
         binary = getattr(adapter, "exe", None) or getattr(adapter, "server_bin", None)
-        return {"rocm_version": hardware.get("rocm_version"), "python": platform.python_version(),
+        return {"rocm_version": hardware.get("rocm_version"), "mesa_version": hardware_module.mesa_version(self.root), "python": platform.python_version(),
                 "kernel": platform.release(), "firemine_commit": _git(root, "rev-parse", "HEAD"),
                 "firemine_dirty": _git(root, "status", "--porcelain", "--untracked-files=no") not in (None, ""),
                 "engine_binary": _file_facts(binary)}
@@ -1333,9 +1337,9 @@ def project_address(root: str) -> str | None:
 
 
 def _git(root: str, *args: str):
-    """A git command's output in the repository, or None when git or the repository is missing."""
+    """A git command's output in the repository, or None when git or the repository is missing. A folder above `root` that is a repository of its own is not asked: its commits are not ours."""
     try:
-        out = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=5)
+        out = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True, timeout=5, env={**os.environ, "GIT_CEILING_DIRECTORIES": os.path.dirname(root)})
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() if out.returncode == 0 else None

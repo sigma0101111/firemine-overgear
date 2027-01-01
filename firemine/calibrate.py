@@ -63,11 +63,12 @@ class ModelRecords:
         wanted = {"model_id": model_id, "engine": engine, "hardware_key": hardware_key, "suite": suite}
         for record in self._benchdb.records():  # the newest first
             if all(record.get(key) == value for key, value in wanted.items()) \
-                    and benchdb_module._decode_median(record) is not None and self._own(record):
+                    and benchdb_module._decode_median(record) is not None and self.own(record):
                 return record
         return None
 
-    def _own(self, record: dict) -> bool:
+    def own(self, record: dict) -> bool:
+        """Whether `record` is of a start that the model has now."""
         given = (record.get("launch") or {}).get("start")
         if given is None:
             return True
@@ -90,10 +91,13 @@ class Calibrator:
     def _key(model_id: str, hardware_key: str) -> str:
         return "%s\n%s" % (model_id, hardware_key)
 
+    def failed(self, model_id: str, hardware_key: str) -> dict:
+        """engine -> {"error", "at"}: why it did not run, and when, for this model on this machine."""
+        return self._store.read()["failures"].get(self._key(model_id, hardware_key), {})
+
     def failures(self, model_id: str, hardware_key: str) -> dict:
-        """engine -> why it did not run, for this model on this machine."""
-        recorded = self._store.read()["failures"].get(self._key(model_id, hardware_key), {})
-        return {engine: entry["error"] for engine, entry in recorded.items()}
+        """engine -> why it did not run."""
+        return {engine: entry["error"] for engine, entry in self.failed(model_id, hardware_key).items()}
 
     def _record_failure(self, key: str, engine: str, error: str) -> None:
         with self._store.update() as data:
@@ -195,9 +199,12 @@ class Calibrator:
                 self._finish(state="failed", error="stopped before every engine was measured")
                 return
             decision = app.decide(app.registry.get(model_id)["descriptor"], app.decision_hardware(), start=start)
-            if self.job()["then_start"] and decision["choice"]:
+            choice = decision["choice"]
+            if choice and not decision["engines"][choice]["runnable"]:  # the matrix names an engine that is not built when none that is ran
+                choice = None
+            if self.job()["then_start"] and choice:
                 app.start_engine(model_id, None, {})
-            self._finish(state="done", choice=decision["choice"])
+            self._finish(state="done", choice=choice)
         except Exception as error:  # reported through the job; the thread never dies silently
             self._finish(state="failed", error=str(error))
 

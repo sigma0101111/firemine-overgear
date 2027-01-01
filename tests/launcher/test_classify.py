@@ -314,6 +314,9 @@ class GgufClassifyTest(TempDirTest):
             with self.subTest(header, path=os.path.basename(path)):
                 self.assertEqual(modelname.model_name(header, path), called)
         self.assertEqual(modelname.model_name(None, "/m/Q8_0.gguf"), "Q8_0.gguf")  # nothing is left of a name that is only a quantization: the file's name as it is
+        for name, word in (("Gemma-4-E4B-Q8_0.gguf", "Q8_0"), ("m-UD-Q4_K_XL-00001-of-00002.gguf", "UD-Q4_K_XL"), ("n-MXFP4_MOE-00001-of-00002.gguf", "MXFP4_MOE"), ("n-MXFP4.gguf", "MXFP4"), ("m.gguf", None)):
+            with self.subTest(name):
+                self.assertEqual(modelname.quant_word(name), word)
 
     def test_experts_with_no_gate_matrix_have_their_up_type_in_the_gate_up_place(self):
         d = classify.classify(fixtures.nemochonk_gguf(self.dir))
@@ -456,6 +459,21 @@ class GgufClassifyTest(TempDirTest):
             stream.write("hello world")
         self.assertRejected(path, "unknown_format")
         self.assertRejected(os.path.join(self.dir, "absent.gguf"), "path_not_found")
+
+    def test_a_wrong_path_is_told_with_what_is_there(self):
+        """The name in the document and the name of the file that was downloaded are easily two: the message shows what the folder has."""
+        def said(*path):
+            with self.assertRaises(classify.Rejection) as raised:
+                classify.classify(os.path.join(self.dir, *path))
+            return raised.exception.message
+        absent = os.path.join(self.dir, "absent.gguf")
+        self.assertEqual(said("absent.gguf"), "%s does not exist: there is no GGUF file in %s" % (absent, os.path.realpath(self.dir)))
+        for number in range(7):
+            open(os.path.join(self.dir, "m%d.gguf" % number), "w").close()
+        open(os.path.join(self.dir, "notes.txt"), "w").close()
+        self.assertEqual(said("absent.gguf"), "%s does not exist: the GGUF files in %s are m0.gguf, m1.gguf, m2.gguf, m3.gguf, m4.gguf and 2 more" % (absent, os.path.realpath(self.dir)))
+        self.assertEqual(said("modles", "m0.gguf"), "%s does not exist: there is no folder %s" % (
+            os.path.join(self.dir, "modles", "m0.gguf"), os.path.join(os.path.realpath(self.dir), "modles")))
 
 
 class PackTest(TempDirTest):

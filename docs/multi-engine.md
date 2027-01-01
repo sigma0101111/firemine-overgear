@@ -30,6 +30,7 @@ scripts/firemine start <id> --wait            # needs `serve` running
 scripts/firemine bench --suite quick          # benchmark the running engine
 scripts/firemine stop
 scripts/firemine calibrate <id>               # measure every engine once, start the fastest
+scripts/firemine report                       # this PC and its speeds, to paste into a public issue; works without `serve`
 scripts/firemine opencode                     # list the registered models in opencode
 ```
 
@@ -63,6 +64,25 @@ apply no patch. The llama.cpp scripts need exactly one `--backend` with it. `--t
 `gdn_parity qsa_parity gr_parity native_expert_parity`). With `ccache` installed the script writes what each compile found
 into `<out>/ccache.log`. A built directory cannot be moved: its programs name it as the path of their libraries.
 
+### What a llama.cpp build needs
+
+The three llama.cpp scripts look for what a build needs before they fetch or compile anything, a `--tree` build too. First come the programs and the Vulkan library: one run names all that
+are missing, with their packages, and stops. ROCm is looked for when those are there. Only Arch-based systems were tried; the other names were read in the package lists of Debian, Ubuntu and
+Fedora, and on AMD's pages, on 2027-01-01.
+
+| For | Arch | Debian, Ubuntu | Fedora |
+|---|---|---|---|
+| every build: git, cmake, ninja, Python, a C++ compiler (`c++`, `g++` or `clang++`) | `git cmake ninja python gcc` | `git cmake ninja-build python3 g++` | `git cmake ninja-build python3 gcc-c++` |
+| Vulkan: `glslc` and the Vulkan library (`libvulkan.so`) | `shaderc vulkan-icd-loader` | `glslc libvulkan-dev` (Ubuntu has `glslc` from 24.04 on) | `glslc vulkan-loader-devel` |
+| Vulkan, optional: the Vulkan and SPIR-V headers. With one of them missing, both are fetched into `~/.cache/firemine` | `vulkan-headers spirv-headers` | `libvulkan-dev spirv-headers` | `vulkan-headers spirv-headers-devel` |
+| HIP: ROCm under `ROCM_PATH` (default `/opt/rocm`), with its compiler at `lib/llvm/bin/clang++` or `llvm/bin/clang++` and with `hip`, `hipblas` and `rocblas` in `lib/cmake` | `rocm-hip-sdk` | AMD's own `amdrocm-core-dev`, whose name ends with the version ([AMD's pages](https://rocm.docs.amd.com)); `amdrocm` alone has no compiler | not known: Fedora's `rocm-devel` has its compiler in a folder where the scripts do not look |
+
+- **Vulkan needs no ROCm.** A run that names no backend on a PC where ROCm, or a part of it that HIP needs, is missing builds Vulkan alone. Its first line says so, and what to install for
+  HIP. It asks for no HIP target, so it does not look for the card either. A part can be missing where ROCm is installed: on Arch ROCm's OpenCL brings the compiler and no HIP.
+- **`--backend hip` with no such ROCm is an error**, before anything is fetched.
+- **The Vulkan library is found by cmake**, wherever the system keeps it. The script only asks the compiler whether there is one (`-print-file-name`), and leaves that to cmake when
+  `VULKAN_SDK` is set.
+
 ### The two folders of an engine
 
 The six scripts that build a language engine never write into the engine in use. Each build and each checkout is a name: a
@@ -74,9 +94,9 @@ together take about 3.7 GB. ComfyUI and stable-diffusion.cpp have one folder eac
 
 | Run | What it does |
 |---|---|
-| no option | Builds what is not built yet. A build is there when its [stamp](#the-build-stamp) has the pin, the patches and the script of now, no file of its folder is newer than the stamp, and its programs find their libraries. When everything is there the script says so and compiles nothing |
+| no option | Builds what is not built yet (llama.cpp: both backends, or [Vulkan alone](#what-a-llamacpp-build-needs) where there is no ROCm). A build is there when its [stamp](#the-build-stamp) has the pin, the patches and the script of now, no file of its folder is newer than the stamp, and its programs find their libraries. When everything is there the script says so and compiles nothing |
 | `--again` | Builds, whatever is there |
-| `--back` | Leads the names back to the folders of before, when those are of the `PIN=` line and the patches that the repository has now, and a second `--back` to the newer one again. It fetches and compiles nothing. When the one in use is of another pin no name changes, and the script ends with an error that says which. `scripts/overgear bump undo` puts the old line and the old patches back and then runs this |
+| `--back` | Leads the names back to the folders of before, when those are of the `PIN=` line and the patches that the repository has now, and a second `--back` to the newer one again. It fetches and compiles nothing. When the one in use is of another pin no name changes, and the script ends with an error that says which. `scripts/overgear bump undo` puts the old line and the old patches back and then runs this. With no `--backend`, a backend of llama.cpp that was never built is left out |
 | `--python` | Only `build-strata.sh` and `build-strata-q4.sh`: makes the Python environment anew, for the checkout in use, and nothing else. It is for a system whose update brought another Python. It needs the network, but no compiler and no ROCm |
 
 `--again`, `--back` and `--python` do not go with each other, nor with `--tree`. Rules that hold for every run:
@@ -128,7 +148,7 @@ is kept as one. `FIREMINE_NOTICES=off` turns notices off for a process and its c
 | Key | Default | Environment | Meaning |
 |---|---|---|---|
 | `host` | `127.0.0.1` | `FIREMINE_HOST` | bind address; anything but loopback requires an API key |
-| `port` | `8080` | `FIREMINE_PORT` | launcher port |
+| `port` | `8080` | `FIREMINE_PORT` | launcher port. llama-server's own is 8080 too: when another program has it `serve` ends and says so, and `export FIREMINE_PORT=8090` in each terminal gives every command another one |
 | `api_key` / `api_key_file` | none | `FIREMINE_API_KEY` / `FIREMINE_API_KEY_FILE` | key for `/api/*` and `/v1/*` |
 | `allowed_hosts` | `[]` | `FIREMINE_ALLOWED_HOSTS` | extra `Host` names accepted (comma list) |
 | `data_dir`, `state_dir` | as above | `FIREMINE_DATA_DIR`, `FIREMINE_STATE_DIR` | |
@@ -1252,8 +1272,25 @@ at temperature 0. While a suite runs, the proxy answers `/v1/*` with 409 `bench_
 
 TTFT is from the request to the first token. Decode speed is (completion tokens - 1) / (last token time - first token time).
 Each workload reports n, median, p10, p90, min, max and mean. A record holds the model, the launch command, the hardware, the
-toolchain, every run and every exception. A run whose answer was cut is an exception, and a suite without a full first workload
-is not stored. Compare records only with the same suite, hardware key and build.
+toolchain (the versions of ROCm, of Mesa's Vulkan driver, of the kernel and of Python), every run and every exception. A run whose
+answer was cut is an exception, and a suite without a full first workload is not stored. Compare records only with the same suite, hardware key and build.
+
+### A report to paste
+
+`scripts/firemine report [ID]` prints what was measured as a short block of Markdown for a public issue (`firemine/report.py`). It needs no running launcher. `ID` is a registered model; without
+it the block is about the model that was measured last. The tested and the untested cards are in [cards.md](cards.md).
+
+- **What it reads.** `bench` and `calibrate` both put their record in `bench.json`, so either is enough. A start alone is not: when only one engine can run a model, as on a PC that has built
+  `llama-vulkan` and nothing else, there is no choice to make and a start measures nothing ([Calibration](#calibration)).
+- **The machine**: the card's name from libdrm's list (`/usr/share/libdrm/amdgpu.ids`), its gfx target and memory, the processor, the RAM, the distribution, the kernel, Mesa, ROCm (or `none`), and the
+  commit of firemine with `changed` when a file of the repository was changed. Kernel, drivers and commit are those of the measurement, not of today; `unknown` stands for what its record does not have.
+- **The model**: the name of its file without the folder, its size and its quantization.
+- **The figures**: a row for each engine and workload with the median, the worst run and the number of runs. Only the newest record of each engine and suite counts, and only if it was taken with this card
+  and RAM and with the versions that the block names. Then the runs that failed and the engines that did not run, by the kind of the error; an engine that failed after its figures were taken has both.
+- **Without a measurement** it prints the machine, and on the error output the commands that measure.
+
+Nothing else comes out: no text of a record is copied, so no path, name of a user or computer, serial number, address or key. The name of the model's file is shown as it is, and the last
+line, on the error output, asks you to read the block before you send it.
 
 ## Tests
 
@@ -1263,7 +1300,9 @@ python3 -m unittest discover -s tests/launcher -t .
 
 The tests need no GPU: synthetic GGUF files, a fake sysfs tree and a fake engine (`tests/launcher/fake_engine.py`) that loads
 like llama-server or like Strata, crashes or ignores SIGTERM on request. `tests/launcher/test_gui_pages.py` runs the pages
-under node and is skipped without it. Every wait is a deadline scaled by `FIREMINE_TEST_PATIENCE` (6).
+under node and is skipped without it. `tests/launcher/test_report.py` gives `firemine report` records with home folders, a computer's
+name, keys and addresses in the place of every text, and none of them may come out. Every wait is a deadline scaled by
+`FIREMINE_TEST_PATIENCE` (6).
 
 ## Limits
 

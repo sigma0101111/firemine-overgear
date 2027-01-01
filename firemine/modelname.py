@@ -28,6 +28,15 @@ def stem(name: str) -> str:
     return QUANT_WORD.sub(" ", _MOE_TAIL.sub("", text))
 
 
+def quant_word(name: str) -> str | None:
+    """The quantization word of a model file's name as it is written there (`MXFP4_MOE` whole); None for a name without one."""
+    found = QUANT_WORD.search(name)
+    if not found:
+        return None
+    tail = _MOE_TAIL.match(name, found.end())
+    return found.group(1) + (tail.group(0) if tail else "")
+
+
 def joined(text: str) -> str:
     """The words of `text` (split at spaces) without the `-`, `_` and `.` at their ends, joined by one space."""
     return " ".join(word for word in (word.strip("-_.") for word in text.split()) if word)

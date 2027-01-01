@@ -69,6 +69,10 @@ class EngineAdapter:
     def is_ready(self, port: int, timeout: float = 1.0) -> bool:
         raise NotImplementedError
 
+    def explain(self, lines: list) -> str | None:
+        """What the lines of an engine that did not run mean for the person at this PC, and what to do; None when they say nothing that is known here."""
+        return None
+
     def describe(self) -> dict:
         return {"name": self.name, "built": self.is_built()}
 

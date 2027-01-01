@@ -44,6 +44,24 @@ class HardwareProbeTest(unittest.TestCase):
         self.assertEqual(probe["cpu"], {"model": "AMD Ryzen 9 Test", "threads": 2})
         self.assertEqual(probe["rocm_version"], "6.4.1-120")
 
+    def test_the_names_and_versions_that_the_packages_of_the_system_say(self):
+        root = fixtures.fake_sysfs(self.root)
+        [card] = hardware.gpus(root)
+        self.assertEqual(hardware.product_name(card, root), "AMD Radeon AI PRO R9700")
+        fixtures._write(root, "sys/class/drm/card0/device/revision", "0xc8\n")  # the revision tells the cards of one chip apart: no row of the list, no name
+        self.assertIsNone(hardware.product_name(card, root))
+        self.assertEqual(hardware.mesa_version(root), "26.2.4-arch3.1")
+        self.assertEqual(hardware.distribution(root), "Test Linux 42")
+        fixtures._write(root, "etc/os-release", "NAME=Plain\n")
+        self.assertEqual(hardware.distribution(root), "Plain")
+        for folder in ("usr/lib64", "usr/lib/x86_64-linux-gnu"):  # Fedora's place, Debian's
+            other = os.path.join(self.root, "other", folder)
+            fixtures._write(other, "libvulkan_radeon.so", "Mesa 25.0.7-2\0")
+            self.assertEqual(hardware.mesa_version(other[:-len(folder)]), "25.0.7-2")
+            os.remove(os.path.join(other, "libvulkan_radeon.so"))
+        nothing = os.path.join(self.root, "nothing")
+        self.assertEqual([hardware.product_name(card, nothing), hardware.mesa_version(nothing), hardware.distribution(nothing)], [None, None, None])
+
     def test_display_switched_off_does_not_count(self):
         # the monitor shown through the motherboard's output while its cable stays plugged into the card
         probe = hardware.probe(fixtures.fake_sysfs(self.root, display_enabled=False))

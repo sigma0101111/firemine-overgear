@@ -71,6 +71,9 @@ def draft_architectures(server_bin: str, patched: bool) -> frozenset | None:
     return _listed(server_bin, "draft-vocabulary.txt") if patched else frozenset()
 
 
+NO_DRIVER = "no Vulkan driver shows the card"  # the start of `LlamaAdapter.explain`, which `firemine report` tells too
+
+
 class LlamaAdapter(EngineAdapter):
     # `moe_cache_mib` (--moe-cache-mib: 0 is no cache), `moe_cache_cpu_share` (--moe-cache-cpu-share), `load_mode` (-lm), `threads` (-t, and so
     # -tb) and `draft_ubatch` (--spec-draft-n-ubatch) are the expert cache's (docs/multi-engine.md, "The expert cache"). `prompt_cache_mib` is
@@ -322,6 +325,13 @@ class LlamaAdapter(EngineAdapter):
     def is_ready(self, port: int, timeout: float = 1.0) -> bool:
         status, body = get_json(port, "/health", timeout)
         return status == 200 and isinstance(body, dict) and body.get("status") == "ok"
+
+    def explain(self, lines: list) -> str | None:
+        """llama-server ends with `invalid device: Vulkan0` when Vulkan shows it no card: no driver, or a card that this user may not open."""
+        if any("invalid device: Vulkan" in line for line in lines):
+            return (NO_DRIVER + ": install vulkan-radeon (Arch) or mesa-vulkan-drivers (Debian, Ubuntu, Fedora). If it is installed, this user may not use the card: "
+                    "sudo usermod -aG render,video \"$USER\", then log out and in again")
+        return None
 
     def describe(self) -> dict:
         return {**super().describe(), "binary": self.server_bin}

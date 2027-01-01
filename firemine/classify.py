@@ -55,7 +55,7 @@ def classify(path: str, pack_dir: str | None = None, data_dir: str | None = None
     """Describe the model at `path` (a file, or a directory holding exactly one model)."""
     resolved = os.path.realpath(os.path.expanduser(path))
     if not os.path.exists(resolved):
-        raise Rejection("path_not_found", "%s does not exist" % path, path=path)
+        raise Rejection("path_not_found", "%s does not exist: %s" % (path, _what_is_there(os.path.dirname(resolved))), path=path)
     if os.path.isdir(resolved):
         resolved = _model_in_directory(resolved)
     try:
@@ -69,6 +69,19 @@ def classify(path: str, pack_dir: str | None = None, data_dir: str | None = None
 
 
 # ---------------------------------------------------------------- directories
+
+def _what_is_there(directory: str) -> str:
+    """For a path that does not exist: the GGUF files of its folder, the first five."""
+    if not os.path.isdir(directory):
+        return "there is no folder %s" % directory
+    try:
+        names = sorted(name for name in os.listdir(directory) if name.lower().endswith(".gguf"))
+    except OSError as error:
+        return "%s cannot be read: %s" % (directory, error.strerror)
+    if not names:
+        return "there is no GGUF file in %s" % directory
+    return "the GGUF files in %s are %s%s" % (directory, ", ".join(names[:5]), " and %d more" % (len(names) - 5) if len(names) > 5 else "")
+
 
 def _model_in_directory(directory: str) -> str:
     names = sorted(os.listdir(directory))

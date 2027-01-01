@@ -440,6 +440,41 @@ def rocm_version(root: str = "/", rocm_path: str = "/opt/rocm"):
     return _read(os.path.join(root, rocm_path.lstrip("/"), ".info", "version"))
 
 
+# The places of Mesa's Vulkan driver for a Radeon card: Fedora's, Arch's and Debian's
+RADV = ("usr/lib64/libvulkan_radeon.so", "usr/lib/libvulkan_radeon.so", "usr/lib/x86_64-linux-gnu/libvulkan_radeon.so")
+
+
+def mesa_version(root: str = "/"):
+    """The version of Mesa's Vulkan driver (`26.2.4-arch3.1`), which the driver has in its own text whatever the distribution; None when it is not there."""
+    for path in RADV:
+        try:
+            with open(_join(root, path), "rb") as stream:
+                found = re.search(rb"Mesa (\d+\.\d+[\w.-]*)", stream.read())
+        except OSError:
+            continue
+        if found:
+            return found.group(1).decode("ascii")
+    return None
+
+
+def distribution(root: str = "/"):
+    """The distribution by the name it shows to people (`Ubuntu 26.04 LTS`)."""
+    said = dict(re.findall(r"""^(NAME|PRETTY_NAME)=["']?(.*?)["']?$""", _read(_join(root, "etc", "os-release")) or "", re.MULTILINE))
+    return said.get("PRETTY_NAME") or said.get("NAME")
+
+
+def product_name(gpu: dict, root: str = "/"):
+    """The name that the card of the reading `gpu` is sold under, from libdrm's list, which every Mesa brings: a line has the PCI device, its revision and the name (`744C, C8, AMD Radeon
+    RX 7900 XTX`). The cards made of one chip share the device and differ in the revision. None for a card that the list does not have. `name` stays the card's in the hardware key: another name there would lose every measurement."""
+    device = _join(root, "sys", "class", "drm", gpu["card"], "device")
+    wanted = [(_read(os.path.join(device, name)) or "").removeprefix("0x").upper() for name in ("device", "revision")]
+    for line in (_read(_join(root, "usr", "share", "libdrm", "amdgpu.ids")) or "").splitlines():
+        row = [cell.strip() for cell in line.split(",", 2)]
+        if [cell.upper() for cell in row[:2]] == wanted and len(row) == 3:
+            return row[2]
+    return None
+
+
 def probe(root: str = "/", rocm_path: str = "/opt/rocm") -> dict:
     """The /api/hardware document."""
     return {"gpus": gpus(root), **memory(root), "cpu": cpu(root),

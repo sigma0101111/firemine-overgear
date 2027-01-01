@@ -458,6 +458,7 @@ def fake_sysfs(root: str, display: bool = True, display_enabled: bool = True) ->
     pci = "sys/devices/pci0000:00/0000:03:00.0"
     _write(root, pci + "/vendor", "0x1002\n")
     _write(root, pci + "/device", "0x7551\n")
+    _write(root, pci + "/revision", "0xc0\n")
     _write(root, pci + "/mem_info_vram_total", "%d\n" % (32624 << 20))
     _write(root, pci + "/mem_info_vram_used", "%d\n" % (1200 << 20))
     _write(root, pci + "/gpu_busy_percent", "7\n")
@@ -487,6 +488,10 @@ def fake_sysfs(root: str, display: bool = True, display_enabled: bool = True) ->
     _write(root, "proc/cpuinfo", "processor\t: 0\nmodel name\t: AMD Ryzen 9 Test\n\nprocessor\t: 1\n"
                                  "model name\t: AMD Ryzen 9 Test\n")
     _write(root, "opt/rocm/.info/version", "6.4.1-120\n")
+    # what the packages of the system say: libdrm's list of cards, the Vulkan driver, the distribution
+    _write(root, "usr/share/libdrm/amdgpu.ids", "# List of AMDGPU IDs\n\n1.0.0\n744C,\tC8,\tAMD Radeon RX 7900 XTX\n7551,\tC0,\tAMD Radeon AI PRO R9700\n")
+    _write(root, "usr/lib/libvulkan_radeon.so", "\x7fELF\0Mesa \0Mesa 26.2.4-arch3.1\0")
+    _write(root, "etc/os-release", 'NAME="Test Linux"\nPRETTY_NAME="Test Linux 42"\nID=test\n')
     return root
 
 

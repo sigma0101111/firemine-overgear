@@ -1122,7 +1122,7 @@ class TuneComfyuiTest(unittest.TestCase):
 
     LOOK = ("GET", "/api/media/jobs/0123456789abcdef", None)
     CANCEL = ("POST", "/api/media/jobs/cancel", {"id": "0123456789abcdef"})
-    AWAY = "the launcher is not answering on port 8080 ([Errno 111] Connection refused): start it with `firemine serve`"
+    AWAY = "the launcher is not answering on port 8080 ([Errno 111] Connection refused): start it with `scripts/firemine serve` in another terminal"
 
     def test_it_follows_its_own_job_by_id_through_the_queue(self):
         """It waits for the job its POST made, not for the queue's current one: its job waits behind another (`waiting`), and GET /api/media/jobs would show the
@@ -4081,7 +4081,7 @@ class ApiTest(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         _, said = command.communicate(timeout=helpers.patient(20))
         self.assertEqual((command.returncode, self.request("GET", "/api/media/jobs")[1]["queue"]), (1, []))
-        self.assertRegex(said, "^the launcher is not answering on port %d .*: start it with `firemine serve`\n$" % self.port)
+        self.assertRegex(said, "^the launcher is not answering on port %d .*: start it with `scripts/firemine serve` in another terminal\n$" % self.port)
 
     def test_a_clip_whose_model_lacks_a_file_fails_and_does_not_wait_for_ever(self):
         wan = self.request("POST", "/api/models", {"path": wan_set(os.path.join(self.dir, "wan"))})[1]["model"]

@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import fcntl
+import http.server
 import io
 import json
 import os
@@ -51,7 +52,7 @@ class CliTest(unittest.TestCase):
     def test_help_runs_as_a_module(self):
         result = subprocess.run([sys.executable, "-m", "firemine", "--help"], cwd=REPO, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
-        for command in ("serve", "classify", "add", "remove", "models", "matrix", "start", "stop", "status", "bench"):
+        for command in ("serve", "classify", "add", "remove", "models", "matrix", "start", "stop", "status", "bench", "report"):
             self.assertIn(command, result.stdout)
 
     def test_the_variables_of_a_build_are_told_for_a_start_by_hand(self):
@@ -142,6 +143,15 @@ class CliTest(unittest.TestCase):
         self.assertEqual({line.index(word) for line, word in zip(lines, ("failed", "measured", "pending"))}, {2 + len("llama-next-vulkan") + 1})
         self.assertIn("71.2 tok/s", lines[1])
         self.assertEqual(lines[3], "fastest: llama-next-vulkan")
+
+    def test_a_calibration_in_which_no_engine_ran_says_where_to_look_and_how_to_try_again(self):
+        for steps in ([{"engine": "llama-vulkan", "state": "failed", "decode_tok_s": None, "error": "no Vulkan driver"}], []):  # none: it failed in an earlier one, and is not tried again
+            with self.subTest(steps=steps):
+                job, out = {"state": "done", "choice": None, "error": None, "engines": steps}, io.StringIO()
+                with mock.patch.object(cli, "call", return_value=(200, {"job": job})), contextlib.redirect_stdout(out):
+                    code = cli.cmd_calibrate({"state_dir": "/s"}, argparse.Namespace(id="m-1", force=False, no_start=True, engine=None))
+                self.assertEqual((code, out.getvalue().splitlines()[len(steps):]), (1, [
+                    "fastest: no engine ran", "  the engines' own words: /s/logs", "  to try again: scripts/firemine calibrate m-1 --force"]))
 
     def test_wrapper_script(self):
         wrapper = os.path.join(REPO, "scripts", "firemine")
@@ -691,7 +701,37 @@ class CliTest(unittest.TestCase):
             json.dump({"port": port}, f)
         code, _, err = self.run_cli("status")
         self.assertEqual(code, 1)
-        self.assertIn("firemine serve", err)
+        self.assertIn("start it with `scripts/firemine serve` in another terminal", err)
+
+    def test_serve_says_which_port_is_taken_and_how_to_give_another(self):
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            port = other.getsockname()[1]
+            with mock.patch.dict(os.environ, self.no_engine()), mock.patch.object(cli.signal, "signal"):
+                code, out, err = self.run_cli("serve", "--port", str(port))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("another program uses port %d: give firemine another one with `export FIREMINE_PORT=%d` in each terminal" % (port, port + 10), err)
+
+    def test_another_program_on_the_port_is_told_from_the_launcher(self):
+        """llama-server's own port is 8080 too: its answers are JSON, and a web server's are not."""
+        for status, body in ((404, b'{"error": {"code": 404, "message": "File Not Found", "type": "not_found_error"}}'), (404, b"<html>not here</html>"), (200, b"<html>hello</html>"), (404, b"[]")):
+            class Other(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *words):
+                    pass
+
+            with self.subTest(status=status, body=body), http.server.HTTPServer(("127.0.0.1", 0), Other) as server:
+                threading.Thread(target=server.handle_request, daemon=True).start()
+                port = server.server_address[1]
+                code, _, err = self.run_cli("calibrate", "m-1", "--port", str(port))
+                self.assertEqual((code, err), (1, "firemine: port %d answers, but not as firemine's launcher: another program is there. Start `scripts/firemine serve` on another port, "
+                                                  "with `export FIREMINE_PORT=%d` in each terminal\n" % (port, port + 10)))
 
 
 if __name__ == "__main__":
