@@ -139,8 +139,8 @@ Avvia anche Claude Code e [opencode](https://opencode.ai) su un modello locale (
 <summary>Il disco nei particolari</summary>
 <br>
 
-Senza ROCm: il sorgente di llama.cpp occupa circa 300 MB, la sua versione per Vulkan circa 400 MB, e gli header di Vulkan fino a 100 MB quando il sistema non
-li ha.
+Senza ROCm: il sorgente di llama.cpp occupa circa 300 MB, la sua versione per Vulkan circa 400 MB, più una seconda copia di entrambi dopo il primo
+aggiornamento, e gli header di Vulkan fino a 100 MB quando il sistema non li ha.
 
 Con ROCm: ROCm occupa 29 GB, llama.cpp con le due versioni circa 1 GB, più una seconda copia dopo il primo aggiornamento. Tutti i motori di linguaggio insieme
 occupano circa 7 GB, più una seconda copia di ognuno allo stesso modo. ComfyUI altri 17 GB. Un disco NVMe conta quando il modello non sta nella RAM.
@@ -151,6 +151,9 @@ occupano circa 7 GB, più una seconda copia di ognuno allo stesso modo. ComfyUI 
 
 La strada corta per avere una prima velocità misurata. Niente ROCm: llama.cpp viene compilato solo per Vulkan. Sul disco occupa circa 300 MB per il sorgente e
 400 MB per la compilazione, più 4,5 GB per il modello.
+
+I pacchetti qui sotto sono quelli di Arch e CachyOS. Su Debian, Ubuntu e Fedora firemine non è mai stato provato: lì installa tu `git`, `curl` e
+`mesa-vulkan-drivers`, e `scripts/build-llama.sh` dice quali altri mancano ([l'elenco](docs/multi-engine.md#what-a-llamacpp-build-needs), in inglese).
 
 ```bash
 # i pacchetti (Arch, CachyOS); base-devel porta il compilatore C++
@@ -188,11 +191,12 @@ scripts/firemine report
 Dal clone alla misura ci sono voluti TIME_TO_MEASURE sul PC delle [velocità qui sotto](#velocità-misurate), senza contare il download del modello.
 
 - **Il modello** è [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) a 8 bit, con licenza Apache 2.0. Su una scheda da 8 GB il launcher
-  gli assegna un contesto di 32.768 token, da 12 GB in su 65.536: è un calcolo, mai provato su quelle schede.
+  gli assegna un contesto di 32.768 token, e da 12 GB in su uno di 65.536: è un calcolo, mai provato su quelle schede.
 - **Per confrontare**: nella stessa misura la RX 7900 XTX scrive 147 token al secondo ([la tabella](docs/amd-rdna3.md#fastest-engine-per-model)). Era lo stesso
-  modello nello stesso formato, pubblicato da altri, con un contesto di 262.144 token e la cache K/V a 4 bit.
-- **Leggi anche una risposta.** Le patch di firemine, come sono oggi, hanno girato su una scheda sola, e un difetto può mostrarsi come testo sbagliato invece che
-  come errore. Se ne vedi uno: [la prova dei calcoli della scheda](CONTRIBUTING.md#does-your-card-compute-correctly), in inglese.
+  modello nello stesso formato, in una versione modificata da altri perché non rifiuti le richieste, con un contesto di 262.144 token e la cache K/V a 4 bit.
+- **Leggi anche una risposta**: il comando qui sotto ne scrive una, tutta insieme quando è completa. Le patch di firemine, come sono oggi, hanno girato su una
+  scheda sola, e un difetto può mostrarsi come testo sbagliato invece che come errore. Se ne vedi uno:
+  [la prova dei calcoli della scheda](CONTRIBUTING.md#does-your-card-compute-correctly), in inglese.
 
   ```bash
   curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
@@ -208,7 +212,7 @@ installato niente.
 ## Installazione con ROCm
 
 Il secondo passo, per i modelli grandi di Strata (Mistral 5 Nano e gli altri modelli MoE che non stanno nella scheda), per le immagini e le clip, e per la seconda
-versione di llama.cpp (HIP), che il launcher misura contro Vulkan. AMD supporta ROCm sulle schede del
+versione di llama.cpp (HIP), che il launcher confronta con quella per Vulkan. AMD supporta ROCm sulle schede del
 [suo elenco](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html): la RX 6800, per esempio, non c'è.
 
 I pacchetti (Arch, CachyOS) e il permesso di usare la scheda. Poi esci dalla sessione e rientra.

@@ -61,10 +61,10 @@ and their check is the next section.
 
 ## Does your card compute correctly?
 
-firemine's patches for llama.cpp, as they are now, have run on one card only, a Radeon RX 7900 XTX. On another one a fault can show as wrong text
-instead of an error. llama.cpp has a test that computes each operation on the card and on the processor and compares the
-two. After a normal `scripts/build-llama.sh`, which leaves the patched source in `~/.cache/firemine`, the same script builds
-that test in a folder of its own:
+firemine's patches for llama.cpp, as they are now, have run on one card only, a Radeon RX 7900 XTX. On another one a
+fault can show as wrong text instead of an error. llama.cpp has a test that computes each operation on the card and on the
+processor and compares the two. After a normal `scripts/build-llama.sh`, which leaves the patched source in
+`~/.cache/firemine`, the same script builds that test in a folder of its own:
 
 ```bash
 scripts/build-llama.sh --backend vulkan --tree ~/.cache/firemine/llama.cpp-upstream --out build-ops --tests

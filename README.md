@@ -138,7 +138,8 @@ It is for people with a recent Radeon and Linux who want large models at home an
 <summary>The disk in detail</summary>
 <br>
 
-Without ROCm: llama.cpp's source takes about 300 MB, its Vulkan build about 400 MB, and the Vulkan headers up to 100 MB when the system has none.
+Without ROCm: llama.cpp's source takes about 300 MB, its Vulkan build about 400 MB, with a second copy of both after the first update, and the Vulkan
+headers up to 100 MB when the system has none.
 
 With ROCm: ROCm takes 29 GB, llama.cpp with both builds about 1 GB, and a second copy of it after the first update. All language engines together take about
 7 GB, and a second copy of each in the same way. ComfyUI takes 17 GB more. An NVMe disk matters when a model does not fit in the RAM.
@@ -149,6 +150,9 @@ With ROCm: ROCm takes 29 GB, llama.cpp with both builds about 1 GB, and a second
 
 The short way to a first measured number. No ROCm: llama.cpp is built for Vulkan alone. It takes about 300 MB of disk for the source and 400 MB for the
 build, and 4.5 GB for the model.
+
+The packages below are those of Arch and CachyOS. On Debian, Ubuntu and Fedora firemine was never tried: there, install `git`, `curl` and `mesa-vulkan-drivers`
+yourself, and `scripts/build-llama.sh` names the others that are missing ([the list](docs/multi-engine.md#what-a-llamacpp-build-needs)).
 
 ```bash
 # the packages (Arch, CachyOS); base-devel brings the C++ compiler
@@ -188,9 +192,9 @@ From the clone to the number it took TIME_TO_MEASURE on the PC of the [figures b
 - **The model** is [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) in 8 bits, under the Apache 2.0 licence. The launcher plans a
   context of 32,768 tokens for it on a card of 8 GB, and of 65,536 from 12 GB up: calculated, never tried on such cards.
 - **To compare**: the RX 7900 XTX writes 147 tokens per second in the same measurement ([the table](docs/amd-rdna3.md#fastest-engine-per-model)). That was the same
-  model in the same format from another publisher, with a context of 262,144 tokens and its K/V cache in 4 bits.
-- **Read an answer too.** firemine's patches, as they are now, have run on one card only, and a fault can show as wrong text instead of an error. If
-  you see one: [the test of the card's arithmetic](CONTRIBUTING.md#does-your-card-compute-correctly).
+  model in the same format, in a version altered by another publisher (its refusals removed), with a context of 262,144 tokens and its K/V cache in 4 bits.
+- **Read an answer too**: the command below prints one, all at once when it is complete. firemine's patches, as they are now, have run on one card only, and a
+  fault can show as wrong text instead of an error. If you see one: [the test of the card's arithmetic](CONTRIBUTING.md#does-your-card-compute-correctly).
 
   ```bash
   curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
