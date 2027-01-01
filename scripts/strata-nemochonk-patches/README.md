@@ -1,7 +1,7 @@
 # Strata's NemoChonk engine for `strata-nemochonk`: the pin, its review and the patches
 
 firemine runs Mistral 5 Nano (GGUF architecture `nemochonk`) on the engine `strata-nemochonk`. The engine is **not in upstream Strata**: it
-is the open pull request Niko1221/Strata #10138, the branch `feat/nemochonk-nano-95b` of the fork RubenTorney/Strata, and
+is the pull request Niko1221/Strata #10138 (closed without a merge on 2026-12-22), the branch `feat/nemochonk-nano-95b` of the fork RubenTorney/Strata, and
 `scripts/build-strata-nemochonk.sh` fetches that fork at the commit named by its `PIN=` line into `~/.cache/firemine/strata-nemochonk`.
 The patches are firemine's own (the table under "Patches"): this build is the fork's source as it is at the pin with
 them, and this directory holds this file, which carries the review record, and the patches.

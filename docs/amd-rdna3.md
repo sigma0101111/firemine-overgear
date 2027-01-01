@@ -1095,7 +1095,7 @@ Patches 0047 to 0052: steps of 2,048 tokens, and 12 threads that read the expert
 
 ## Mistral 5 Nano on strata-nemochonk: the adopted start (2026-12-19)
 
-NemoChonk-Nano-95B-A7B, a MoE of 40 blocks, 8 of them attention, 1M tokens of context. The file is an MXFP4_MOE of 55 GB: 49.6 GB of MXFP4 experts, 5.3 GB of Q8_0. About three quarters of its experts are in RAM. overgear installed it at 1,048,576 tokens.
+NemoChonk-Nano-95B-A7B, a MoE of 40 blocks, 8 of them attention, 1M tokens of context. The file is an MXFP4_MOE of 55 GB: 49.6 GB of MXFP4 experts, 5.3 GB of Q8_0. More than one in three of its experts are on the card (5,510 of 14,848 in the engine's log of 2027-01-01, 37.1 %); the RAM holds them all. overgear installed it at 1,048,576 tokens.
 
 - **The engine's numerics did not pass at the installation**: top-1 95.8 % (the limit was 97 %), with a mean KL20 of 0.00699 (limit 0.01) and no confident flip, on 24 rows. The start was adopted by the user's own word. Later the check was made larger, and its limit became llama.cpp's own distance with the same `q4_0` K/V cache; the engine passes it ([below](#nano-a-decode-step-asks-for-its-data-once-2026-12-30)).
 - 24 rows cannot tell two starts apart: the same engine at the same positions gives other logits each time (mean KL20 0.0050 between two runs).

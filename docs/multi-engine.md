@@ -871,12 +871,12 @@ Speeds: [amd-rdna3.md](amd-rdna3.md#qwen4-35b-a3b-on-llamacpp-and-strata-2026-12
 
 `strata-nemochonk` runs Mistral 5 Nano (`nemochonk`: 95B parameters, 7B active, 40 trunk blocks of which 32 are recurrent and 8
 sparse attention, 512 experts top-10, an MTP block, 1,048,576 tokens) on Strata's NemoChonk engine. The engine is not in
-upstream Strata: it is the open pull request Niko1221/Strata #10138, from the fork RubenTorney/Strata.
+upstream Strata: it is the pull request Niko1221/Strata #10138 (closed without a merge on 2026-12-22), from the fork RubenTorney/Strata.
 [llama-next](#llama-next) is the fallback.
 
 ### The pin and its review
 
-The pin is a commit of an open pull request, and a build compiles and runs it as you. `scripts/build-strata-nemochonk.sh` therefore
+The pin is a commit of somebody's fork, and a build compiles and runs it as you. `scripts/build-strata-nemochonk.sh` therefore
 builds a pin only when `scripts/strata-nemochonk-patches/README.md` has a row for it in its table of reviewed pins, and refuses
 before it fetches or compiles anything otherwise. A new pin is two steps in this order: read the difference and write the row,
 then move the `PIN=` line. overgear does not move this pin by itself. That README also lists firemine's own patches and the

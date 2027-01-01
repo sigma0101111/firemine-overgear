@@ -40,7 +40,7 @@ after one with ROCm 7.2.4 too.
 | llama-vulkan | 65,536 | decode-128 | 3 | 149.2 | 149.0 | 21 | 41 |
 | llama-hip | 65,536 | decode-128 | 3 | 107.4 | 107.3 | 19 | 29 |
 
-The file was `Huihui-Qwen3.5-4B-abliterated.Q8_0.gguf`, 4.5 GB: the README's model in the same format, in a version altered by another publisher (its refusals removed). The README's own file was not measured.
+The file was `Huihui-Qwen3.5-4B-abliterated.Q8_0.gguf`, 4.5 GB: the README's model in the same format, in a version altered by another publisher (its refusals removed). The README's own file, `Qwen3.5-4B-Q8_0.gguf`, was measured with Vulkan the same evening: 148.5, slowest run 148.0, first token 22 ms and at worst 42.
 
 **Measure while the PC does nothing else.** The same way followed again half an hour later, while other programs kept most of the processor busy, gave 138.2 with Vulkan (slowest run 135.9, first token 34 ms and at worst
 62), and the build took 208 seconds instead of 86.

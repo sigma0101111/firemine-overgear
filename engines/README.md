@@ -12,7 +12,7 @@ firemine stores no copy of the engine. Each script fetches upstream at a pinned 
 | `strata` | Qwen3.8-Flash-Next (`qwen4exp`: 48 layers, 512 experts with top-10 routing; the Coder variant has 256) | `scripts/build-strata.sh` | `scripts/strata-patches` |
 | `strata-inkling` | Inkling-2-Mini (`inkling2_loop`) | the same script and checkout | the same |
 | `strata-q4` | Qwen4-35B-A3B in 8 bits | `scripts/build-strata-q4.sh` | `scripts/strata-q4-patches` |
-| `strata-nemochonk` | Mistral 5 Nano (`nemochonk`): an open pull request of a fork, built only at a commit that was read | `scripts/build-strata-nemochonk.sh` | `scripts/strata-nemochonk-patches` |
+| `strata-nemochonk` | Mistral 5 Nano (`nemochonk`): the code of a fork, built only at a commit that was read | `scripts/build-strata-nemochonk.sh` | `scripts/strata-nemochonk-patches` |
 
 This page is the authority for the first two; [docs/multi-engine.md](../docs/multi-engine.md) is the one for how the launcher drives all of
 them, and for [strata-q4](../docs/multi-engine.md#strata-q4) and [strata-nemochonk](../docs/multi-engine.md#strata-nemochonk). Everything
