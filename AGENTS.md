@@ -19,7 +19,7 @@ RAM on CachyOS with ROCm. Its parts:
 | llama-fm, a frozen llama.cpp | `scripts/build-llama-fm.sh`, `scripts/llama-fm-patches` | only the architectures that overgear writes (`fm-...`) |
 | strata, strata-inkling | `scripts/build-strata.sh`, `scripts/strata-patches` | MoE models larger than the VRAM: Qwen3.8-Flash-Next, Inkling-2-Mini |
 | strata-q4 | `scripts/build-strata-q4.sh`, `scripts/strata-q4-patches` | Qwen4-35B-A3B in 8 bits |
-| strata-nemochonk | `scripts/build-strata-nemochonk.sh`, `scripts/strata-nemochonk-patches` | Mistral 5 Nano. It is an open pull request of a fork: built only at a commit whose static review is recorded in `scripts/strata-nemochonk-patches/README.md` |
+| strata-nemochonk | `scripts/build-strata-nemochonk.sh`, `scripts/strata-nemochonk-patches` | Mistral 5 Nano. It is the code of a fork, whose pull request to Strata was closed without a merge: built only at a commit whose static review is recorded in `scripts/strata-nemochonk-patches/README.md` |
 | ComfyUI | `scripts/build-comfyui.sh`, `scripts/comfyui-patches` | pictures (FLUX.2 klein 4B, Qwen-Image-2.1) and clips (LTX-2.5 with sound, Wan2.2 TI2V-5B) |
 | stable-diffusion.cpp | `scripts/build-sdcpp.sh`, `scripts/sdcpp-patches` | clips with sound (MiniMax-H3 and its Ref2VA checkpoint, HyperFlow H3 Flash) |
 
