@@ -21,7 +21,8 @@ Language, picture and video models on the Radeon in your own PC. firemine measur
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> ·
+  <a href="#try-it-on-your-card">Try it</a> ·
+  <a href="#install-with-rocm">Install</a> ·
   <a href="#first-start">First start</a> ·
   <a href="#let-overgear-install-a-model">overgear</a> ·
   <a href="#measured-speeds">Speeds</a> ·
@@ -41,7 +42,10 @@ Language, picture and video models on the Radeon in your own PC. firemine measur
     <img src="docs/images/speeds-light.svg" width="720" alt="Tokens per second while writing, prose and code. Mistral 5 Nano 105 and 171, Qwen4-35B-A3B 106 and 134, Qwen3.8-Flash-Next 86 and 149, DeepSeek-V4.1-Flash 12 and 12, Muse Glimmer 1.5 86 and 114, Qwen3.5-4B 146.5 and 146.1.">
   </picture>
 </p>
-<p align="center"><sub>One PC, one card. Each figure with its source: <a href="#measured-speeds">the table</a>.</sub></p>
+<p align="center"><sub>One PC: Radeon RX 7900 XTX, Ryzen 9 9950X, 64 GB of RAM. Each figure with its source: <a href="#measured-speeds">the table</a>.</sub></p>
+
+**You have another Radeon?** No other card has been measured with this version. The most wanted are the **RX 7900 XT, RX 9070 XT, RX 7800 XT and RX 6800**
+([what is known of each card](docs/cards.md)). [Try it on yours](#try-it-on-your-card): without ROCm, with one small model, and with a text at the end that you can send back.
 
 ## You give it a name
 
@@ -112,11 +116,11 @@ It is for people with a recent Radeon and Linux who want large models at home an
 ## Read this first
 
 - **Tested on one card**: a Radeon RX 7900 XTX (24 GB) with 64 GB of RAM, on CachyOS with ROCm 7.2.4. An older version ran on a Radeon AI PRO R9700. The
-  build scripts take the target of your card, but on any other card you are the first to try.
+  build scripts take the target of your card, but on any other card you are the first to try ([the table of cards](docs/cards.md)).
 - **Linux only**, written for Arch-based systems. No NVIDIA, no Intel, no Windows. One card at a time.
 - **Nothing is ready to run**: the engines are fetched from their projects at fixed commits, patched and compiled on your PC.
 - **Models are not included.** You download them, and each has a licence of its own.
-- **The web page and overgear's questions are in Italian.** The commands and the documents are in English.
+- **Two languages**: the launcher's commands and the documents are in English, the web page and overgear speak Italian.
 - It is made for one trusted user on their own computer, not for a server ([SECURITY.md](SECURITY.md)).
 - It is source available, not open source ([below](#licence-and-credits)).
 
@@ -124,36 +128,101 @@ It is for people with a recent Radeon and Linux who want large models at home an
 
 | Part | Needed |
 |---|---|
-| Graphics card | an AMD card that ROCm supports; tested with 24 GB |
+| Graphics card | an AMD card with a Vulkan driver (Mesa RADV). Only the ROCm route needs one of [AMD's list](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html). Tested with 24 GB |
 | RAM | 64 GB for the large models. A model that fits in the card needs little |
-| Disk | about 31 GB for ROCm and the first engine, then 5 GB to more than 200 GB for each model |
-| System | Linux with systemd, a Vulkan driver (Mesa RADV), ROCm 7.2 with HIP, Python 3.10 or newer |
+| Disk | without ROCm less than 1 GB for the first engine; on the ROCm route about 31 GB. Then 5 GB to more than 200 GB for each model |
+| System | Linux with systemd, a C++ compiler, Python 3.10 or newer; on the ROCm route also ROCm 7.2 with HIP |
 | Time | compiling the engines, and for overgear hours of the card for each model |
 
 <details>
 <summary>The disk in detail</summary>
 <br>
 
-ROCm takes 29 GB. The llama.cpp build and its source take about 2 GB, all language engines together about 7 GB, and a second copy of each after the first
-update. ComfyUI takes 17 GB more. An NVMe disk matters when a model does not fit in the RAM.
+Without ROCm: llama.cpp's source takes about 300 MB, its Vulkan build about 400 MB, and the Vulkan headers up to 100 MB when the system has none.
+
+With ROCm: ROCm takes 29 GB, llama.cpp with both builds about 1 GB, and a second copy of it after the first update. All language engines together take about
+7 GB, and a second copy of each in the same way. ComfyUI takes 17 GB more. An NVMe disk matters when a model does not fit in the RAM.
 
 </details>
 
-## Install
+## Try it on your card
+
+The short way to a first measured number. No ROCm: llama.cpp is built for Vulkan alone. It takes about 300 MB of disk for the source and 400 MB for the
+build, and 4.5 GB for the model.
+
+```bash
+# the packages (Arch, CachyOS); base-devel brings the C++ compiler
+sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-radeon python git
+
+# firemine and its first engine
+git clone https://github.com/sigma0101111/firemine-overgear ~/firemine
+cd ~/firemine
+scripts/build-llama.sh --backend vulkan
+
+# the model; after a break the same line goes on where it was
+mkdir -p models
+curl -fL -C - -o models/Qwen3.5-4B-Q8_0.gguf \
+  https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q8_0.gguf
+
+# the launcher; it stays in this terminal
+scripts/firemine serve
+```
+
+In a second terminal:
+
+```bash
+cd ~/firemine
+
+# registers the model and prints its id, like qwen3-5-4b-q8-0-1a2b3c
+scripts/firemine add models/Qwen3.5-4B-Q8_0.gguf
+
+# measures it, in tokens per second: with one engine alone the launcher does that only when it is told
+scripts/firemine calibrate <id>
+
+# prints the card, the PC and the figures as a text to paste; it has no personal data, but read it first
+scripts/firemine report
+```
+
+From the clone to the number it took TIME_TO_MEASURE on the PC of the [figures below](#measured-speeds), the download of the model not counted.
+
+- **The model** is [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) in 8 bits, under the Apache 2.0 licence. The launcher plans a
+  context of 32,768 tokens for it on a card of 8 GB, and of 65,536 from 12 GB up: calculated, never tried on such cards.
+- **To compare**: the RX 7900 XTX writes 147 tokens per second in the same measurement ([the table](docs/amd-rdna3.md#fastest-engine-per-model)). That was the same
+  model in the same format from another publisher, with a context of 262,144 tokens and its K/V cache in 4 bits.
+- **Read an answer too.** firemine's patches, as they are now, have run on one card only, and a fault can show as wrong text instead of an error. If
+  you see one: [the test of the card's arithmetic](CONTRIBUTING.md#does-your-card-compute-correctly).
+
+  ```bash
+  curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+    -d '{"model": "<id>", "messages": [{"role": "user", "content": "Name the planets, from the Sun outwards."}]}'
+  ```
+
+- **Send it back**: paste the text of `report` into [the form "I tried it on my card"](https://github.com/sigma0101111/firemine-overgear/issues/new?template=card.yml).
+  A start that failed is as useful as a number. A report needs no agreement and no signature.
+
+`scripts/firemine calibrate <id> --force` measures again, after `scripts/firemine stop`, which gives the card back. Apart from the packages nothing is installed
+system-wide.
+
+## Install with ROCm
+
+The second step, for the large models of Strata (Mistral 5 Nano and the other mixture-of-experts models that do not fit in the card), for pictures and clips, and
+for llama.cpp's second build (HIP), which the launcher measures against Vulkan. AMD supports ROCm on the cards of
+[its list](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html): the RX 6800, for example, is not there.
 
 The packages (Arch, CachyOS) and the right to use the card. Log out and in again after it.
 
 ```bash
 sudo pacman -S --needed rocm-hip-sdk rocminfo hipblas hipblaslt rocblas \
-  cmake ninja shaderc vulkan-radeon python git bubblewrap
+  base-devel cmake ninja shaderc vulkan-radeon python git bubblewrap
 sudo usermod -aG render,video "$USER"
 
 # your card's target: gfx1100 is an RX 7900 XTX
 rocminfo | grep -m1 gfx
 ```
 
-The repository and the first engine, which is enough to begin. The script fetches llama.cpp at a fixed commit, applies the patches and compiles it for
-Vulkan and for HIP (`--backend vulkan` builds only that one, `--arch` names another HIP target).
+The repository, if you do not have it yet, and the first engine, which is enough to begin. The script fetches llama.cpp at a fixed commit, applies the patches
+and compiles it for Vulkan and for HIP; what is built already stays. `--backend vulkan` builds only that one, `--arch` names another HIP target. Where ROCm is
+missing the script builds Vulkan alone and says so.
 
 ```bash
 git clone https://github.com/sigma0101111/firemine-overgear ~/firemine
@@ -191,8 +260,9 @@ scripts/firemine classify /path/to/model.gguf
 scripts/firemine add /path/to/model.gguf
 ```
 
-Then open the page, choose the model and start it. The first start measures every engine that can run the model, which takes some minutes, and keeps the
-fastest. A start that does not fit in the memory is refused before it begins, and says what is missing.
+Then open the page, choose the model and start it. When more than one engine can run the model, the first start measures each of them, which takes some minutes,
+and keeps the fastest. With one engine alone nothing is measured until you ask: `scripts/firemine calibrate <id>`. A start that does not fit in the memory is
+refused before it begins, and says what is missing.
 
 Any program that speaks the OpenAI API works at `http://127.0.0.1:8080/v1`, with the model's id from `scripts/firemine models`. `/v1/messages` speaks
 Anthropic's format.
@@ -226,8 +296,14 @@ and ends with the model in the launcher at its fastest start and a record of the
 
 ## Measured speeds
 
-All on the Radeon RX 7900 XTX with 64 GB of RAM and a Ryzen 9 9950X; one request at a time; tokens per second while writing the answer, on prompts that the engine had not seen.
-Each source gives the method, the runs and the worst ones.
+All on one PC: a Radeon RX 7900 XTX (24 GB), a Ryzen 9 9950X (16 cores) and 64 GB of RAM. One request at a time; tokens per second while writing the answer, on
+prompts that the engine had not seen. Each source gives the method, the runs and the worst ones.
+
+**A model larger than the card depends on the processor and the RAM too.** What does not fit in the card stays in the RAM, and the processor computes a part of it.
+Here that is Mistral 5 Nano, Qwen4-35B-A3B in 8 bits, Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash, which also reads from the disk; the other two are whole in the
+card. This processor has AVX-512: when Nano's engine began to use it, a prompt of 16,384 tokens was read at 1,132 to 1,145 tokens per second instead of 805 to 827
+with AVX2 ([patch 0002](scripts/strata-nemochonk-patches/README.md)). The figures from 2026-12-21 on were taken with the card limited to 2,500 MHz and the processor
+to 4.3 GHz ([why](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)).
 
 | Model | Prose | Code | File | Context | Source |
 |---|---|---|---|---|---|
@@ -245,9 +321,10 @@ A picture of 1280x704 with FLUX.2 klein 4B takes 3.3 s, and a clip of 5 seconds 
 ## Documents and help
 
 - [All documents](docs/README.md), by what you want to do.
-- A question, a bug, a card that you tried: [open an issue](https://github.com/sigma0101111/firemine-overgear/issues). Say your card, your system, the model
-  file and what the log said. For a security problem: [SECURITY.md](SECURITY.md).
-- **A run on another Radeon helps most**: apart from the older version on the R9700, no other card has been measured.
+- **A run on another Radeon helps most**: apart from the older version on the R9700, no other card has been measured ([the table of cards](docs/cards.md)).
+  `scripts/firemine report` prints the text, [this form](https://github.com/sigma0101111/firemine-overgear/issues/new?template=card.yml) takes it.
+- A question or a bug: [open an issue](https://github.com/sigma0101111/firemine-overgear/issues). Say your card, your system, the model file and what the log
+  said. For a security problem: [SECURITY.md](SECURITY.md).
 - To propose a change: [CONTRIBUTING.md](CONTRIBUTING.md). To find your way in the code: [the guide](docs/agent-guide.md). The launcher's tests need no
   graphics card: `python3 -m unittest discover -s tests/launcher -t .`
 

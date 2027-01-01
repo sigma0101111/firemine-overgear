@@ -21,7 +21,8 @@ Modelli di linguaggio, di immagini e di video sulla Radeon del tuo PC. firemine 
 </p>
 
 <p align="center">
-  <a href="#installazione">Installazione</a> ·
+  <a href="#provalo-sulla-tua-scheda">Provalo</a> ·
+  <a href="#installazione-con-rocm">Installazione</a> ·
   <a href="#primo-avvio">Primo avvio</a> ·
   <a href="#un-modello-installato-da-overgear">overgear</a> ·
   <a href="#velocità-misurate">Velocità</a> ·
@@ -41,7 +42,11 @@ secondo e codice a 171 ([come è stato misurato](docs/amd-rdna3.md#nano-a-decode
     <img src="docs/images/speeds-it-light.svg" width="720" alt="Token al secondo mentre scrive, prosa e codice. Mistral 5 Nano 105 e 171, Qwen4-35B-A3B 106 e 134, Qwen3.8-Flash-Next 86 e 149, DeepSeek-V4.1-Flash 12 e 12, Muse Glimmer 1.5 86 e 114, Qwen3.5-4B 146,5 e 146,1.">
   </picture>
 </p>
-<p align="center"><sub>Un solo PC, una sola scheda. Ogni cifra con la sua fonte: <a href="#velocità-misurate">la tabella</a>.</sub></p>
+<p align="center"><sub>Un solo PC: Radeon RX 7900 XTX, Ryzen 9 9950X, 64 GB di RAM. Ogni cifra con la sua fonte: <a href="#velocità-misurate">la tabella</a>.</sub></p>
+
+**Hai un'altra Radeon?** Con questa versione nessun'altra scheda è stata misurata. Le più cercate sono **RX 7900 XT, RX 9070 XT, RX 7800 XT e RX 6800**
+([che cosa si sa di ogni scheda](docs/cards.md)). [Provalo sulla tua](#provalo-sulla-tua-scheda): senza ROCm, con un modello piccolo e, alla fine, un testo che puoi
+mandarci.
 
 ## Gli dai un nome
 
@@ -112,11 +117,11 @@ Avvia anche Claude Code e [opencode](https://opencode.ai) su un modello locale (
 ## Prima di tutto
 
 - **Provato su una scheda sola**: una Radeon RX 7900 XTX (24 GB) con 64 GB di RAM, su CachyOS con ROCm 7.2.4. Una versione più vecchia ha girato su una Radeon AI
-  PRO R9700. Gli script di compilazione accettano altre schede, ma lì sei tu il primo a provare.
+  PRO R9700. Gli script di compilazione accettano altre schede, ma lì sei tu il primo a provare ([la tabella delle schede](docs/cards.md)).
 - **Solo Linux**, scritto per i sistemi basati su Arch. Niente NVIDIA, Intel o Windows. Una scheda alla volta.
 - **Niente è già pronto**: i motori vengono scaricati dai loro progetti a un commit fisso, modificati con delle patch e compilati sul tuo PC.
 - **I modelli non sono inclusi.** Li scarichi tu, e ognuno ha la sua licenza.
-- **La pagina web e le domande di overgear sono in italiano.** I comandi e i documenti sono in inglese.
+- **Due lingue**: i comandi del launcher e i documenti sono in inglese, la pagina web e overgear parlano italiano.
 - È fatto per una persona sola e fidata sul proprio computer, non per un server ([SECURITY.md](SECURITY.md)).
 - Il codice è leggibile e modificabile, ma non è "open source" ([sotto](#licenza-e-ringraziamenti)).
 
@@ -124,36 +129,102 @@ Avvia anche Claude Code e [opencode](https://opencode.ai) su un modello locale (
 
 | Parte | Che cosa serve |
 |---|---|
-| Scheda grafica | una scheda AMD che ROCm supporta; provato con 24 GB |
+| Scheda grafica | una scheda AMD con un driver Vulkan (Mesa RADV). Solo per la strada con ROCm ne serve una dell'[elenco di AMD](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html). Provato con 24 GB |
 | RAM | 64 GB per i modelli grandi. A un modello che sta tutto nella scheda ne basta poca |
-| Disco | circa 31 GB per ROCm e il primo motore, poi da 5 GB a più di 200 GB per ogni modello |
-| Sistema | Linux con systemd, un driver Vulkan (Mesa RADV), ROCm 7.2 con HIP, Python 3.10 o più recente |
+| Disco | senza ROCm meno di 1 GB per il primo motore; con ROCm circa 31 GB. Poi da 5 GB a più di 200 GB per ogni modello |
+| Sistema | Linux con systemd, un compilatore C++, Python 3.10 o più recente; per la strada con ROCm anche ROCm 7.2 con HIP |
 | Tempo | la compilazione dei motori e, per overgear, ore di scheda per ogni modello |
 
 <details>
 <summary>Il disco nei particolari</summary>
 <br>
 
-ROCm occupa 29 GB. llama.cpp con il suo sorgente circa 2 GB, tutti i motori di linguaggio insieme circa 7 GB, e una seconda copia di ognuno dopo il primo
-aggiornamento. ComfyUI altri 17 GB. Un disco NVMe conta quando il modello non sta nella RAM.
+Senza ROCm: il sorgente di llama.cpp occupa circa 300 MB, la sua versione per Vulkan circa 400 MB, e gli header di Vulkan fino a 100 MB quando il sistema non
+li ha.
+
+Con ROCm: ROCm occupa 29 GB, llama.cpp con le due versioni circa 1 GB, più una seconda copia dopo il primo aggiornamento. Tutti i motori di linguaggio insieme
+occupano circa 7 GB, più una seconda copia di ognuno allo stesso modo. ComfyUI altri 17 GB. Un disco NVMe conta quando il modello non sta nella RAM.
 
 </details>
 
-## Installazione
+## Provalo sulla tua scheda
+
+La strada corta per avere una prima velocità misurata. Niente ROCm: llama.cpp viene compilato solo per Vulkan. Sul disco occupa circa 300 MB per il sorgente e
+400 MB per la compilazione, più 4,5 GB per il modello.
+
+```bash
+# i pacchetti (Arch, CachyOS); base-devel porta il compilatore C++
+sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-radeon python git
+
+# firemine e il suo primo motore
+git clone https://github.com/sigma0101111/firemine-overgear ~/firemine
+cd ~/firemine
+scripts/build-llama.sh --backend vulkan
+
+# il modello; dopo un'interruzione la stessa riga riprende da dov'era
+mkdir -p models
+curl -fL -C - -o models/Qwen3.5-4B-Q8_0.gguf \
+  https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q8_0.gguf
+
+# il launcher; resta in questo terminale
+scripts/firemine serve
+```
+
+In un secondo terminale:
+
+```bash
+cd ~/firemine
+
+# registra il modello e ne scrive il nome, come qwen3-5-4b-q8-0-1a2b3c
+scripts/firemine add models/Qwen3.5-4B-Q8_0.gguf
+
+# lo misura, in token al secondo: con un motore solo il launcher lo fa soltanto se glielo chiedi
+scripts/firemine calibrate <nome>
+
+# scrive la scheda, il PC e le misure in un testo da incollare; non ha dati personali, ma prima leggilo
+scripts/firemine report
+```
+
+Dal clone alla misura ci sono voluti TIME_TO_MEASURE sul PC delle [velocità qui sotto](#velocità-misurate), senza contare il download del modello.
+
+- **Il modello** è [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) a 8 bit, con licenza Apache 2.0. Su una scheda da 8 GB il launcher
+  gli assegna un contesto di 32.768 token, da 12 GB in su 65.536: è un calcolo, mai provato su quelle schede.
+- **Per confrontare**: nella stessa misura la RX 7900 XTX scrive 147 token al secondo ([la tabella](docs/amd-rdna3.md#fastest-engine-per-model)). Era lo stesso
+  modello nello stesso formato, pubblicato da altri, con un contesto di 262.144 token e la cache K/V a 4 bit.
+- **Leggi anche una risposta.** Le patch di firemine, come sono oggi, hanno girato su una scheda sola, e un difetto può mostrarsi come testo sbagliato invece che
+  come errore. Se ne vedi uno: [la prova dei calcoli della scheda](CONTRIBUTING.md#does-your-card-compute-correctly), in inglese.
+
+  ```bash
+  curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+    -d '{"model": "<nome>", "messages": [{"role": "user", "content": "Elenca i pianeti, partendo dal Sole."}]}'
+  ```
+
+- **Mandaci il risultato**: incolla il testo di `report` nel [modulo "I tried it on my card"](https://github.com/sigma0101111/firemine-overgear/issues/new?template=card.yml).
+  Un avvio fallito è utile quanto una velocità. Per mandarlo non serve accettare nessun accordo e non serve nessuna firma.
+
+`scripts/firemine calibrate <nome> --force` misura di nuovo, dopo `scripts/firemine stop`, che ti ridà la scheda. A parte i pacchetti, nel sistema non viene
+installato niente.
+
+## Installazione con ROCm
+
+Il secondo passo, per i modelli grandi di Strata (Mistral 5 Nano e gli altri modelli MoE che non stanno nella scheda), per le immagini e le clip, e per la seconda
+versione di llama.cpp (HIP), che il launcher misura contro Vulkan. AMD supporta ROCm sulle schede del
+[suo elenco](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html): la RX 6800, per esempio, non c'è.
 
 I pacchetti (Arch, CachyOS) e il permesso di usare la scheda. Poi esci dalla sessione e rientra.
 
 ```bash
 sudo pacman -S --needed rocm-hip-sdk rocminfo hipblas hipblaslt rocblas \
-  cmake ninja shaderc vulkan-radeon python git bubblewrap
+  base-devel cmake ninja shaderc vulkan-radeon python git bubblewrap
 sudo usermod -aG render,video "$USER"
 
 # il nome della tua scheda: gfx1100 è una RX 7900 XTX
 rocminfo | grep -m1 gfx
 ```
 
-Il repository e il primo motore, che basta per cominciare. Lo script scarica llama.cpp a un commit fisso, applica le patch e lo compila per Vulkan e per HIP
-(`--backend vulkan` compila solo quello, `--arch` nomina un'altra scheda per HIP).
+Il repository, se non ce l'hai già, e il primo motore, che basta per cominciare. Lo script scarica llama.cpp a un commit fisso, applica le patch e lo compila per
+Vulkan e per HIP; quello che è già compilato resta. `--backend vulkan` compila solo quello, `--arch` nomina un'altra scheda per HIP. Dove ROCm manca, lo script
+compila solo Vulkan e lo dice.
 
 ```bash
 git clone https://github.com/sigma0101111/firemine-overgear ~/firemine
@@ -191,8 +262,9 @@ scripts/firemine classify /percorso/modello.gguf
 scripts/firemine add /percorso/modello.gguf
 ```
 
-Poi apri la pagina, scegli il modello e avvialo. Il primo avvio misura ogni motore che lo può eseguire, dura qualche minuto e tiene il più veloce. Un
-avvio che non sta nella memoria viene rifiutato prima di cominciare, e dice quanto manca.
+Poi apri la pagina, scegli il modello e avvialo. Quando più di un motore lo può eseguire, il primo avvio li misura tutti, dura qualche minuto e tiene il più
+veloce. Con un motore solo non misura niente finché non lo chiedi: `scripts/firemine calibrate <nome>`. Un avvio che non sta nella memoria viene rifiutato prima di
+cominciare, e dice quanto manca.
 
 Qualsiasi programma che parla l'API di OpenAI funziona all'indirizzo `http://127.0.0.1:8080/v1`, con il nome del modello che dà `scripts/firemine models`.
 `/v1/messages` parla il formato di Anthropic.
@@ -226,8 +298,14 @@ finisce con il modello nel launcher al suo avvio più veloce e con le misure scr
 
 ## Velocità misurate
 
-Tutte sulla Radeon RX 7900 XTX con 64 GB di RAM e un Ryzen 9 9950X; una richiesta alla volta; token al secondo mentre scrive la risposta, su testi che il
-motore non aveva mai visto. Ogni fonte dà il metodo, le prove e anche le peggiori.
+Tutte su un solo PC: una Radeon RX 7900 XTX (24 GB), un Ryzen 9 9950X (16 core) e 64 GB di RAM. Una richiesta alla volta; token al secondo mentre scrive la
+risposta, su testi che il motore non aveva mai visto. Ogni fonte dà il metodo, le prove e anche le peggiori.
+
+**Un modello più grande della scheda dipende anche dal processore e dalla RAM.** Quello che non sta nella scheda resta nella RAM, e una parte la calcola il
+processore. È il caso di Mistral 5 Nano, Qwen4-35B-A3B a 8 bit, Qwen3.8-Flash-Next e DeepSeek-V4.1-Flash, che legge anche dal disco; gli altri due stanno tutti
+nella scheda. Questo processore ha le istruzioni AVX-512: quando il motore di Nano ha cominciato a usarle, un testo di 16.384 token è stato letto a 1.132-1.145
+token al secondo invece degli 805-827 con AVX2 ([patch 0002](scripts/strata-nemochonk-patches/README.md)). Le misure dal 21 dicembre 2026 in poi sono con la
+scheda limitata a 2.500 MHz e il processore a 4,3 GHz ([perché](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)).
 
 | Modello | Prosa | Codice | File | Contesto | Fonte |
 |---|---|---|---|---|---|
@@ -245,9 +323,11 @@ Un'immagine 1280x704 con FLUX.2 klein 4B richiede 3,3 s, una clip di 5 secondi c
 ## Documenti e aiuto
 
 - [Tutti i documenti](docs/README.md), in inglese, secondo quello che vuoi fare.
-- Una domanda, un errore, una scheda che hai provato: [apri una segnalazione](https://github.com/sigma0101111/firemine-overgear/issues). Scrivi la scheda, il
-  sistema, il file del modello e che cosa dice il log. Per un problema di sicurezza: [SECURITY.md](SECURITY.md).
-- **Una prova su un'altra Radeon è l'aiuto più grande**: a parte la versione più vecchia sulla R9700, nessun'altra scheda è stata misurata.
+- **Una prova su un'altra Radeon è l'aiuto più grande**: a parte la versione più vecchia sulla R9700, nessun'altra scheda è stata misurata
+  ([la tabella delle schede](docs/cards.md)). `scripts/firemine report` scrive il testo,
+  [questo modulo](https://github.com/sigma0101111/firemine-overgear/issues/new?template=card.yml) lo riceve.
+- Una domanda o un errore: [apri una segnalazione](https://github.com/sigma0101111/firemine-overgear/issues). Scrivi la scheda, il sistema, il file del modello e
+  che cosa dice il log. Per un problema di sicurezza: [SECURITY.md](SECURITY.md).
 - Per proporre una modifica: [CONTRIBUTING.md](CONTRIBUTING.md). Per orientarti nel codice: [la guida](docs/agent-guide.md). Le prove del launcher non hanno
   bisogno di una scheda grafica: `python3 -m unittest discover -s tests/launcher -t .`
 
