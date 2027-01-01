@@ -28,7 +28,8 @@ firemine is made for **one trusted user on their own computer**. Please judge a 
 - It has no wall between itself and the models, the workflows and the settings: they are taken as the user's own. A
   model file from a source that you do not trust is read by large C++ and Python programs with your rights.
 - The build scripts download the source code of other projects at fixed commits, change it with patches and compile it.
-  Whoever runs them trusts those projects.
+  Whoever runs them trusts those projects. One exception: on a system without the Vulkan and SPIR-V headers, the
+  Khronos Group's repositories are taken as they are on that day. Your distribution's packages avoid it.
 - overgear lets a language model propose changes to code and runs them after its checks. Its walls lower the risk of an
   accident. They are not a promise against a hostile model.
 
