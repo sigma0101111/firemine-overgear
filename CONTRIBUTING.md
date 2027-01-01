@@ -16,8 +16,10 @@ Before you start, two things to know:
 
 ## Three ways
 
-1. **An issue**: a bug, a question, a model or a card that you would like to see supported. Use one of the two forms.
-   For a security problem use [SECURITY.md](SECURITY.md) and not an issue.
+1. **An issue**: a bug, a question, a card that you tried, a model or a card that you would like to see supported. Use one
+   of the three forms. For a security problem use [SECURITY.md](SECURITY.md) and not an issue.
+   The report of a card that you tried needs no agreement and no signature: paste what `scripts/firemine report` prints
+   into the form "I tried it on my card". [The README](README.md#try-it-on-your-card) has the way there.
 2. **A pull request**: copy the repository, make a branch from `main`, commit, open the pull request, fill in its form.
 3. **A patch file**, when you cannot or do not want to use the site's pull requests: make it with
    `git format-patch --stdout main..your-branch > my-change.patch` and attach it to an issue. A plain `git diff` is not
@@ -54,6 +56,25 @@ python3 -m overgear.whichtests --all                   # all of overgear's, for 
 Say in the proposal which ones you ran and what they said. If you could not run them, say that.
 
 A change to an engine (a patch, a kernel, a pin) also needs the checks that the README of its patch folder describes.
+`scripts/llama-patches` has none: its patches are listed in [the launcher's document](docs/multi-engine.md#llamacpp-patches),
+and their check is the next section.
+
+## Does your card compute correctly?
+
+firemine's patches for llama.cpp, as they are now, have run on one card only, a Radeon RX 7900 XTX. On another one a fault can show as wrong text
+instead of an error. llama.cpp has a test that computes each operation on the card and on the processor and compares the
+two. After a normal `scripts/build-llama.sh`, which leaves the patched source in `~/.cache/firemine`, the same script builds
+that test in a folder of its own:
+
+```bash
+scripts/build-llama.sh --backend vulkan --tree ~/.cache/firemine/llama.cpp-upstream --out build-ops --tests
+scripts/firemine stop    # the test needs the card for itself
+env $(scripts/firemine engine-env llama-vulkan) build-ops/bin/test-backend-ops test -b Vulkan0
+```
+
+The build compiles llama.cpp a second time. The test takes about four minutes on the RX 7900 XTX. It is passed when it says
+`Backend Vulkan0: OK`. Otherwise copy the lines with `FAIL` into the form "I tried it on my card": they name the operation, the
+types and the sizes. Afterwards `build-ops` can be deleted; the launcher never uses it.
 
 ## Accept the agreement
 
