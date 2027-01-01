@@ -72,9 +72,10 @@ scripts/firemine stop    # the test needs the card for itself
 env $(scripts/firemine engine-env llama-vulkan) build-ops/bin/test-backend-ops test -b Vulkan0
 ```
 
-The build compiles llama.cpp a second time. The test takes about four minutes on the RX 7900 XTX. It is passed when it says
-`Backend Vulkan0: OK`. Otherwise copy the lines with `FAIL` into the form "I tried it on my card": they name the operation, the
-types and the sizes. Afterwards `build-ops` can be deleted; the launcher never uses it.
+The build compiles llama.cpp a second time. On the RX 7900 XTX the test took nine minutes, with a processor that other programs
+kept busy, and all its 26,355 cases passed (2027-01-01). It is passed when it says `Backend Vulkan0: OK`. Otherwise copy the lines
+with `FAIL` into the form "I tried it on my card": they name the operation, the types and the sizes. Afterwards `build-ops` can be
+deleted; the launcher never uses it.
 
 ## Accept the agreement
 

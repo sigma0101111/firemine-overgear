@@ -157,7 +157,7 @@ I pacchetti qui sotto sono quelli di Arch e CachyOS. Su Debian, Ubuntu e Fedora 
 
 ```bash
 # i pacchetti (Arch, CachyOS); base-devel porta il compilatore C++
-sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-radeon python git
+sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-radeon vulkan-headers spirv-headers python git
 
 # firemine e il suo primo motore
 git clone https://github.com/sigma0101111/firemine-overgear ~/firemine
@@ -182,16 +182,18 @@ cd ~/firemine
 # registra il modello e ne scrive il nome, come qwen3-5-4b-q8-0-1a2b3c
 scripts/firemine add models/Qwen3.5-4B-Q8_0.gguf
 
-# lo misura, in token al secondo: con un motore solo il launcher lo fa soltanto se glielo chiedi
+# lo misura, in token al secondo; al posto di <nome> scrivi il nome che ha dato `add`.
+# Con un motore solo il launcher misura soltanto se glielo chiedi
 scripts/firemine calibrate <nome>
 
 # scrive la scheda, il PC e le misure in un testo da incollare; non ha dati personali, ma prima leggilo
 scripts/firemine report
 ```
 
-Dal clone alla misura ci sono voluti 1 minuto e 40 secondi sul PC delle [velocità qui sotto](#velocità-misurate), e 3 minuti e 40 secondi mentre altri programmi tenevano
-occupato il processore. È quasi tutta compilazione: 86 secondi su 12 core di un Ryzen 9 9950X, 111 su 6; un processore più vecchio ci mette di più. Non contano il download del
-modello e il tempo per scrivere i comandi.
+Da `git clone` alla velocità scritta da `calibrate` ci sono voluti 1 minuto e 40 secondi sul PC delle [velocità qui sotto](#velocità-misurate) (RX 7900 XTX, Ryzen 9
+9950X) con quasi nient'altro in funzione, e 3 minuti e 40 secondi mentre altri programmi tenevano occupato il processore: una prova per ciascuno. È quasi tutta
+compilazione: 86 secondi su 12 core, 111 su 6; un processore più vecchio ci mette di più. Non contano i pacchetti, che c'erano già, il download del modello e il tempo
+per scrivere i comandi.
 
 - **Il modello** è [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) a 8 bit, con licenza Apache 2.0. Su una scheda da 8 GB il launcher
   gli assegna un contesto di 32.768 token, e da 12 GB in su uno di 65.536: è un calcolo, mai provato su quelle schede.
@@ -225,7 +227,7 @@ I pacchetti (Arch, CachyOS) e il permesso di usare la scheda. Poi esci dalla ses
 
 ```bash
 sudo pacman -S --needed rocm-hip-sdk rocminfo hipblas hipblaslt rocblas \
-  base-devel cmake ninja shaderc vulkan-radeon python git bubblewrap
+  base-devel cmake ninja shaderc vulkan-radeon vulkan-headers spirv-headers python git bubblewrap
 sudo usermod -aG render,video "$USER"
 
 # il nome della tua scheda: gfx1100 è una RX 7900 XTX
@@ -313,9 +315,10 @@ risposta, su testi che il motore non aveva mai visto. Ogni fonte dà il metodo, 
 
 **Un modello più grande della scheda dipende anche dal processore e dalla RAM.** Quello che non sta nella scheda resta nella RAM, e una parte la calcola il
 processore. È il caso di Mistral 5 Nano, Qwen4-35B-A3B a 8 bit, Qwen3.8-Flash-Next e DeepSeek-V4.1-Flash, che legge anche dal disco; gli altri due stanno tutti
-nella scheda. Questo processore ha le istruzioni AVX-512: quando il motore di Nano ha cominciato a usarle, un testo di 16.384 token è stato letto a 1.132-1.145
-token al secondo invece degli 805-827 con AVX2 ([patch 0002](scripts/strata-nemochonk-patches/README.md)). Le misure dal 21 dicembre 2026 in poi sono con la
-scheda limitata a 2.500 MHz e il processore a 4,3 GHz ([perché](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)).
+nella scheda. Questo processore ha le istruzioni AVX-512: con la [patch che le ha portate](scripts/strata-nemochonk-patches/0002-avx512-bf16-cpu-experts.patch) nel
+motore di Nano, e che divide anche il lavoro in un altro modo, le richieste di codice sono state lette a 1.064 token al secondo invece di 564
+([la tabella](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)). Le misure dal 21 dicembre 2026 in poi
+sono con la scheda limitata a 2.500 MHz e il processore a 4,3 GHz ([perché](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)).
 
 | Modello | Prosa | Codice | File | Contesto | Fonte |
 |---|---|---|---|---|---|

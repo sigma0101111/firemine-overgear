@@ -156,7 +156,7 @@ yourself, and `scripts/build-llama.sh` names the others that are missing ([the l
 
 ```bash
 # the packages (Arch, CachyOS); base-devel brings the C++ compiler
-sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-radeon python git
+sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-radeon vulkan-headers spirv-headers python git
 
 # firemine and its first engine
 git clone https://github.com/sigma0101111/firemine-overgear ~/firemine
@@ -181,16 +181,17 @@ cd ~/firemine
 # registers the model and prints its id, like qwen3-5-4b-q8-0-1a2b3c
 scripts/firemine add models/Qwen3.5-4B-Q8_0.gguf
 
-# measures it, in tokens per second: with one engine alone the launcher does that only when it is told
+# measures it, in tokens per second; write the id that `add` printed in the place of <id>.
+# With one engine alone the launcher measures only when it is told
 scripts/firemine calibrate <id>
 
 # prints the card, the PC and the figures as a text to paste; it has no personal data, but read it first
 scripts/firemine report
 ```
 
-From the clone to the number it took 1 minute and 40 seconds on the PC of the [figures below](#measured-speeds), and 3 minutes and 40 seconds while other programs kept its
-processor busy. Almost all of it is the build: 86 seconds on 12 cores of a Ryzen 9 9950X, 111 on 6 of them; an older processor takes longer. The download of the model and
-the typing are not counted.
+From `git clone` to the speed that `calibrate` prints it took 1 minute and 40 seconds on the PC of the [figures below](#measured-speeds) (RX 7900 XTX, Ryzen 9 9950X)
+with almost nothing else running, and 3 minutes and 40 seconds while other programs kept its processor busy, one run each. Almost all of it is the build: 86
+seconds on 12 cores, 111 on 6; an older processor takes longer. Not counted: the packages, which were there already, the download of the model and the typing.
 
 - **The model** is [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) in 8 bits, under the Apache 2.0 licence. The launcher plans a
   context of 32,768 tokens for it on a card of 8 GB, and of 65,536 from 12 GB up: calculated, never tried on such cards.
@@ -223,7 +224,7 @@ The packages (Arch, CachyOS) and the right to use the card. Log out and in again
 
 ```bash
 sudo pacman -S --needed rocm-hip-sdk rocminfo hipblas hipblaslt rocblas \
-  base-devel cmake ninja shaderc vulkan-radeon python git bubblewrap
+  base-devel cmake ninja shaderc vulkan-radeon vulkan-headers spirv-headers python git bubblewrap
 sudo usermod -aG render,video "$USER"
 
 # your card's target: gfx1100 is an RX 7900 XTX
@@ -311,9 +312,9 @@ prompts that the engine had not seen. Each source gives the method, the runs and
 
 **A model larger than the card depends on the processor and the RAM too.** What does not fit in the card stays in the RAM, and the processor computes a part of it.
 Here that is Mistral 5 Nano, Qwen4-35B-A3B in 8 bits, Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash, which also reads from the disk; the other two are whole in the
-card. This processor has AVX-512: when Nano's engine began to use it, a prompt of 16,384 tokens was read at 1,132 to 1,145 tokens per second instead of 805 to 827
-with AVX2 ([patch 0002](scripts/strata-nemochonk-patches/README.md)). The figures from 2026-12-21 on were taken with the card limited to 2,500 MHz and the processor
-to 4.3 GHz ([why](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)).
+card. This processor has AVX-512: with the [patch that brought it](scripts/strata-nemochonk-patches/0002-avx512-bf16-cpu-experts.patch) to Nano's engine, and that
+also cuts the work in another way, coding prompts were read at 1,064 tokens per second instead of 564 ([the table](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)).
+The figures from 2026-12-21 on were taken with the card limited to 2,500 MHz and the processor to 4.3 GHz ([why](docs/amd-rdna3.md#nano-faster-with-experts-in-ram-the-cards-share-and-the-cpus-2026-12-19)).
 
 | Model | Prose | Code | File | Context | Source |
 |---|---|---|---|---|---|
