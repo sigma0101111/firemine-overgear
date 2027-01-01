@@ -17,7 +17,7 @@ built from the same source as another has the other's table (`{"engine", "same_a
 A cure is one of:
 
 - `arm`: a change of the start that an exploration arm gives: `extra_args` (words of the engine's command line), `options` (start options of the launcher, which the matrix plans the memory for),
-  `env` (variables of the engine), and `config_patch` and `extra_argv` as a knob of the catalog writes them; `{"row_delta": n}` as an option's value is the start's value and n, `{"row": key}` what was measured of the start (`findbase.Reader.row`: the larger steps for a prompt). With `knob` the cure is a knob of `overgear/knobs`:
+  `env` (variables of the engine), and `config_patch` and `extra_argv` as a knob of the catalog writes them; `{"row_delta": n}` as an option's value is the start's value and n, `{"row": key}` what is known of the start beside its options (`findbase.Reader.row`: the larger steps for a prompt, the room for an expert cache). With `knob` the cure is a knob of `overgear/knobs`:
   its `value` by name, some `values` of it that differ in one setting (a ladder), or without either the numbers of its ladder from the start's on, up (`towards` `beyond`, the default) or down (`below`); its class and its sentence of the numerics are the
   knob's (a table may write a field for the knob's name: the rule of the finding then says which it is), and it is left out, with a note, when the knob does not apply to the start (`knobs.applicable`). With `above` (the name of an option that it sets) it is offered only to a start whose value of that option is lower: what pays for a
   larger micro-batch buys nothing for a start that has one as large. `ladder` is `{"flag" | "option" | "env": name, "values": [...]}` when a setting has a few values worth trying.
@@ -326,16 +326,16 @@ def _cures(cures: list, fields: dict, ctx, repo: str) -> list:
 
 
 def ask(profile: dict, machine_facts: dict, intake: dict, groups: dict | None = None, flags: dict | None = None, repo: str = REPO, table: dict | None = None,
-        notes: list | None = None, drafting: dict | None = None, steps: str | None = None) -> list:
+        notes: list | None = None, drafting: dict | None = None, steps: str | None = None, cache_room: int | None = None) -> list:
     """The findings of a profile, in the order of the table: `[{"id", "part", "workload", "value", "min", "direction", "says", "cures"}]`. `value` is the figure the rule measured and `min`
     its threshold, `direction` says on which side of it the finding is (`over`: the figure is at or over it, `under`: it is under it; `trial`: there is no threshold, the figure only says what the cure is a try for). A hit can give its own `min` and `direction` when a rule has two figures;
     `own_floor` is there, and true, when the rule compared what it names with a floor of its own: that the whole `part` is near its floor says nothing of it then.
     `says` is the table's sentence with the numbers filled in and `cures` the table's, `Cure` dicts in order (`_cures`). `flags` is the engine's FLAGS.json (`overgear.flags`) for the `unused-switch` finding, None for none;
     `groups` the model's bytes (`tensor_groups`), read from the intake's file when not given; `repo` is where the patches of the `port` cures are; `drafting` what one draft more costs (`drafting_of`), None when it
-    is not known; `steps` the larger steps for a prompt that fit in the buffers of the start ("" for none, None when nobody measured them: `findbase.Reader`). What a rule could not judge is appended to `notes` when it is given. The profile's section is the table's `section` of PROFILE.json."""
+    is not known; `steps` the larger steps for a prompt that fit in the buffers of the start ("" for none, None when nobody measured them: `findbase.Reader`); `cache_room` the MiB of the expert cache that fits in the place of its layers on the card. What a rule could not judge is appended to `notes` when it is given. The profile's section is the table's `section` of PROFILE.json."""
     table = table or load_table(profile["engine"])
     ctx = reader(profile, machine_facts, intake, groups, table, flags)
-    ctx.drafting, ctx.steps = drafting, steps
+    ctx.drafting, ctx.steps, ctx.cache_room = drafting, steps, cache_room
     found = []
     for entry in table["findings"]:
         for hit in ctx.RULES[entry["rule"]](ctx, entry):

@@ -85,7 +85,7 @@ _KL_FLAGS = ("-fa", "--flash-attn", "on", "off", "auto")
 _KL_PATCH_KEYS = ("kv_type", "env")
 # The flags of llama-server that a start option of the adapter sets, and the option (`overgear.arms.OPTION_FLAGS`, which `arms.REFUSED_LLAMA_FLAGS` refuses in an arm). A catalog value
 # never writes one in `extra_argv`: the adapter writes the option's flag itself from the matrix's plan, `extra_argv` comes after it and llama.cpp keeps the last of a repeated flag,
-# so the flag would replace what the matrix planned and skip what the adapter refuses (`moe_cache_mib` on a build that has no expert cache). `validate` is the catalog's own check.
+# so the flag would replace what the matrix planned and skip what the adapter refuses (`moe_cache_mib` on a build whose server does not take the flag). `validate` is the catalog's own check.
 OPTION_FLAGS = arms.OPTION_FLAGS
 # The start options that say where the weights and the batches go: the placement that the matrix plans, which the screen compares between an arm and its base (`screen._arm_problem`).
 PLACEMENT = ("max_context", "gpu_layers", "cpu_moe_layers", "ubatch", "moe_cache_mib", "load_mode", "moe_cache_cpu_share", "threads")
@@ -119,6 +119,7 @@ PREDICATES: dict[str, Callable[[dict, dict], bool]] = {
     "vulkan": lambda intake, row: trees.LLAMA_ENGINES.get(row.get("engine"), (None, None))[1] == "vulkan",
     "hip": lambda intake, row: trees.LLAMA_ENGINES.get(row.get("engine"), (None, None))[1] == "hip",
     "cache": lambda intake, row: bool(row.get("moe_cache_mib")),
+    "cache_room": lambda intake, row: bool(row.get("cache_room_mib")),
     "pinned": lambda intake, row: row.get("load_mode") == "none",
     "kv_f16_only": lambda intake, row: bool(row.get("kv_f16_only")),
     "steps_unused": lambda intake, row: bool(row.get("measured_steps")) and not row.get("short_ubatch"),
@@ -137,6 +138,7 @@ PREDICATE_TEXT = {
     "vulkan": "the engine is a Vulkan build of llama.cpp (`llama-vulkan`, `llama-next-vulkan` or `llama-fm-vulkan`)",
     "hip": "the engine is a HIP build of llama.cpp (`llama-hip`, `llama-next-hip` or `llama-fm-hip`)",
     "cache": "the base row has an expert cache in VRAM (`moe_cache_mib` above 0: the matrix planned one for it, or the base arm asks for one)",
+    "cache_room": "the layers that the base row keeps on the card with their experts leave, when they go, the room of an expert cache that is of use (`cache_room_mib` of the base row, by the matrix's plan for one)",
     "pinned": "the base row loads its host experts into pinned memory (`load_mode` is `none`)",
     "kv_f16_only": "llama.cpp cannot quantize the K/V cache of the model, whose heads are not whole blocks of 32 values: the cache is f16 whatever is configured (`kv_f16_only` of the base row)",
     "steps_unused": "larger steps for a prompt were measured for this start (`overgear steps`: `measured_steps` of the base row) and the row does not use them",
@@ -158,8 +160,8 @@ def _check_options(where: str, options, engines: list) -> None:
                 raise _fail(where, "option %r is not an option of %s (it has %s)" % (key, engine, ", ".join(ADAPTERS[engine].OPTIONS)))
         kind = ADAPTERS[engines[0]].OPTIONS[key]
         if isinstance(value, dict) and set(value) == {"row"}:
-            if kind is not str or not isinstance(value["row"], str):
-                raise _fail(where, "option %r: row names a key of the base row, for an option of text" % key)
+            if kind not in (str, int) or not isinstance(value["row"], str):
+                raise _fail(where, "option %r: row names a key of the base row, for an option of text or a whole number" % key)
         elif isinstance(value, dict):
             if set(value) != {"row_delta"}:
                 raise _fail(where, "option %r: an object must be {\"row_delta\": n} or {\"row\": key}" % key)

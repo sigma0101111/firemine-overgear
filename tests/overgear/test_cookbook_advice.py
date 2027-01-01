@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from overgear import changes, cookbook_advice, stats
+from overgear import changes, conditions, cookbook_advice, stats
 from overgear.cookbook_advice import Advice, Subject, advise, stale, subject_of
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -78,7 +78,7 @@ def entry(campaign: str = "huihui", learned: str = "2026-12-17", values: list | 
     made = {"campaign": campaign, "measured": moment, "values_measured": moment if values else None, "patches_measured": moment if patches else None, "cures_measured": None,
             "model": "Huihui-Qwen3.5-4B-abliterated.Q8_0", "traits": dict(TRAITS), "weights_bytes": WEIGHTS, "format": "Q8_0",
             "context": 262144, "card": CARD, "build": copy.deepcopy(BUILD), "base": copy.deepcopy(BASE), "base_gap_pct": {"u2": 0.5, "u5": 0.6}, "values": values or [],
-            "patches": patches or [], "cures": [], "tried": [], "baseline": {"llama-vulkan": {"u2": 100.0}}, "adopted": None, "phase_minutes": {}}
+            "patches": patches or [], "cures": [], "tried": [], "closed_under": [], "singles": [], "baseline": {"llama-vulkan": {"u2": 100.0}}, "adopted": None, "phase_minutes": {}}
     made.update(changes)
     return made
 
@@ -612,7 +612,7 @@ class AdviseTest(unittest.TestCase):
         for name in ("Subject", "Advice", "subject_of", "stale", "advise", "ask"):
             self.assertTrue(hasattr(cookbook_advice, name), name)
         self.assertEqual([field.name for field in dataclasses.fields(Advice)], ["skip_values", "skip_families", "known_values", "hints"])
-        self.assertEqual([field.name for field in dataclasses.fields(Subject)], ["build", "card", "format", "context", "weights_bytes", "base", "traits", "campaign"])
+        self.assertEqual([field.name for field in dataclasses.fields(Subject)], ["build", "card", "format", "context", "weights_bytes", "base", "traits", "campaign", "now"])
 
 
 class JudgedWorkloadsTest(unittest.TestCase):
@@ -1096,6 +1096,19 @@ class ExpertsInRamTest(unittest.TestCase):
         self.assertEqual(self.ask([self.at(0.5, base=None)], 0.5).skip_values, {})
 
 
+class ConditionsTest(unittest.TestCase):
+    """What was closed under other conditions than those of now is not left out."""
+
+    def test_a_value_and_a_family_are_tried_again_and_the_value_says_why(self):
+        found = entry("old", values=[value("v1", "slower", {"u2": -8.0}), value("v2", "slower", {"u2": -8.0})], patches=[patch("family-x-c1", "slower"), patch("family-y-c2", "slower")],
+                      closed_under=[{"levers": ["v1", "patch family-x-c1"], "copy_queue": "compute"}, {"levers": ["v2", "patch family-y-c2"], "copy_queue": "universal"}])
+        result = advise([found], subject(now={"copy_queue": "universal"}), ["u2"])
+        self.assertEqual((list(result.skip_values), list(result.skip_families), result.known_values), (["v2"], ["y"], {"v2": "slower"}))
+        self.assertEqual(result.hints, ["v1 is tried again: it was slower in old (2026-12-17), but under other conditions: compute queue then, universal queue now."])
+        result = advise([found], subject(), ["u2"])  # what this PC is like is not known: every word stands
+        self.assertEqual((list(result.skip_values), list(result.skip_families), result.hints), (["v1", "v2"], ["x", "y"], []))
+
+
 class AskTest(unittest.TestCase):
     """`ask`: the recipe of an intake and an engine in a repository, and what it says to a campaign with a base."""
 
@@ -1129,6 +1142,13 @@ class AskTest(unittest.TestCase):
         self.assertEqual(cookbook_advice.ask(self.intake, "llama-vulkan", self.repo, TRAITS, ["u2"], BASE, {"v": {"options": {"x": "other"}}})[1].skip_values, {})
         self.assertEqual(cookbook_advice.ask(self.intake, "llama-vulkan", self.repo, TRAITS, ["u2"], BASE, same, {"v"})[1].skip_values, {})
         self.assertEqual(list(cookbook_advice.ask(self.intake, "llama-vulkan", self.repo, TRAITS, ["u2"], BASE, same, set())[1].skip_values), ["v"])
+
+    def test_the_conditions_of_now_reach_the_advice(self):
+        self.recipe(entry("a", values=[value("v", "slower", {"u2": -8.0})], closed_under=[{"levers": ["v"], "copy_queue": "compute"}]))
+        with mock.patch.object(conditions, "now", return_value={"copy_queue": "universal"}) as now:
+            for config, skipped in ((None, ["v"]), ({"llama": {}}, [])):
+                self.assertEqual(list(cookbook_advice.ask(self.intake, "llama-vulkan", self.repo, TRAITS, ["u2"], BASE, config=config)[1].skip_values), skipped)
+        now.assert_called_once_with({"llama": {}}, self.intake, "llama-vulkan")
 
     def test_the_values_that_depend_on_the_experts_in_ram_reach_the_advice(self):
         self.recipe(entry("a", values=[value("v", "slower", {"u2": -8.0}, change={"options": {"x": "v"}})], base={**BASE, "ram_share": 0.0}))
@@ -1319,6 +1339,44 @@ class SameTraitsTest(unittest.TestCase):
         return {"cure": " ".join(changes.words(change)) if change else "a patch", "key": key or cookbook_advice.cookbook.cure_key({"kind": "arm", **change}), "change": change,
                 "class": {"exact": "rounding", "numerics": None}, "findings": ["f"], "with": [], "series": "improve-r1-best", "verdicts": verdicts, "change_pct": figures,
                 "outcome": cookbook_advice.cookbook.outcome_of(verdicts), **more}
+
+    def test_what_was_closed_under_other_conditions_leaves_nothing_out(self):
+        slow = [{"levers": ["arm NAME"], "copy_queue": "compute"}]
+        self.recipe("c1", self.cure({"env": {"NAME": "1"}}, {"u2": -9.0}), closed_under=slow)
+        ask = lambda now: cookbook_advice.lost(self.intake, "llama-vulkan", self.repo, self.TRAITS, BUILD, ["u2"], now)
+        self.assertEqual([len(ask(now)) for now in (None, {}, {"copy_queue": "compute"}, {"copy_queue": "universal"})], [1, 1, 1, 0])
+
+    def reopened(self, now: dict) -> list:
+        return cookbook_advice.reopened(self.intake, "llama-vulkan", self.repo, now)
+
+    def test_the_campaign_tries_again_what_it_closed_under_other_conditions_and_did_not_judge_since(self):
+        """A value of the screen and a cure that an exploration tried come back; the K/V type is no loop's to change, a value that the loop judged later under the conditions of now is known, and a patch is a research night's."""
+        found = [value("threads16", "none", change={"options": {"cpu_threads": 16}}), value("kvf16", "slower", change={"config_patch": {"llama": {"<engine>": {"kv_type": "f16"}}}}),
+                 value("depth5", "slower", change={"options": {"spec": 5}}), value("bigger", "none", change={"options": {"ubatch": {"row": "ubatch"}}}), value("good", "faster", {"u2": 9.0})]
+        then = {"ram_free_gib": 40, "copy_queue": "universal"}
+        moment = "2026-12-19T10:00:00+01:00"
+        made = entry("mine", "2026-12-19", values=found, patches=[{**patch("family-x-c1", "slower"), "verdicts": {"u2": "slower"}}], cures=[self.cure(self.SPEC_5, {"u2": 0.1})], cures_measured=moment,
+                     tried=[{"cure": "--lookup 3", "key": "arm --lookup", "with": [], "says": "worse", "change_pct": {"u2": -5.0}, "source": "improve-r1-e1", "at": moment}],
+                     closed_under=[{"levers": ["threads16", "kvf16", "depth5", "bigger", "patch family-x-c1", "arm --lookup"], **then}, {"levers": ["arm spec"], "ram_free_gib": 55}])
+        cookbook_advice.cookbook.put({"arch": "qwen35", "engine": "llama-vulkan", "memory": "vram"}, made, self.repo)
+        self.assertEqual(self.reopened({"ram_free_gib": 44}), [])
+        again = self.reopened({"ram_free_gib": 54, "copy_queue": "universal"})
+        self.assertEqual([(item["lever"], item["key"], item["change"]) for item in again],
+                         [("threads16", "arm cpu_threads", {"options": {"cpu_threads": 16}}), ("bigger", "arm ubatch", None), ("arm --lookup", "arm --lookup", None)])
+        self.assertEqual([item["why"] for item in again][::2], ["threads16 made no difference in mine (2026-12-19), but under other conditions: 40 GiB of RAM free then, 54 GiB of RAM free now",
+                                                               "arm --lookup was worse in mine (2026-12-19), but under other conditions: 40 GiB of RAM free then, 54 GiB of RAM free now"])
+        self.assertEqual(again[0]["changed"], {"ram_free_gib": (40, 54)})
+        self.intake["slug"] = "another"
+        self.assertEqual(self.reopened({"ram_free_gib": 54}), [])
+
+    def test_single_runs_of_other_conditions_ask_for_a_measurement_until_there_is_a_word(self):
+        single = {"what": "a cache of the experts", "key": "arm --cache", "figures": {"without": 113.3, "with": 94.1}, "unit": "ms a token", "source": "a", "at": "2026-12-28T20:00:00+01:00", "under": {"copy_queue": "compute"}}
+        self.recipe("mine", self.cure(self.SPEC_5, {"u2": 9.0}), arch="qwen35", singles=[single, {**single, "source": "b"}])
+        self.assertEqual(self.reopened({"copy_queue": "compute"}), [])
+        (found,) = self.reopened({"copy_queue": "universal"})
+        self.assertEqual((found["lever"], found["change"], found["why"]), ("arm --cache", None, "a cache of the experts has single runs alone (2026-12-28), under other conditions: compute queue then, universal queue now"))
+        self.recipe("mine", self.cure(self.SPEC_5, {"u2": 9.0}), arch="qwen35", singles=[single], tried=(("arm --cache", "--cache 3", "unclear"),))
+        self.assertEqual(self.reopened({"copy_queue": "universal"}), [])
 
     def worked(self, traits: dict | None = TRAITS) -> dict:
         return cookbook_advice.cures_that_worked(self.intake, "llama-vulkan", self.repo, traits)

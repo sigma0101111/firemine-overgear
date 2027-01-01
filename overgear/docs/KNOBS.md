@@ -41,6 +41,7 @@ A knob is one change to the base arm that overgear can test. Each value of a kno
 - `vulkan`: the engine is a Vulkan build of llama.cpp (`llama-vulkan`, `llama-next-vulkan` or `llama-fm-vulkan`)
 - `hip`: the engine is a HIP build of llama.cpp (`llama-hip`, `llama-next-hip` or `llama-fm-hip`)
 - `cache`: the base row has an expert cache in VRAM (`moe_cache_mib` above 0: the matrix planned one for it, or the base arm asks for one)
+- `cache_room`: the layers that the base row keeps on the card with their experts leave, when they go, the room of an expert cache that is of use (`cache_room_mib` of the base row, by the matrix's plan for one)
 - `pinned`: the base row loads its host experts into pinned memory (`load_mode` is `none`)
 - `kv_f16_only`: llama.cpp cannot quantize the K/V cache of the model, whose heads are not whole blocks of 32 values: the cache is f16 whatever is configured (`kv_f16_only` of the base row)
 - `steps_unused`: larger steps for a prompt were measured for this start (`overgear steps`: `measured_steps` of the base row) and the row does not use them
@@ -64,7 +65,7 @@ A knob is one change to the base arm that overgear can test. Each value of a kno
 | `readahead_off` | bitwise | sentence | `readahead_off` | readahead |  |
 | `readahead_on` | bitwise | sentence | `readahead_on` | experts_on_cpu | readahead |
 | `short_ubatch_off` | rounding | sentence | `short_ubatch_off` | short_ubatch |  |
-| `moe_cache` | rounding | `kl` | `mcache1024` | experts_on_cpu | cache |
+| `moe_cache` | rounding | `kl` | `mcache`, `mcache_cs09` | experts_on_cpu, cache_room | cache |
 | `moe_nocache` | rounding | `kl` | `nocache` | cache |  |
 | `cpu_pin` | bitwise | sentence | `pin16` | experts_on_cpu |  |
 | `poll` | bitwise | sentence | `poll0`, `poll100` | experts_on_cpu |  |
@@ -319,17 +320,18 @@ Engines: `llama-vulkan`, `llama-hip`. Class: **rounding**. Numerics: a sentence 
 
 Engines: `llama-vulkan`, `llama-hip`, `llama-next-vulkan`, `llama-next-hip`, `llama-fm-vulkan`, `llama-fm-hip`. Class: **rounding**. Numerics: `kl`.
 
-- **What.** An expert cache in VRAM for a base that has none, option `moe_cache_mib` (`--moe-cache-mib 1024`): the matrix makes the row again for it (the experts of every trunk block stay in host RAM and the cache takes the VRAM asked for).
-- **Cost it acts on.** The share of the host-resident experts that is computed on the GPU, for VRAM: the cache replaces the layers that the plan kept on the card by a cache of experts. It depends on the experts the host holds: it caches those that live in RAM. A base that has a cache already (the matrix plans one when it is useful) is not tried with a smaller one (`moe_nocache` is its control), and an engine whose adapter has no `moe_cache` (the first pin's pair: its cache is the early one and nothing plans it) refuses the option, so the value is left out with the adapter's words.
+- **What.** An expert cache in VRAM for a base that has none, in the room of the layers that the base keeps on the card: option `moe_cache_mib` (`--moe-cache-mib`) with the size that the matrix's plan for a cache gives at the base's context (`cache_room_mib` of the row). The matrix makes the row again for it: the experts of every trunk block stay in host RAM and the cache takes the VRAM that they leave. `mcache` has no share of the misses for the CPU (each is uploaded and computed on the card), `mcache_cs09` gives the CPU nine tenths of them (`--moe-cache-cpu-share 0.9`).
+- **Cost it acts on.** The share of the host-resident experts that is computed on the GPU, for the same VRAM: the cache holds the experts that are asked for most, of any layer, where the plan kept every expert of a few layers. It depends on the experts the host holds: it caches those that live in RAM or on the disk. A base that has a cache already (the matrix plans one when it is useful) is not tried with another (`moe_nocache` is its control), and a build whose llama-server does not take `--moe-cache-mib` refuses the option, so the values are left out with the adapter's words.
 - **Depends on the experts in RAM.** Yes (`depends_on_ram`): the recipe speaks for a value of this knob only for a campaign whose share of layers with their experts in RAM is within 10 points of the entry's.
 - **Why this class.** Inferred: with the default `--moe-cache-cpu-share 0` every expert of a cached layer is computed on the device (hits from the slots, misses uploaded and computed there; llama.cpp's src/llama-moe-cache.cpp:185-186 and :913-914), where the CPU computed it before: another unit and another order of the sums, the change `moe_cpu` makes for one layer, here for all the host layers. The KL gate judges it (`ref_tool` takes `--moe-cache-mib` and `--moe-cache-cpu-share`).
 - **Numerics.** `kl`
-- **Needs.** `experts_on_cpu`
+- **Needs.** `experts_on_cpu`, `cache_room`
 - **Not with.** `cache`
 - **Values** (each is an arm, named as shown):
-  - `mcache1024`: `{"options": {"moe_cache_mib": 1024}}`
-- **History on this machine.** HIP, Qwen3.6 35B, the experts of 4 layers on the CPU, drafts of 2: quick 159.3 against 136.4 to 141.5, real 154.7 against 137.7 to 139.1, edit 175.3 against 156.6 (+12 %), VRAM 22585 against 21562 MiB; not adopted, because it takes the same VRAM as the whole model, which gives +47 %. Measured on HIP only: the cache is in libllama (src/llama-moe-cache.cpp), so it may work on Vulkan too. The pinned first build's cache is the early one and the launcher refuses the option on it; the second build's cache is planned by the matrix (docs/multi-engine.md, "The expert cache"): on Mistral 5 Nano with HIP the plan is the cache, the pinned load, a CPU share and 14 threads.
-- **Source.** docs/amd-rdna3.md; llama.cpp src/llama-moe-cache.cpp.
+  - `mcache`: `{"options": {"moe_cache_mib": {"row": "cache_room_mib"}}}`
+  - `mcache_cs09`: `{"options": {"moe_cache_mib": {"row": "cache_room_mib"}, "moe_cache_cpu_share": 0.9}}`
+- **History on this machine.** HIP, Qwen3.6 35B, the experts of 4 layers on the CPU, drafts of 2, a cache of 1024 MiB: quick 159.3 against 136.4 to 141.5, real 154.7 against 137.7 to 139.1, edit 175.3 against 156.6 (+12 %), VRAM 22585 against 21562 MiB; not adopted, because it takes the same VRAM as the whole model, which gives +47 %. llama-vulkan, DeepSeek-V4.1-Flash UD-IQ1_S at 524288 tokens with its experts read from the NVMe disk, 2026-12-28, before the universal queue: four pairs of single runs by hand, 36 layers of experts on the host against all 40 with a cache of 12000 MiB and a share of 0.9 for the CPU, 3 to 17 % less time a token in each pair, no verdict (docs/amd-rdna3.md). The first pin's cache is the early one, which a start has only when it asks for it; the second build's is planned by the matrix (docs/multi-engine.md, "The expert cache"): on Mistral 5 Nano with HIP the plan is the cache, the pinned load, a CPU share and 14 threads.
+- **Source.** docs/amd-rdna3.md ("HIP", and the record of 2026-12-28); llama.cpp src/llama-moe-cache.cpp; firemine/matrix.py (`_llama_cache_room`).
 
 ### moe_nocache
 

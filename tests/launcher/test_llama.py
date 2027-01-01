@@ -323,9 +323,7 @@ class LlamaAdapterTest(Case):
                 self.assertEqual(off.env_set, {"GPU_PINNED_MIN_XFER_SIZE": None}, name)
 
     def test_a_build_without_the_expert_cache_refuses_its_options(self):
-        # the first pinned build (b12977) has the flags --moe-cache-mib and --moe-cache-cpu-share, but its cache is the early one: no lookup
-        # within the graph, no experts held in the compute buffers, no direct reads. Nothing in the launcher plans it, so the options that
-        # exist for the second build's cache are refused there (-lm, -t and --spec-draft-n-ubatch are in both builds and are not)
+        # a server that does not know --moe-cache-mib would end at the start: the two options of the cache are refused (-lm, -t and --spec-draft-n-ubatch are in every build and are not)
         for name in ("llama-vulkan", "llama-hip"):
             adapter = LlamaAdapter(name, "/bin/llama-server")
             self.assertIs(adapter.moe_cache, False)
@@ -333,12 +331,36 @@ class LlamaAdapterTest(Case):
                 with self.assertRaises(ValueError, msg=(name, bad)) as raised:
                     adapter.check_options(bad)
                 self.assertIn("expert cache", str(raised.exception))
+                self.assertIn("(/bin/llama-server) does not take --moe-cache-mib", str(raised.exception))
                 self.assertIn(name, str(raised.exception))
             # an option that asks for nothing is no request for the cache
             self.assertEqual(adapter.check_options({"moe_cache_mib": 0, "moe_cache_cpu_share": 0}),
                              {"moe_cache_mib": 0, "moe_cache_cpu_share": 0.0})
             self.assertEqual(adapter.check_options({"load_mode": "none", "threads": 14, "draft_ubatch": 128}),
                              {"load_mode": "none", "threads": 14, "draft_ubatch": 128})
+
+    def test_a_build_whose_server_takes_the_flag_takes_the_options_of_the_cache(self):
+        # the first pinned build (b12977) has the early cache, which the matrix does not plan by itself (`moe_cache` false) and a start may ask for
+        bin_dir = os.path.join(self.dir, "build", "bin")
+        os.makedirs(bin_dir)
+        server, library = os.path.join(bin_dir, "llama-server"), os.path.join(bin_dir, "libllama-common.so")
+        asked = {"moe_cache_mib": 6464, "moe_cache_cpu_share": 0.9}
+        for path in (library, server):  # the parser of the command line is in the library beside the program, or in the program of a static build
+            with open(server, "wb") as program, open(library, "wb") as parser:
+                program.write(b"\x7fELF"), parser.write(b"\x7fELF --moe-cache-mib-per-device\0")
+            adapter = LlamaAdapter("llama-vulkan", server)
+            self.assertFalse(adapter.has_cache())  # another flag that begins with the same words
+            with open(path, "ab") as stream:
+                stream.write(b"\0--moe-cache-mib\0")
+            self.assertTrue(adapter.has_cache())  # the build was made again: its files are read again
+            self.assertIs(adapter.moe_cache, False)
+            self.assertEqual(adapter.check_options(asked), asked)
+            argv = adapter.build_launch({"id": "m", "path": "/m.gguf", "descriptor": {}}, asked, 18111).argv
+            self.assertEqual([argv[argv.index(flag) + 1] for flag in ("--moe-cache-mib", "--moe-cache-cpu-share")], ["6464", "0.9"])
+        os.remove(server), os.remove(library)
+        self.assertFalse(LlamaAdapter("llama-vulkan", server).has_cache())  # not built
+        self.assertFalse(LlamaAdapter("llama-vulkan", "llama-server").has_cache())  # found on PATH: nothing is beside it
+        self.assertTrue(LlamaAdapter("llama-next-vulkan", server, moe_cache=True).has_cache())  # the configuration says that the matrix plans one
 
     def test_dflash2_drafter_argv(self):
         models = os.path.join(self.dir, "models")

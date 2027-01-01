@@ -26,6 +26,7 @@ sent is one line of `<lab>/prscout/requests.log`."""
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import hashlib
 import http.client
@@ -37,6 +38,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from datetime import datetime
 
 from firemine import config as firemine_config, hardware
@@ -70,6 +72,7 @@ TERMS_PER_QUERY = 5
 MAX_NAME_QUERIES = 2
 # A body, a comment, a line and a list are cut here: a pull request can hold megabytes, and the evidence is in a line.
 TEXT_MAX, LINE_MAX, EVIDENCE_MAX, FILES_LISTED, LISTED_MAX, SECTIONS_MAX = 20000, 600, 6, 25, 60, 20
+PAGE_MAX = 80000  # of a repository's first page, which has its tables of speeds far down
 # Lines (blank ones too) after a line that names a card for which the card still counts: a table or a log that names its device once, above its figures. A heading ends it.
 CARD_WINDOW = 6
 # How many open bugs that name an architecture or a model are listed (`issues`).
@@ -224,21 +227,19 @@ def terms_pattern(words: list[str]) -> re.Pattern | None:
     return re.compile(r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(re.escape(word).replace(r"\ ", r"[ _-]?") for word in words), re.IGNORECASE)
 
 
-def evidence_lines(text: str, source: dict, this: Card, names: re.Pattern | None) -> list[dict]:
-    """The lines of `text` that are evidence of a gain, each `{"kind", "scope", "where", "author", "date", "url", "line", "figure", "card_line", "truncated"}`; `source` gives
-    `where` (`title`, `body` or `comment`), `author`, `date` and `url`. A **figure** is a line with a speed figure (`speed_figure`; a header row of a table is no result). Its scope
-    is the card the line names or, when it names none, the card the last line within `CARD_WINDOW` lines named (a table or a log that names its device once, above its figures; a
-    heading ends it) or, failing that, the card the text's first line names (a comment that begins "Tested on an RX 7900 XTX" is about that card throughout); `card_line` is the
-    line that gave the card, and the scope is `unnamed` when no card was named. A **claim** is a line with a speed word and no figure that names this card or its family (scope
-    `this-card`, `same-family`) or one of the asked-for names (scope `model`). The line is kept as written, stripped and cut at `LINE_MAX` characters (`truncated`)."""
-    found, context, opening, in_table, table_speed = [], None, None, False, False
+def placed_lines(text: str, this: Card) -> Iterator[tuple[str, str | None, str | None, str | None, str | None]]:
+    """The lines of `text` that are not empty, stripped, each with the card that it is about: `(line, own, scope, card_line, header)`. `own` is the scope (`card_scope`) of the card that the line names itself; `scope`
+    is that one or, when it names none, the one of the card that the last line within `CARD_WINDOW` lines named (a table or a log that names its device once, above its figures; a heading ends it) or, failing that, of
+    the card that the first line of the text names (a comment that begins "Tested on an RX 7900 XTX" is about that card throughout); `card_line` is the line that gave it. `header` is the first row of the table that
+    the line is a row of: that row itself and the rule under it are no lines of their own."""
+    context, opening, header = None, None, None
     for raw in clean(text).split("\n"):
         line = raw.strip()
         own, scope, card_line = card_scope(line, this), None, None
         if opening is None and line:
             opening = [own, line] if own else False  # a text that says in its first line where it was tested is about that card throughout
         if own:
-            context, scope = [own, line, CARD_WINDOW], own
+            context, scope, card_line = [own, line, CARD_WINDOW], own, line
         elif context:
             context[2] -= 1
             if context[2] < 0 or line.startswith("#"):
@@ -248,13 +249,23 @@ def evidence_lines(text: str, source: dict, this: Card, names: re.Pattern | None
         if scope is None and opening and line:
             scope, card_line = opening
         if not line.startswith("|"):
-            in_table = table_speed = False
-        elif not in_table:  # the first row of a table is its header: it says what the columns are, it is not a result
-            in_table, table_speed = True, bool(_TABLE_UNITS.search(line))
+            header = None
+        elif header is None:  # the first row of a table is its header: it says what the columns are, it is not a result
+            header = line
             continue
-        if not line or (in_table and not line.strip("|:- ")):
-            continue
-        figure = speed_figure(line, table_speed)
+        if line and (header is None or line.strip("|:- ")):
+            yield line, own, scope, card_line, header
+
+
+def evidence_lines(text: str, source: dict, this: Card, names: re.Pattern | None) -> list[dict]:
+    """The lines of `text` that are evidence of a gain, each `{"kind", "scope", "where", "author", "date", "url", "line", "figure", "card_line", "truncated"}`; `source` gives
+    `where` (`title`, `body` or `comment`), `author`, `date` and `url`. A **figure** is a line with a speed figure (`speed_figure`; a header row of a table is no result). Its scope
+    is that of the card that the line is about (`placed_lines`), and `unnamed` when no card was named; `card_line` is the line that gave the card, when it is another one. A **claim** is
+    a line with a speed word and no figure that names this card or its family (scope `this-card`, `same-family`) or one of the asked-for names (scope `model`). The line is kept as
+    written, stripped and cut at `LINE_MAX` characters (`truncated`)."""
+    found = []
+    for line, own, scope, card_line, header in placed_lines(text, this):
+        figure = speed_figure(line, bool(header and _TABLE_UNITS.search(header)))
         if figure:
             kind, scope = "figure", scope or "unnamed"
         elif _SPEED_WORDS.search(line) and own in ("this-card", "same-family"):
@@ -312,10 +323,11 @@ class _SameHost(urllib.request.HTTPRedirectHandler):
 
 class Client:
     """The GitHub API as one run uses it: the cache of answers, the rate limit and the budget of requests. `get` returns an answer, or raises `NotRead` when the run is stopped
-    for that bucket and the cache has nothing of it; a `Stopped` is recorded in `stops` and ends the requests to its bucket (`all`: to every one) for the rest of the run."""
+    for that bucket and the cache has nothing of it; a `Stopped` is recorded in `stops` and ends the requests to its bucket (`all`: to every one) for the rest of the run. A limit
+    that ends within `patience` seconds is waited for instead: the search bucket is a minute's, and a look that nobody waits for asks more than one of them holds."""
 
-    def __init__(self, base_url: str, root: str, token: str | None, max_requests: int, clock=time.time):
-        self.base_url, self.root, self.max_requests, self.clock = base_url.rstrip("/"), root, max_requests, clock
+    def __init__(self, base_url: str, root: str, token: str | None, max_requests: int, clock=time.time, patience: float = 0):
+        self.base_url, self.root, self.max_requests, self.clock, self.patience = base_url.rstrip("/"), root, max_requests, clock, patience
         self.cache_dir = os.path.join(root, CACHE_DIR)
         # The token goes to the API's own host and to no other.
         self.token = token if token and self.base_url == API_URL else None
@@ -356,6 +368,10 @@ class Client:
         seen = self.limits.get(resource)
         now = self.clock()
         if not isinstance(seen, dict):
+            return
+        until = max(seen.get("blocked_until", 0), seen.get("reset", 0) if seen.get("remaining", floor + 1) <= floor else 0)
+        if now < until <= now + self.patience:
+            time.sleep(until - now + 1)
             return
         if seen.get("blocked_until", 0) > now:
             raise Stopped(resource, f"GitHub asked to wait until {_clock_time(seen['blocked_until'])} (its secondary rate limit): the {resource} requests stop here")
@@ -522,11 +538,37 @@ def slim_issues(payload) -> dict:
                       for item in _expect(payload.get("items", []), list, "a search's items") if isinstance(item, dict) and isinstance(item.get("number"), int) and "pull_request" not in item]}
 
 
+def slim_texts(payload) -> dict:
+    """A search for issues and pull requests of every repository as kept, what `strangers` reads the speeds in: `total_count` and the `items`, each `{"repository" (owner and name), "title", "body", "url", "updated"}`.
+    Who wrote them is dropped here."""
+    payload = _expect(payload, dict, "a search")
+    return {"total_count": int(payload.get("total_count") or 0),
+            "items": [{"repository": found.group(1), "title": " ".join(_text(item.get("title"), 300).split()), "body": _text(item.get("body")), "url": item.get("html_url") or "", "updated": item.get("updated_at") or ""}
+                      for item in _expect(payload.get("items", []), list, "a search's items") if isinstance(item, dict) and (found := _OF_REPOSITORY.search(str(item.get("repository_url"))))]}
+
+
 def slim_repository(payload) -> dict:
+    """What a repository is: `full_name`, `fork`, `source` (what a fork was made from), `default_branch`, `archived`, and what it says of itself: `description`, `language`, `stars`, `pushed`."""
     payload = _expect(payload, dict, "a repository")
     source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
     return {"full_name": payload.get("full_name"), "fork": bool(payload.get("fork")), "source": source.get("full_name"), "default_branch": payload.get("default_branch"),
-            "archived": bool(payload.get("archived"))}
+            "archived": bool(payload.get("archived")), "description": " ".join(_text(payload.get("description"), 300).split()), "language": payload.get("language"),
+            "stars": int(payload.get("stargazers_count") or 0), "pushed": payload.get("pushed_at") or ""}
+
+
+def slim_repositories(payload) -> dict:
+    """A search for repositories as kept: `total_count` and the `items`, the facts (`slim_repository`) of each."""
+    payload = _expect(payload, dict, "a search")
+    return {"total_count": int(payload.get("total_count") or 0), "items": [slim_repository(item) for item in _expect(payload.get("items", []), list, "a search's items") if isinstance(item, dict)]}
+
+
+def slim_readme(payload) -> str:
+    """The text of a repository's first page, cut at `PAGE_MAX` characters."""
+    payload = _expect(payload, dict, "a page")
+    try:
+        return _text(base64.b64decode(payload.get("content") or "").decode("utf-8", "replace"), PAGE_MAX)
+    except ValueError:
+        return ""
 
 
 def slim_pull(payload) -> dict:
@@ -559,6 +601,7 @@ def slim_files(payload) -> list:
 
 _TERM = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,60}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_OF_REPOSITORY = re.compile(r"/repos/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$")
 _GITHUB = re.compile(r"^(?:https://github\.com/|git@github\.com:)([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$")
 
 

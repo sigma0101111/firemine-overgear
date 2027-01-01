@@ -66,8 +66,8 @@ ANCHOR = "## What would make the models faster here"
 KEY = {"arch": "qwen4", "engine": "llama-vulkan", "memory": "vram"}
 ENTRY = {"campaign": "m1", "measured": "2026-12-15"}
 RECIPE = "overgear/recipes/qwen4--llama-vulkan--vram.json"
-OLD_RECIPE = json.dumps({"schema": 2, "key": KEY, "entries": [recipe_entry("the-one-that-was-there")]}, indent=2) + "\n"  # a recipe as `cookbook.put` writes it
-NEW_RECIPE = json.dumps({"schema": 2, "key": KEY, "entries": [recipe_entry("the-one-that-was-there"), recipe_entry("m1")]}, indent=2) + "\n"
+OLD_RECIPE = json.dumps({"schema": cookbook.SCHEMA, "key": KEY, "entries": [recipe_entry("the-one-that-was-there")]}, indent=2) + "\n"  # a recipe as `cookbook.put` writes it
+NEW_RECIPE = json.dumps({"schema": cookbook.SCHEMA, "key": KEY, "entries": [recipe_entry("the-one-that-was-there"), recipe_entry("m1")]}, indent=2) + "\n"
 NOTHING = "the campaign has neither a screen nor a patch series: nothing to learn"
 OLD_RUNS = {"base1": [100.0, 101.0, 99.0], "base2": [100.5, 100.0, 99.5]}
 NEW_RUNS = {"best1": [130.0, 131.0, 129.0], "best2": [130.5, 130.0, 129.5]}

@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "gemma4",
     "engine": "llama-vulkan",
@@ -110,6 +110,15 @@
         }
       ],
       "tried": [],
+      "closed_under": [
+        {
+          "levers": [
+            "arm -ub"
+          ],
+          "copy_queue": "universal"
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 117.413,
@@ -418,6 +427,26 @@
       "patches": [],
       "cures": [],
       "tried": [],
+      "closed_under": [
+        {
+          "levers": [
+            "ub128",
+            "ub256",
+            "ub1024",
+            "kvq8",
+            "queue_off",
+            "nodes50",
+            "nodes200",
+            "mmvq_off",
+            "mmvq_force",
+            "t8",
+            "t12",
+            "lazy_off"
+          ],
+          "copy_queue": "universal"
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 162.0,

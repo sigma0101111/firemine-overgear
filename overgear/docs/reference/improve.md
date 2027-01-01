@@ -92,6 +92,19 @@ at `--stop`. The last two are looked at between two steps, and the next `improve
   `Forse la scheda video sbaglia i calcoli: riavvia il PC.`
 - An engine that an update of the system broke (`overgear.arms.EngineBroken`) ends the loop with the launcher's sentence; no cure is refused for it.
 
+### What was closed under other conditions
+
+The recipe of the campaign says under which conditions a lever was slower or gave nothing ([`closed_under`](cookbook.md#a-recipe-file)). When one of
+them is another now by enough to matter, the next loop tries the lever again:
+
+- What a round of before saw under the other conditions counts for nothing: its cures are asked again, and its profile is not taken over. The
+  `notes` of the new round say which round and what changed. The engine is not among these conditions here: a round is of its binary anyway.
+- A value of the screen that the recipe closed is a cure of its own in the plan, after those that nobody has seen, with `lever` and the reason in
+  `seen`; at most three of them and of the winners of other models in a round. The K/V type and the context are never among them.
+- The round keeps in `again` which levers it heard of. A finished loop is offered once more (`next` prints `improve`, and a night takes it) while
+  there is one that no round under the conditions of now has heard of.
+- A patch that was slower is no cure of the loop: [`families`](profile.md#overgear-families) lists its kind again.
+
 ### The base that a cure is read beside
 
 Two arms of the base that had the machine to themselves, on the machine as it is now: those of the newest series in which the start ran twice on this
@@ -179,7 +192,7 @@ put aside as `series/<sid>-failed-<n>`): call it again; 143 for SIGTERM.
   - `base_checks`, `profile` (`sid`, `file`), `start` (what the profiled engine ran with: `flags`, `options`, `env`), `parts` and `findings`
     ([FINDINGS.json](findings.md#findingsjson)), `table` (the digest of the findings table: a loop that finished under another one is offered once
     more), `notes`;
-  - `plan`, `left_out` (cures that a recipe left out), `against` (`<sid>/<arm>` that the explorations are beside), `explored` (how many it started),
+  - `plan`, `left_out` (cures that a recipe left out), `again` (the levers closed under other conditions that it heard of), `against` (`<sid>/<arm>` that the explorations are beside), `explored` (how many it started),
     `sound` (how many when the base was last seen sound);
   - `bundle` (the ids of the cures in one arm), `series`, `winner` (`null`, or `arm`, `sid`, `cures`).
 - `rounds.base_checks`: for each winner that was judged on new workloads: `sid`, `winner` (the series that kept it), `lacked` (the workloads that its
@@ -189,7 +202,8 @@ put aside as `series/<sid>-failed-<n>`): call it again; 143 for SIGTERM.
   - `id` (its kind and words with every value: `arm spec=4/5`), `key` (the same without values: what the cookbook keeps it by), `kind`, `findings`
     (the ids that ask for it), `part`, `workload`, `room_ms`, `what`, `cure` (as `findings` gave it), `reading` (it is of the reading of a prompt);
   - `worked` (the cookbook's sentence when it was faster before), `seen` (when explorations saw nothing), `won` (the value that won on a model like
-    this one), `lost` (why it is at the end of the order), `left_out` (the values that a recipe took out), `left_by` (the round that left it);
+    this one), `lost` (why it is at the end of the order), `left_out` (the values that a recipe took out), `left_by` (the round that left it), `lever` (only
+    when the campaign closed it under other conditions: its name in the recipe);
   - `state`: `waiting`, `tried`, `refused` (with `why`) or `job` (with the id in `job`);
   - `change` (what it does to the base: `options`, `extra_args`, `env`, `ladder`, `patches`, `variant`, `says`), `values`, `tries`, `refused` (values
     that could not be tried), `exploring` (an exploration that was begun), `best` (the index of the best try), `did` (its words and patches),

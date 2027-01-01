@@ -126,8 +126,8 @@ the table's.
   (`overgear.counters.draft_cost`): what a draft costs over what a token takes. When one number alone has run, a note says so, and the next round
   offers it.
 - `short-drafts` (`short_drafts`), of a workload: at least `min` (70 %) of them are, so more drafts are the cure.
-- `off-the-card` (`off_card`): `min` (15 %) of a step is not on the card. The cures: the cache's share for the CPU, the knobs `moe_cpu`, `moe_cache`,
-  `threads`, `readahead_on`, `cpu_pin`, `poll`.
+- `off-the-card` (`off_card`): `min` (15 %) of a step is not on the card. The cures: the cache's share for the CPU, the knobs `moe_cpu`, `moe_cache`
+  (a cache as large as the room of the layers on the card: `cache_room_mib` of the launcher's row), `threads`, `readahead_on`, `cpu_pin`, `poll`.
 - `cpu-kernel` (`cpu_kernel`), of a type: the processor's kernel reads the experts in RAM under `min` (95 %) of what the RAM gives at the engine's
   threads. Both are measured, by `overgear.cpukernels` ([machine](machine.md)); the floor of `off-the-card` takes for granted that the kernel keeps up.
 - `empty-vram` (`empty_vram`): experts are in RAM while `min` (1 GiB) or more of the card was free.

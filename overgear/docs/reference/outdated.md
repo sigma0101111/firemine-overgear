@@ -27,6 +27,9 @@ What it looks at, in the order of the page:
 - a [bump](bump.md#overgear-bump) that has begun: its next step, `bump run`, `adopt`, `commit`, `undo` or `show`
 - a newer release of an engine that a model uses, unless a bump tried it from this pin already: `bump new <family>`
 - what [a night](night.md#overgear-night) does by itself, all in one row: `night`
+- what a model's recipe has as slower, as without effect or as single runs alone, and was measured under
+  [other conditions](cookbook.md#a-recipe-file) than those of now (a faster disk, more free RAM, another queue, a changed engine): `improve <slug>`,
+  which tries it again. The cost says whether a night does it by itself; none does for a model that is larger than the card and the RAM
 - the open [clues](clues.md#overgear-clues) that no night goes on with: `clues list --open`
 - a mirror of an engine in use that was fetched more than 7 days ago: `outdated --check-upstream`
 - KNOBS.md is not what the tables of the knobs say: `knobs --markdown > overgear/docs/KNOBS.md`

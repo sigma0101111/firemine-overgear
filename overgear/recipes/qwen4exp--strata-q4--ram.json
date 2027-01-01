@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "qwen4exp",
     "engine": "strata-q4",
@@ -542,6 +542,36 @@
         }
       ],
       "tried": [],
+      "closed_under": [
+        {
+          "levers": [
+            "swaps96",
+            "fuse_wait",
+            "fuse_hits",
+            "lookahead_off",
+            "gdn_split_off",
+            "no_mmvq_rows2",
+            "q4spec2",
+            "q4spec6",
+            "minp03",
+            "minp07"
+          ],
+          "card_taken_mib": 471
+        },
+        {
+          "levers": [
+            "arm --pcie-mode"
+          ],
+          "card_taken_mib": 457
+        },
+        {
+          "levers": [
+            "arm --draft-conf"
+          ],
+          "card_taken_mib": 27
+        }
+      ],
+      "singles": [],
       "baseline": {
         "strata-q4": {
           "w2": 104.443,

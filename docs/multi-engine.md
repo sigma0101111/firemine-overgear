@@ -171,9 +171,9 @@ is kept as one. `FIREMINE_NOTICES=off` turns notices off for a process and its c
 `llama.<engine>` by engine: `kv_type` is the K/V cache's storage (`f16`, `q8_0` or `q4_0`), `f16` for `llama-vulkan` and
 `llama-hip` and `q4_0` for the others; ports begin at 18110 and 18120 (`llama-vulkan`, `llama-hip`), 18170 and 18180
 (`llama-next-*`), 18200 and 18210 (`llama-fm-*`). `patched` says that the build has firemine's llama.cpp patches (the first
-pair only), `moe_cache` that it has the [expert cache](#the-expert-cache) (the second and third pair), and `defer_to` names the
-engines that go first for an architecture that both read. `env` values are set on top of the launcher's environment, and
-`null` removes a variable. `extra_args` follow the launcher's own arguments, so they win.
+pair only), `moe_cache` that the matrix plans an [expert cache](#the-expert-cache) for it by itself (the second and third
+pair), and `defer_to` names the engines that go first for an architecture that both read. `env` values are set on top of the
+launcher's environment, and `null` removes a variable. `extra_args` follow the launcher's own arguments, so they win.
 
 The `gpu` index follows the order of KFD nodes, so a discrete card is device 0 also beside an integrated GPU. Vulkan has
 another order, which can change at a reboot: an engine that takes the integrated GPU runs, but slowly. The launcher therefore
@@ -225,7 +225,8 @@ matrix's answer, which changes with hardware, builds and measurements.
 {model_id, choice, basis: measured | estimate | only-eligible | null, reason {code, params, message},
  hardware_key, calibration {needed, pending [<engine>]},
  engines: {<engine>: {eligible, supported, runnable, gates [], warnings [], config {},
-                      estimate {...} | null, measured {...} | null, engine_vram {...} | null}}}
+                      estimate {...} | null, measured {...} | null, engine_vram {...} | null,
+                      cache_room_mib | null}}}
 ```
 
 `supported` means that every model gate passes. `eligible` adds the resource gates. `runnable` adds a built engine that
@@ -274,7 +275,8 @@ With no reading of an AMD GPU the VRAM gates pass, and the warning `hardware_unk
 | `ram_budget_floor`, `strata_q4_ram_tight` | the start leaves little RAM: close other programs or ask for a shorter context |
 | `no_drafter`, `no_mtp_block`, `drafts_off`, `drafter_unavailable` | the start has no drafts, or not the drafter that was asked for, and why |
 | `prompt_reading_slows` | llama-vulkan, sliding-window models: past the tokens in the message, prompts are read slower |
-| `expert_cache`, `expert_cache_tight`, `expert_cache_not_measured` | the row plans the expert cache; it asks for more than there is room for; it was never measured on this backend |
+| `expert_cache`, `expert_cache_tight`, `expert_cache_not_measured` | the row plans the expert cache; it asks for more than there is room for; no series has judged it on this backend |
+| `expert_cache_early` | a start asked for a cache on a build that has the early one only ([The expert cache](#the-expert-cache)) |
 | `chunk_not_measured` | strata-nemochonk with a prefill chunk other than 1024 and 2048 |
 | `kv_f16_only` | the model's heads are not whole blocks of 32 values, so the K/V cache is `f16` |
 | `media_offload`, `media_file_pages` | the media engine streams weights from RAM at every step, or reads them from the disk again |
@@ -688,9 +690,10 @@ Nano at 1,048,576 tokens. The plan is 63 to 185 MiB over each of them.
 ### The expert cache
 
 llama.cpp b13448 can keep the most used experts of the blocks whose experts stay in RAM in a buffer on the card
-(`docs/moe-cache.md` of its checkout). On an engine that has it, the matrix plans it for a mixture of experts that does not
-fit the card: every expert of the trunk stays in RAM, and the cache gets the VRAM that the dense weights, the context, the
-buffers and the margins (`llama_cache_margin_mib`, `llama_cache_desktop_mib`) leave, in steps of 64 MiB.
+(`docs/moe-cache.md` of its checkout). The matrix plans it on the engines whose `moe_cache` is true, and on any other for a
+start that asks for it, for a mixture of experts that does not fit the card: every expert of the trunk stays in RAM, and the
+cache gets the VRAM that the dense weights, the context, the buffers and the margins (`llama_cache_margin_mib`,
+`llama_cache_desktop_mib`) leave, in steps of 64 MiB.
 
 Measured in exploration on Mistral 5 Nano at 1,048,576 tokens with one MTP draft, on a Radeon RX 7900 XTX (short runs, not a
 verdict):
@@ -707,7 +710,14 @@ verdict):
 RAM leaves `llama_cache_ram_left_gib` free after it, and then caps llama-server's prompt cache at 512 MiB; otherwise the file is
 mapped. `load_mode` on a start is taken as asked, and a start that asks for `none` without the RAM for it is refused.
 
-Not known: the planned size itself was not run, nor the cache at a context other than 1,048,576 tokens.
+**The early cache.** The build of `llama-vulkan` and `llama-hip` has an earlier cache, which looks its slots up on the host. The
+matrix plans it only when a start asks for it with `moe_cache_mib`, and the row then warns `expert_cache_early`; patch 0051, which
+reads the experts of a prompt while the card computes, is off beside it. `cache_room_mib` of a row without a cache is the size
+that fits in the place of the layers that the row keeps on the card (`null` when a cache of that size would be of no use). Where
+the llama-server does not take `--moe-cache-mib`, the two options are refused (400 `bad_options`). It ran four times by hand, on
+DeepSeek-V4.1-Flash with its experts on an NVMe disk: single runs, no verdict ([amd-rdna3.md](amd-rdna3.md)).
+
+Not known: the planned size itself was not run, nor the cache at a context other than 1,048,576 tokens on the second build.
 
 ### The proxy's effort
 

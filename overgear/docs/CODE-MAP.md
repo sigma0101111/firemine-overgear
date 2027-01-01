@@ -37,6 +37,7 @@ No knowledge of a campaign: files, clocks, the card, words.
 | `handoff.py` | mode 2: `brief`, `note`, `exec`; what a driver is refused |
 | `hours.py` | the hours of the card, by phase and arm: `hours` |
 | `arms.py` | one engine arm: what it may ask for, its start, requests, stop and record |
+| `conditions.py` | what an arm ran under (disk, free RAM, copy queue, engine), and whether it is another by enough to measure again |
 | `answers.py`, `exact.py` | are the answers still the model's; two arms' probes compared: `exact` |
 | `deep.py` | the judge of a llama.cpp patch on long texts |
 | `variants.py` | an engine built from a tree, and its identity |
@@ -115,7 +116,8 @@ No knowledge of a campaign: files, clocks, the card, words.
 | `improve.py` | the loop: profile, try, judge, again: `improve` |
 | `clues.py` | what the files say and nobody compared, and its register (`clues/`): `clues` |
 | `cluefix.py` | the repair of a clue: the code job, its proof, the commit of what passed, the way back |
-| `strangers.py`, `board.py` | engines that are not here; the leaderboard: `strangers`, `board` |
+| `strangers.py`, `claims.py` | engines that are not here: `strangers`; the speed that a text of others says |
+| `board.py` | the leaderboard: `board` |
 | `leftovers.py` | what nobody uses on the disk; the one place that deletes a model file: `clean` |
 | `archjudge.py`, `archtable.py` | is a written engine right (`judge/`); the table of an architecture |
 | `archfile.py`, `archs.py` | from the maker's weights to a file; the job of a written engine: `arch` |

@@ -6,6 +6,7 @@ a temporary directory (`XDG_CACHE_HOME`), the card is given as `gfx1100`, and no
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import hashlib
@@ -279,6 +280,12 @@ class EvidenceTest(unittest.TestCase):
         plain = "| GPU | VRAM |\n|---|---|\n| RX 7900 XTX | 24 |\n"
         self.assertEqual(self.lines(plain), [])
 
+    def test_each_line_comes_with_its_card_and_the_head_of_its_table(self):
+        text = "RTX 5090 and others\n\nRX 7900 XTX\n\n| what | tok/s |\n|---|---|\n| decode | 66 |\n\n## Notes\nlast"
+        self.assertEqual(list(prscout.placed_lines(text, self.card)), [
+            ("RTX 5090 and others", "other-card", "other-card", "RTX 5090 and others", None), ("RX 7900 XTX", "this-card", "this-card", "RX 7900 XTX", None),
+            ("| decode | 66 |", None, "this-card", "RX 7900 XTX", "| what | tok/s |"), ("## Notes", None, "other-card", "RTX 5090 and others", None), ("last", None, "other-card", "RTX 5090 and others", None)])
+
     def test_a_percentage_or_a_time_is_a_figure_only_beside_a_speed_word(self):
         self.assertEqual([found[0] for found in self.lines("gfx1100: decode +4.5 %")], ["figure"])
         self.assertEqual(self.lines("gfx1100: 12 tests passed, 100 % of them"), [])
@@ -333,6 +340,22 @@ class AnswerShapesTest(unittest.TestCase):
         self.assertRegex(said["url"], r"^https://github\.com/example-upstream/engine/pull/101#issuecomment-\d+$")
         self.assertIn("patch", fixture("file.json"))  # the real list has the code of each file: prscout keeps none of it
         self.assertEqual(sorted(prscout.slim_files([fixture("file.json")])[0]), ["additions", "deletions", "path", "status"])
+
+    def test_the_texts_of_every_repository_are_kept_without_who_wrote_them(self):
+        issue, strange = fixture("search-item.json"), {"number": 1, "repository_url": "https://example.com/x", "title": "t"}
+        found = prscout.slim_texts({"total_count": 2, "items": [issue, strange]})
+        self.assertEqual((found["total_count"], [sorted(item) for item in found["items"]]), (2, [["body", "repository", "title", "updated", "url"]]))
+        self.assertEqual((found["items"][0]["repository"], found["items"][0]["url"]), (issue["repository_url"].partition("/repos/")[2], issue["html_url"]))
+
+    def test_a_repository_and_its_first_page(self):
+        answer = {"full_name": "fast/Kiln", "fork": False, "default_branch": "main", "description": "An engine\nfor one card", "language": "Rust", "stargazers_count": 265, "pushed_at": "2026-12-31T00:00:00Z", "owner": {"login": "fast"}}
+        kept = {"full_name": "fast/Kiln", "fork": False, "source": None, "default_branch": "main", "archived": False, "description": "An engine for one card", "language": "Rust", "stars": 265,
+                "pushed": "2026-12-31T00:00:00Z"}
+        self.assertEqual(prscout.slim_repository(answer), kept)
+        self.assertEqual(prscout.slim_repositories({"total_count": 1, "items": [answer]}), {"total_count": 1, "items": [kept]})
+        page = base64.encodebytes(("# Kiln \u202e\n" + "x" * prscout.PAGE_MAX).encode()).decode()  # in lines of 76, as the API gives it
+        self.assertEqual((prscout.slim_readme({"content": page})[:9], len(prscout.slim_readme({"content": page}))), ("# Kiln \nx", prscout.PAGE_MAX))
+        self.assertEqual([prscout.slim_readme(strange) for strange in ({}, {"content": "a"})], ["", ""])
 
 
 class TermsTest(unittest.TestCase):
@@ -474,6 +497,24 @@ class ClientTest(PrscoutCase):
         with self.assertRaises(prscout.NotRead):
             client.get("/search/issues", {"q": "b"}, prscout.slim_search, resource="search")
         self.assertEqual(self.get(client, 5).source, "network")  # the core bucket is not stopped by it
+
+    def test_a_limit_that_ends_soon_is_waited_for_by_a_run_with_patience_and_no_longer_one(self):
+        slept = []
+
+        def sleep(seconds):
+            slept.append(seconds)
+            self.now += seconds
+            self.fake.remaining["search"] = 10
+
+        self.fake.routes["/search/issues"] = {"total_count": 0, "items": []}
+        for wait, waited in ((50, [51.0]), (91, [])):
+            slept.clear()
+            self.fake.remaining["search"], self.fake.reset = prscout.SEARCH_FLOOR + 1, int(self.now) + wait
+            client = self.client(patience=90)
+            client.get("/search/issues", {"q": "a%d" % wait}, prscout.slim_search, resource="search")  # leaves the floor
+            with mock.patch.object(prscout.time, "sleep", sleep), contextlib.suppress(prscout.NotRead):
+                client.get("/search/issues", {"q": "b%d" % wait}, prscout.slim_search, resource="search")
+            self.assertEqual((slept, bool(client.stops)), (waited, not waited))
 
     def test_github_asking_for_a_pause_stops_the_run_and_the_pause_is_kept(self):
         self.fake.routes["/repos/o/r/pulls/9"] = lambda query, headers: (403, {"Retry-After": "120"}, {"message": "You have exceeded a secondary rate limit."})

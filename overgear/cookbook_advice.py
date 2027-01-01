@@ -36,6 +36,9 @@ The rules:
 - Of a model like this one a word does more. A cure that a series called `faster` is tried although no finding asks for it (`seeds`), and a family that won is made first (`families_that_won`). A value that a series called
   `slower` on a workload that the loop judges, with no other cure in its arm, is left out when the entry is fresh by the rule above (`lost`); when it shares the build and the card alone, or the model is not like this one, it is
   tried last. `mixed`, `none` and an exploration's words leave nothing out.
+- All of this is for the conditions that a lever was closed under (`overgear.conditions`: the disk, the free RAM, what was taken of the card, the queue, the build). `opened` says which levers of an entry were closed under others
+  than those of now, by enough to matter: no value, family or cure is left out for such a word, and what the campaign closed itself is tried again by its loop (`reopened`). Who asks gives the conditions of now
+  (`conditions.now`); without them nothing is opened.
 - An unknown outcome word or a malformed entry raises ValueError, naming the campaign. Nothing is left out silently."""
 
 from __future__ import annotations
@@ -44,8 +47,8 @@ import dataclasses
 import math
 import re
 
-from overgear import cookbook, stats, trees
-from overgear.changes import settings, words
+from overgear import conditions, cookbook, stats, trees
+from overgear.changes import ChangeError, normal, settings, words
 from overgear.cookbook import FASTER, MIXED, NONE, SLOWER, moment_of
 
 OUTCOMES = (FASTER, SLOWER, MIXED, NONE)
@@ -69,6 +72,7 @@ class Subject:
     base: dict | None = None  # the facts of the base arm the values are asked on (`overgear.cookbook.base_facts`); None: no value is asked, and no entry is compared with it
     traits: dict | None = None  # what kind of model it is of (`overgear.cookbook.traits_of`); None: not known, and then no other campaign's entry is of a model like it
     campaign: str | None = None  # its slug: an entry of its own is of its own model, whatever is known of the traits
+    now: dict = dataclasses.field(default_factory=dict)  # the conditions of this PC for its model (`conditions.now`); {}: not known, and every lever that is closed stays so
 
 
 @dataclasses.dataclass(frozen=True)
@@ -151,6 +155,54 @@ def _short(part) -> str:
     return text[:12] if _LONG_HEX.match(text) else text
 
 
+# ------------------------------------------------------------------ what was closed under other conditions
+
+def opened(entry: dict, now: dict) -> dict:
+    """`{a lever that the entry closed (`cookbook.closed`): what is another now (`conditions.changed`)}` of those that it closed under conditions that are not those of `now`."""
+    found = {}
+    for group in entry["closed_under"]:
+        changes = conditions.changed({name: each for name, each in group.items() if name != "levers"}, now)
+        found.update(dict.fromkeys(group["levers"], changes) if changes else {})
+    return found
+
+
+def reopened(intake: dict, engine: str, repo: str, now: dict) -> list:
+    """What the campaign of `intake` closed on `engine` under other conditions than those of `now` (`opened`) and did not judge or try since: `[{"lever", "key", "change", "class", "what", "why", "changed"}]`, for its loop, which tries
+    it again, and the cures of which it has single runs alone, made under such conditions (`singles`). `change` is None for those, for a value that is sized by the launcher's row and for a cure that an exploration tried: the loop
+    has them from its own findings. A K/V type is not here, because no loop changes it, and neither is a patch: a research night asks `advise`. [] for an engine that
+    the intake has no row for, and for a campaign with no entry. CookbookError for a recipe file that cannot be read."""
+    try:
+        key = cookbook.key_of(intake, engine)
+    except cookbook.CookbookError:
+        return []
+    entry = cookbook.entry_in(repo, key, intake.get("slug"))
+    if entry is None:
+        return []
+    found, closed, back = [], cookbook.closed(entry), opened(entry, now)
+    since = [item for item in (*entry["cures"], *entry["tried"]) if item["key"] not in back]
+    for lever, changes in back.items():
+        item = closed[lever]
+        if "knob" in item:
+            try:
+                change = normal(item["change"], engine)
+            except ChangeError:
+                continue
+            name, value, day, did = cookbook.cure_key({"kind": "arm", **change}), " ".join(words(change)), entry["values_measured"], _did(item["outcome"], 1)
+            change = None if any(isinstance(each, dict) for each in (change.get("options") or {}).values()) else change  # sized by the launcher's row: the findings size it again
+        elif "key" in item:
+            change, name, value = item.get("change"), item["key"], _value_of(item)
+            day, did = (item["at"], "was worse" if item["says"] == "worse" else "gave nothing") if "says" in item else (entry["cures_measured"], _did(item["outcome"], 1))
+        else:
+            continue
+        if not any(each["key"] == name and _judged_again(value, _value_of(each)) for each in since):
+            found.append({"lever": lever, "key": name, "change": change, "class": item.get("class") or dict.fromkeys(cookbook.CLASS_KEYS), "what": "what %s closed under other conditions" % entry["campaign"],
+                          "why": "%s %s in %s (%s), but under other conditions: %s" % (lever, did, entry["campaign"], day[:10], conditions.difference(changes)), "changed": changes})
+    alone = {item["key"]: (item, changes) for item in entry["singles"] if (changes := conditions.changed(item["under"], now))}
+    known = {item["key"] for item in (*entry["cures"], *entry["tried"])}
+    return found + [{"lever": key, "key": key, "change": None, "class": dict.fromkeys(cookbook.CLASS_KEYS), "what": item["what"],
+                     "why": "%s has single runs alone (%s), under other conditions: %s" % (item["what"], item["at"][:10], conditions.difference(changes)), "changed": changes} for key, (item, changes) in alone.items() if key not in known]
+
+
 # ------------------------------------------------------------------ the advice
 
 def base_reasons(entry: dict, subject: Subject) -> list:
@@ -218,11 +270,20 @@ def advise(entries: list, subject: Subject, workloads: list | None = None, chang
                 values[item["name"]] = (entry, item) + seen
     families: dict = {}  # family id -> (entry, the variants that were all slower, or None)
     for entry in sorted((entry for entry, same in heard if entry["patches_measured"]), key=lambda found: moment_of(found["patches_measured"])):
+        back = opened(entry, subject.now)
         for family_id, slower in _families_of(entry).items():
-            families[family_id] = (entry, slower)
-    skip_values = {}
+            families[family_id] = (entry, None if slower and any("patch " + name in back for name in slower) else slower)
+    skip_values, known_values = {}, {}
     for name, (entry, item, outcome, judged, proof, elsewhere) in values.items():
-        if outcome in SKIPPED and proof:
+        if not proof:
+            continue
+        since = opened(entry, subject.now).get(name)
+        if outcome in SKIPPED and since:
+            hints.append("%s is tried again: it %s in %s (%s), but under other conditions: %s." % (name, _did(outcome, 1), entry["campaign"], _day(entry, "values_measured"), conditions.difference(since)))
+            continue
+        if not elsewhere:
+            known_values[name] = outcome
+        if outcome in SKIPPED:
             if elsewhere:  # faster where this screen does not look: never left out
                 hints.append(_faster_elsewhere(entry, item, elsewhere))
             else:
@@ -230,7 +291,7 @@ def advise(entries: list, subject: Subject, workloads: list | None = None, chang
     return Advice(
         skip_values=skip_values,
         skip_families={family_id: _why_family(entry, slower, SLOWER) for family_id, (entry, slower) in families.items() if slower},
-        known_values={name: outcome for name, (entry, item, outcome, judged, proof, elsewhere) in values.items() if proof and not elsewhere},
+        known_values=known_values,
         hints=hints)
 
 
@@ -582,16 +643,16 @@ def seeds(intake: dict, engine: str, repo: str, traits: dict | None) -> list:
     return [{"key": item["key"], "change": item["change"], "class": item["class"], "what": "what a series called faster in %s" % entry["campaign"], "why": _why_cure(entry, item)} for entry, item in won]
 
 
-def lost(intake: dict, engine: str, repo: str, traits: dict | None, build: dict | None, workloads: list) -> list:
+def lost(intake: dict, engine: str, repo: str, traits: dict | None, build: dict | None, workloads: list, now: dict | None = None) -> list:
     """What a series called slower, `[{"settings", "why", "skips"}]`, to a loop that judges on `workloads`: the settings (`changes.settings`) of the cures whose newest word of the nearest models (the last of `_cure_words`) is a series of that cure alone (no other cure
     was in its arm) that was slower on one of them, in its decode or in the reading of its prompt, and faster nowhere, and whose change another model can be given. One is enough, because a loop keeps nothing that is slower
     anywhere; a loss on other workloads alone says nothing of these. With `skips` the loop of `improve` leaves the value out: the entry is of a model like this one (its architecture, the same `traits`, or the campaign
     itself) and is fresh for the campaign by the rule of a knob's value (`stale`: build, card, format, context and a like size; `build` is the build of `engine` that the campaign measures, `cookbook.build_of`). Without it the
     entry shares the build and the card alone and `why` says what differs: the cure goes to the end of the order and is still tried. A loss on another build or card, or on one that is not known, is not here. An exploration's
-    `worse` is none: one arm is no verdict. CookbookError for a recipe file, or an intake, that cannot be read."""
+    `worse` is none: one arm is no verdict. Neither is a loss under other conditions than those of `now` (`opened`; None: not known). CookbookError for a recipe file, or an intake, that cannot be read."""
     found = []
     for *_, (entry, kind, item, _) in _cure_words(intake, engine, repo, traits).values():
-        if kind != "cure" or item["outcome"] != SLOWER or item["with"] or item["change"] is None or build is None or entry["build"] != build:
+        if kind != "cure" or item["outcome"] != SLOWER or item["with"] or item["change"] is None or build is None or entry["build"] != build or item["key"] in opened(entry, now or {}):
             continue
         judged = {cell: word for cell, word in item["verdicts"].items() if cell.removesuffix(stats.READ_SUFFIX) in workloads}
         if stats.SLOWER not in judged.values():
@@ -628,10 +689,10 @@ def _why_tried(entry: dict, item: dict) -> str:
                                       ", together with %s" % _list(item["with"]) if item["with"] else "")
 
 
-def ask(intake: dict, engine: str, repo: str, traits: dict | None, workloads: list | None = None, base=None, changes: dict | None = None, at_fill=None, by_ram=None) -> tuple:
+def ask(intake: dict, engine: str, repo: str, traits: dict | None, workloads: list | None = None, base=None, changes: dict | None = None, at_fill=None, by_ram=None, config: dict | None = None) -> tuple:
     """(the recipe's key, its `Advice`) for a campaign's intake.json and one engine, from the recipes of the repository `repo`, for a campaign whose model has the `traits` of `overgear.cookbook.traits_of` and that judges `workloads` on the base arm
     `base` (the facts of `overgear.cookbook.base_facts`, or a function that makes them: it is called only when there is an entry to compare, because the facts of a base arm cost a
-    launch plan); `changes`, `at_fill` and `by_ram` are those of `advise`. The key is None when the intake names no recipe for the engine (a row with no config), and the advice is None
+    launch plan); `changes`, `at_fill` and `by_ram` are those of `advise`, and the launcher's `config` gives the conditions of this PC (`conditions.now`; None: nothing is opened). The key is None when the intake names no recipe for the engine (a row with no config), and the advice is None
     when the recipe has no entry or no file: asking never refuses for a recipe that is not there. CookbookError for a recipe file that cannot be read (not UTF-8 text, not JSON,
     not a recipe) and for one that cannot be judged, with the message that says what is wrong."""
     try:
@@ -649,7 +710,7 @@ def ask(intake: dict, engine: str, repo: str, traits: dict | None, workloads: li
         return key, None
     facts = base() if callable(base) else base  # what it raises is the caller's: it is not the recipe's fault
     try:
-        return key, advise(entries, subject_of(intake, engine, cookbook.build_of(engine), facts, traits), workloads, changes, at_fill, by_ram)
+        return key, advise(entries, dataclasses.replace(subject_of(intake, engine, cookbook.build_of(engine), facts, traits), now=conditions.now(config, intake, engine) if config else {}), workloads, changes, at_fill, by_ram)
     except cookbook.CookbookError:
         raise
     except ValueError as error:

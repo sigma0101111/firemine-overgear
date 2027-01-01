@@ -633,7 +633,8 @@ def recipe_advice(reading: Reading) -> cookbook_advice.Advice | None:
         intake = reading.intake
     except FamilyError:
         return None
-    return cookbook_advice.ask(intake, reading.engine, trees.REPO_ROOT, cookbook.traits_of(reading.campaign, firemine_config.load()["data_dir"]))[1]
+    config = firemine_config.load()
+    return cookbook_advice.ask(intake, reading.engine, trees.REPO_ROOT, cookbook.traits_of(reading.campaign, config["data_dir"]), config=config)[1]
 
 
 def recipe_winners(reading: Reading) -> dict:

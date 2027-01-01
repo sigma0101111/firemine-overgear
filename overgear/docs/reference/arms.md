@@ -101,6 +101,7 @@ One per arm, written when the arm ends, whether it worked or not. A key that is 
 - `build_stamp`: for the pinned engine, the stamp of its build (`{"pin", "patches", "script", "tools", "since"}`,
   [The build stamp](../../../docs/multi-engine.md#the-build-stamp)); `null` for a variant. An arm of a pinned engine whose stamp is missing or not
   true is refused.
+- `model_disk`: the model of the disk that holds the weights, as the kernel names it; `null` when they are on no single disk (a RAID, the network).
 - `engine_argv`: the command line that the engine itself got, for Strata as its server wrote it to the log. When it does not say what the launch said,
   the arm fails: `the engine did not start as the launch said: ...`. `engine_env`: the variables of the engine's own process that engines and their
   runtimes read (`overgear.arms.ENGINE_ENV_PREFIXES`).

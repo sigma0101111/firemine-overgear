@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "nemochonk",
     "engine": "strata-nemochonk",
@@ -799,6 +799,46 @@
           "at": "2026-12-31T01:02:27+01:00"
         }
       ],
+      "closed_under": [
+        {
+          "levers": [
+            "threads16",
+            "threads8",
+            "chunk4096",
+            "depth5",
+            "promote0"
+          ],
+          "ram_free_gib": 54,
+          "card_taken_mib": 27,
+          "build": {
+            "pin": "8014537d4ceeda9f06fedb428be67d1ced922117",
+            "patches": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        },
+        {
+          "levers": [
+            "arm --cuda-graph"
+          ],
+          "ram_free_gib": 56,
+          "card_taken_mib": 37,
+          "build": {
+            "pin": "8014537d4ceeda9f06fedb428be67d1ced922117",
+            "patches": "5346243c17782509d94d7cf58a9284ac405018a8c829cb20afce4df48455fed0"
+          }
+        },
+        {
+          "levers": [
+            "arm --lookup"
+          ],
+          "ram_free_gib": 55,
+          "card_taken_mib": 370,
+          "build": {
+            "pin": "8014537d4ceeda9f06fedb428be67d1ced922117",
+            "patches": "4778de7373bd009daa4be1a7f25cc32d68fb3fd610aa2a7f61999623ac311069"
+          }
+        }
+      ],
+      "singles": [],
       "baseline": {
         "strata-nemochonk": {
           "w1": 83.629,

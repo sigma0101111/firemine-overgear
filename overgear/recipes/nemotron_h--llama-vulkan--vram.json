@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "nemotron_h",
     "engine": "llama-vulkan",
@@ -318,6 +318,26 @@
         }
       ],
       "tried": [],
+      "closed_under": [
+        {
+          "levers": [
+            "ub128",
+            "ub256",
+            "ub1024",
+            "kvf16",
+            "kvq8",
+            "queue_off",
+            "nodes200",
+            "mmvq_off",
+            "mmvq_force",
+            "t8",
+            "t12",
+            "lazy_off"
+          ],
+          "copy_queue": "universal"
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 159.557,

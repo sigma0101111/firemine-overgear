@@ -47,9 +47,10 @@ costs about 25: run one family at a time. After `STOPPED:` wait for the time tha
 
 ## Engines that are not here
 
-What it does: lists the engines that this repository does not know and that other people run a model on, by what they published on Hugging Face
-([overgear strangers](../reference/scout.md#overgear-strangers)). The nights ask it once a week for each installed model. You come here when `improve`
-has found nothing more, when the page of a night names an engine, and when the user names one.
+What it does: lists the engines that this repository does not know and that other people run a model on, by what they wrote on Hugging Face and
+GitHub, and puts the fastest beside ours ([overgear strangers](../reference/scout.md#overgear-strangers)). The nights ask it once a week for each
+installed model. You come here when `improve` has found nothing more, when the page of a night names an engine, and when the user or anybody else
+names one.
 
 **Command.**
 
@@ -59,12 +60,15 @@ scripts/overgear strangers "<model name>"
 
 **Checks.**
 
-1. Read `STRANGERS.md`, first the engines measured on this card or its family. Then the source's own page: which cards it runs on, whether the files
-   fit in 24 GB with the user's context and the drafter, whether an abliterated file exists, whether the source can be read, and its licence.
+1. Read `STRANGERS.md`, first the row beside ours, then the engines measured on this card or its family. Then the source's own page: which cards it
+   runs on, whether the files fit in 24 GB with the user's context and the drafter, whether an abliterated file exists, whether the source can be
+   read, and its licence.
 2. Compare like with like: the same context, one request at a time, a card with the same speed of memory. A figure for eight requests together is no
    speed of a chat.
 3. An engine that cannot serve here goes into `overgear/strangers/known.json` under `judged`, with the day, the reason and, when the reason may pass,
    the day to look `again`. Commit it: the nights do not name it again.
+4. An engine that somebody named and that nobody can judge today goes under `leads` at once: the day, the `source`, the reason, and the `italian`
+   sentence for the page. Commit it: every morning names it until it is judged. Then take it out of `leads`.
 
 **The gate.** The one of an open pull request, above. The files of a model in an engine's own format are downloaded only when that engine is taken.
 
@@ -72,4 +76,6 @@ scripts/overgear strangers "<model name>"
 
 - `overgear: <words> names no model`: write the model's name, not only a quantization or a format.
 - `overgear: <url>: HTTP <code> ...`: try later: the last look stands.
+- `overgear: GitHub was not searched for <words>: ...`: its limit is spent or it did not answer. Try after the time that it says;
+  the last look stands.
 - `overgear: cannot read <path>: ...`: `known.json` is broken: `python3 -m unittest tests.overgear.test_strangers` says where.

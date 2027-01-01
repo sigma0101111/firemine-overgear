@@ -146,7 +146,8 @@ class Reader:
     the entry's, `part`, `workload`, `min`), `TABLE_KEYS` (the keys that its table has besides the common ones), `CLASSED` (whether every `arm` cure of its table says if the arithmetic of the engine changes), and, of
     an engine that started, `start`: `{"flags", "options", "env"}`, what the start that the profile read was made of, which a cure is compared with. `notes` is what could not be judged and why. `drafting` is what no
     profile says and `overgear.findings.ask` lays on the reader: what one draft more costs, by the arms that the campaign ran (`overgear.counters.draft_cost`), None when it is not known. `steps` is laid on it too: the larger
-    steps for a prompt that fit in the buffers of the start (`measured_steps` of `overgear.screen.base_row`), "" when none does, None when nobody measured them."""
+    steps for a prompt that fit in the buffers of the start (`measured_steps` of `overgear.screen.base_row`), "" when none does, None when nobody measured them. So is `cache_room`, the MiB of the expert cache that
+    fits where the start keeps whole layers on the card (`cache_room_mib` of the same row), None when there is no such room."""
 
     RULES: dict = {}
     TABLE_KEYS: tuple = ()
@@ -158,6 +159,7 @@ class Reader:
         self.start: dict = {"flags": {}, "options": {}, "env": {}}
         self.drafting: dict | None = None
         self.steps: str | None = None
+        self.cache_room: int | None = None
         self.notes: list = []
         self.ram_gbps = self.vram_gbps = self.matrix_tflops = None
 
@@ -178,7 +180,7 @@ class Reader:
 
     def row(self) -> dict:
         """The start as the catalog's predicates read a row of the matrix (`knobs.applicable`)."""
-        return {**self.start["options"], "kv_type": self.start["flags"].get("-ctk", "f16"), "measured_steps": self.steps}
+        return {**self.start["options"], "kv_type": self.start["flags"].get("-ctk", "f16"), "measured_steps": self.steps, "cache_room_mib": self.cache_room}
 
     def fields(self) -> dict:
         """The fields every `says` and every cure may use, besides the hit's own."""

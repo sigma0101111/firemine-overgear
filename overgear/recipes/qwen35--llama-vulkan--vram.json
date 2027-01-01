@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "qwen35",
     "engine": "llama-vulkan",
@@ -433,6 +433,31 @@
         }
       ],
       "tried": [],
+      "closed_under": [
+        {
+          "levers": [
+            "ub128",
+            "ub256",
+            "ub1024",
+            "kvf16",
+            "kvq8",
+            "spec0",
+            "vocab_off",
+            "pmin05",
+            "dub128",
+            "queue_off",
+            "nodes50",
+            "nodes200",
+            "mmvq_off",
+            "mmvq_force",
+            "t8",
+            "t12",
+            "lazy_off"
+          ],
+          "copy_queue": "universal"
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 233.911,
@@ -674,15 +699,45 @@
           "with": [],
           "says": "worse",
           "change_pct": {
-            "u2": 0.07,
-            "u5": 0.07,
-            "cc": 0.22,
-            "cc.read": -2.83
+            "u2": 0.02,
+            "u5": -0.13,
+            "cc": 0.23,
+            "cc.read": -2.62
           },
-          "source": "improve-r1-e1",
-          "at": "2026-12-24T02:59:16+01:00"
+          "source": "improve-r3-e1",
+          "at": "2026-12-31T23:10:24+01:00"
         }
       ],
+      "closed_under": [
+        {
+          "levers": [
+            "kvf16",
+            "kvq8",
+            "queue_off",
+            "nodes50",
+            "nodes200",
+            "mmvq_off",
+            "mmvq_force",
+            "xfer"
+          ],
+          "copy_queue": "universal",
+          "build": {
+            "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+            "patches": "4fe90364d0ef3722a930e5af7f89a5d4abb594ca71d95032351caa512ddede12"
+          }
+        },
+        {
+          "levers": [
+            "arm ubatch"
+          ],
+          "copy_queue": "universal",
+          "build": {
+            "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+            "patches": "076ca759354eca35999544e4cdb9210d50eff56b5327befb9c992d83690c0f55"
+          }
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 168.528,
@@ -712,7 +767,8 @@
         "quality": 37.4,
         "baseline": 4.5,
         "screen": 14.1,
-        "improve": 16.5
+        "adopt": 0.1,
+        "improve": 32.0
       }
     },
     {
@@ -1234,7 +1290,68 @@
           "outcome": "faster"
         }
       ],
-      "tried": [],
+      "tried": [
+        {
+          "cure": "GGML_VK_FORCE_MMVQ=1",
+          "key": "arm GGML_VK_FORCE_MMVQ",
+          "with": [],
+          "says": "worse",
+          "change_pct": {
+            "u2": 0.18,
+            "u5": 0.09,
+            "cc": -0.11,
+            "cc.read": -2.38
+          },
+          "source": "improve-r5-e1",
+          "at": "2026-12-31T22:51:26+01:00"
+        },
+        {
+          "cure": "GGML_VK_DISABLE_MMVQ=1",
+          "key": "arm GGML_VK_DISABLE_MMVQ",
+          "with": [],
+          "says": "worse",
+          "change_pct": {
+            "u2": -0.3,
+            "u5": -0.34,
+            "cc": -0.33,
+            "cc.read": -2.28
+          },
+          "source": "improve-r5-e2",
+          "at": "2026-12-31T22:55:16+01:00"
+        }
+      ],
+      "closed_under": [
+        {
+          "levers": [
+            "ub128",
+            "ub256",
+            "ub1024",
+            "kvf16",
+            "kvq8",
+            "queue_off",
+            "nodes50",
+            "nodes200",
+            "mmvq_off",
+            "mmvq_force",
+            "t8",
+            "t12",
+            "lazy_off"
+          ],
+          "copy_queue": "universal"
+        },
+        {
+          "levers": [
+            "arm GGML_VK_FORCE_MMVQ",
+            "arm GGML_VK_DISABLE_MMVQ"
+          ],
+          "copy_queue": "universal",
+          "build": {
+            "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+            "patches": "076ca759354eca35999544e4cdb9210d50eff56b5327befb9c992d83690c0f55"
+          }
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 147.426,
@@ -1269,7 +1386,7 @@
         "confirm": 48.6,
         "numerics": 1.8,
         "adopt": 0.1,
-        "improve": 72.0
+        "improve": 79.8
       }
     }
   ]

@@ -73,7 +73,9 @@ that breaks a rule. A knob has:
   the numbers to try past each end. A flag that is there twice counts by its last place, as the engine reads it.
 - `requires`, `excludes`: names of `overgear.knobs.PREDICATES`.
 - `values`: `name` (the arm's name, one in all the files) and `change` (`options`, `extra_argv`, `env`, `config_patch`). An option `{"row_delta": d}`
-  is the base's value plus `d`. A llama.cpp value never writes a flag that a start option sets (`overgear.arms.OPTION_FLAGS`): the raw flag would
+  is the base's value plus `d`, and `{"row": key}` what the base row says under `key`: `measured_steps` (the larger steps for a prompt) and
+  `cache_room_mib` (the expert cache that fits in the place of the layers on the card: [The expert cache](../../../docs/multi-engine.md#the-expert-cache)).
+  A llama.cpp value never writes a flag that a start option sets (`overgear.arms.OPTION_FLAGS`): the raw flag would
   replace the plan. A Strata knob puts its flags and variables in `config_patch`.
 
 ## CANDIDATES.json
@@ -82,7 +84,7 @@ that breaks a rule. A knob has:
 `--without` left nothing.
 
 - `base`: the base arm's fields. `row`: the matrix's settings that the knobs were judged on, with `kv_type` (the base's `config_patch`
-  `<section>.kv_type`, else the configured type) and `kv_f16_only`. `workloads`: the judged ones.
+  `<section>.kv_type`, else the configured type), `kv_f16_only`, `measured_steps` and `cache_room_mib`. `workloads`: the judged ones.
 - `arms`: `name`, `knob`, and `moved`: what else the matrix planned differently for the arm (`{option: [the base's, the arm's]}`).
 - `left_out`: `knob`, `value`, `reason`. `not_applicable`: `knob`, `reason` (`needs mtp`, `every value is what the base arm has already`).
 - `by_recipe`: `knob`, `value`, `reason` (`<value> was slower in <campaign> (<date>, <workload> <change> %)`). `hints`: a sentence for each entry that

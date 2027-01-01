@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from overgear import bumpfile, bumpjudge, cli, cookbook, enginetable, jobs, knobs, nightwork, outdated, paths, scout, strangers, trees, variants
+from overgear import bumpfile, bumpjudge, campaign, cli, conditions, cookbook, drivers, enginetable, improve, jobs, knobs, nightwork, outdated, paths, scout, strangers, trees, variants
 
 from .bumpbase import LINES, VULKAN, BumpBase, with_line
 from .test_scout import TABLE
@@ -35,7 +35,7 @@ class OutdatedBase(BumpBase):
 
         for owner, name, value in ((bumpfile, "_entries_on", lambda config, family: [({"id": model}, engine) for model, engine in self.runs.items() if enginetable.ENGINES[engine].family == family]),
                                    (variants, "pinned_stamp", lambda engine, program: {}), (nightwork, "waiting", waiting), (strangers, "put_off", lambda clock: []), (nightwork, "chat_models", lambda config: []),
-                                   (cookbook, "every_lesson", lambda *args: []), (outdated, "_from_disk", lambda model, config: False), (outdated.firemine_config, "load", lambda: self.config)):
+                                   (cookbook, "every_lesson", lambda *args: []), (cookbook, "recipes", lambda repo: []), (outdated, "_from_disk", lambda model, config: False), (outdated.firemine_config, "load", lambda: self.config)):
             patch = mock.patch.object(owner, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -131,6 +131,39 @@ class PageTest(OutdatedBase):
             rows, _ = self.page()
         self.assertEqual([(row.says, row.command) for row in rows], [("Lavori che faccio da solo di notte: la ricerca di velocità di 2 modelli e un errore mio da riparare", "scripts/overgear night"),
                                                                      ("Un indizio aperto che nessuna notte risolve", "scripts/overgear clues list --open")])
+
+    def test_what_was_closed_under_other_conditions_is_a_row_for_each_model_that_is_here(self):
+        """The model is here and its campaign adopted it on the engine of the recipe; the loop's own rule says what is to be tried again (`improve.reopened`)."""
+        self.mirror()
+        root, asked = paths.campaign_root(), []
+        for slug, adopted in (("fern-1m", {"start": {"engine": "llama-vulkan"}, "arm": {"model_id": "fern"}}), ("gone", {"start": {"engine": "llama-vulkan"}, "arm": {"model_id": "deleted"}}),
+                              ("moved", {"start": {"engine": "llama-hip"}, "arm": {"model_id": "fern"}}), ("never", None)):
+            os.makedirs(os.path.join(root, slug, "adopt"))
+            for name, data in (("stato.json", {"schema": campaign.SCHEMA, "slug": slug}), ("adopt/ADOPT.json", adopted)):
+                with open(os.path.join(root, slug, name), "w", encoding="utf-8") as stream:
+                    json.dump(data, stream)
+        again = [{"lever": "threads16", "changed": {"ram_free_gib": (40, 54), "build": ({}, {})}}, {"lever": "arm moe_cache_mib", "changed": {"copy_queue": ("compute", "universal")}}]
+
+        def reopened(made, engine, config):
+            asked.append((made.state["slug"], engine))
+            return again
+
+        recipes = [({"engine": "llama-vulkan"}, [{"campaign": slug} for slug in ("fern-1m", "gone", "moved", "never", "of another PC")])]
+        with mock.patch.object(cookbook, "recipes", return_value=recipes), mock.patch.object(improve, "reopened", reopened), mock.patch.object(drivers, "startable", lambda config, model: model == "fern"), \
+                mock.patch.object(nightwork, "Registry", lambda directory: {"fern": {"name": "Fern 4B"}}):
+            (row,), _ = self.page()
+            self.assertEqual((row.says, row.command, row.cost), (
+                "Fern 4B: 2 prove da rifare (threads16 e moe_cache_mib), perché c'erano 40 GiB di RAM liberi e adesso sono 54, il motore è cambiato e la scheda copiava con la coda di calcolo e adesso con la coda universale",
+                "scripts/overgear improve fern-1m", "circa 8 ore, con la scheda; di notte non parte da solo"))
+            self.assertEqual(asked, [("fern-1m", "llama-vulkan")])
+            self.waits = [{"kind": "loop", "what": "fern-1m"}]
+            self.assertTrue(self.page()[0][1].cost.endswith("lo faccio anche da solo di notte"))
+            again.clear()
+            self.assertEqual(self.commands(), ["scripts/overgear night"])
+
+    def test_every_condition_has_words(self):
+        self.assertEqual(set(outdated.CONDITIONS), set(conditions.MATTERS["disk"]))
+        self.assertEqual(outdated._another("disk_gb_s", 0.6, 6.6), "il disco leggeva a 0,6 GB al secondo e adesso a 6,6")
 
     def test_every_work_of_a_night_has_words(self):
         self.assertEqual(set(outdated.NIGHT_WORDS), set(nightwork.WORDS))

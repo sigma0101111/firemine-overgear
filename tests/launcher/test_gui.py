@@ -118,7 +118,7 @@ class EngineNamesTest(unittest.TestCase):
         # the options a row of llama.cpp suggests for the expert cache (matrix.py `config`) and what its row says of it
         for key in ("moe_cache_mib", "moe_cache_cpu_share", "load_mode", "threads", "draft_ubatch"):
             self.assertRegex(self.js, re.compile(r'^\s+%s: "[^"]+",$' % key, re.M), key)
-        for code in ("expert_cache", "expert_cache_tight", "expert_cache_not_measured"):
+        for code in ("expert_cache", "expert_cache_tight", "expert_cache_early", "expert_cache_not_measured"):
             self.assertRegex(self.js, r'\[\["%s"\],\s*"[^"]+"\]' % code, code)
 
     def test_a_model_that_goes_to_the_pinned_build_has_a_title_of_its_own(self):

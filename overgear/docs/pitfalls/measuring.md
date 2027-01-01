@@ -153,3 +153,12 @@
   what it compares is smaller than what that leaves out: it says which rule to try first. The one run of each build that followed was no better: it read
   +3 % for a patch in a model whose series then showed nothing. The times of the same trace did show a cost that was worth a patch: a graph built again at
   each step.
+
+## A cache that lost on the old disk was left alone on a disk eleven times faster
+
+- **Symptom.** The expert cache of a model that is read from the disk lost on the SATA disk, in December 2026. The model moved to the NVMe disk, and
+  four pairs of single runs made there by hand all favoured the cache, but they were in no recipe and in no document: it passed for a thing that loses
+  until the figures of another program asked why.
+- **Date.** 2027-01-01
+- **Guard.** A recipe keeps the conditions that it closed a lever under (`closed_under`), and `overgear.conditions.changed` opens it again: the screen
+  and the loop ask for it, and `overgear.outdated` lists it. Runs by hand go beside it with `scripts/overgear cookbook single`.

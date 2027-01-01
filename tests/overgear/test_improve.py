@@ -109,6 +109,8 @@ class World:
         self.seen: dict = {}  # {the key of a cure: what the cookbook says of an exploration of it that gave nothing or was worse}
         self.seeds: list = []  # what won on models like this one, as `cookbook_advice.seeds` says it (`seed`)
         self.lost: list = []  # what a series called slower, as `cookbook_advice.lost` says it (`loss`)
+        self.reopened: list = []  # what the campaign closed under other conditions, as `improve.reopened` says it
+        self.elsewhere: dict = {}  # {the number of a round: what is another now than when it ran, as `conditions.changed` says it}
         self.launcher: dict = {}  # the options that the launcher chose for the start by itself: the base does not say them
         self.unknown: set = set()  # flags that the engine does not have
         self.fails: set = set()
@@ -200,6 +202,12 @@ class FakeHands:
 
     def lost(self, engine):
         return copy.deepcopy(self.world.lost)
+
+    def reopened(self, engine):
+        return copy.deepcopy(self.world.reopened)
+
+    def elsewhere(self, round_):
+        return dict(self.world.elsewhere.get(round_["n"], {}))
 
     def against(self, spec, workloads):
         for name, (words, variant, binary) in reversed(list(self.world.series.items())):
@@ -1724,6 +1732,24 @@ class RecipeTest(LoopBase):
         self.assertEqual([[(entry["id"], entry["state"]) for entry in round_["plan"]] for round_ in doc["rounds"]], [
             [("arm o0=1", "tried"), ("arm o1=1", "tried"), ("arm o2=1", "tried"), ("arm --x0 1", "tried"), ("arm --x1 1", "tried"), ("arm --x2 1", "tried"), ("arm --x3 1", "waiting")],
             [("arm o3=1", "tried"), ("arm o4=1", "tried"), ("arm --x3 1", "tried")]])
+
+    def test_what_was_closed_under_other_conditions_is_tried_again_after_what_nobody_has_seen(self):
+        """A value of the screen that no finding asks for, and a cure that an earlier round saw nothing in: that round ran on another PC."""
+        world = World([finding("idle", cure_arm("--a", "1"))], {})
+        doc = self.loop(world)
+        self.assertEqual([self.planned(doc, number) for number in range(len(doc["rounds"]))], [["arm --a 1"], []])
+        changed = {"disk": ("SLOW 1TB", "FAST 2TB")}
+        world.elsewhere = {1: changed, 2: changed}
+        world.reopened = [{"lever": "promote0", "key": "arm --promote", "change": {"extra_args": ["--promote", "0"]}, "class": {"exact": None, "numerics": None}, "what": "what it closed", "why": "promote0 was slower, but",
+                           "changed": changed}, {"lever": "arm --a", "key": "arm --a", "change": None, "class": {"exact": None, "numerics": None}, "what": "what it closed", "why": "--a gave nothing, but", "changed": changed}]
+        world.ran.clear()
+        doc = self.loop(world)
+        again = doc["rounds"][2]
+        self.assertEqual([(entry["id"], entry["state"], entry["seen"], entry.get("lever")) for entry in again["plan"]], [("arm --a 1", "tried", None, None), ("arm --promote 0", "tried", "promote0 was slower, but", "promote0")])
+        self.assertEqual(again["again"], ["promote0", "arm --a"])
+        self.assertIn("what round 1 closed is asked again, because it ran under other conditions: disk SLOW 1TB then, disk FAST 2TB now", again["notes"])
+        self.assertTrue(any("improve-r3-profile" in str(step) for step in world.ran), world.ran)  # the profile of the other PC is not this one's
+        self.assertEqual(self.planned(doc, 3), [])  # once: the third round is of this PC
 
     def test_a_seed_that_a_finding_covers_or_the_start_holds_is_no_second_entry(self):
         world = World([finding("idle", cure_arm("--a", "1")), finding("short-drafts", cure_option(4, "spec", [4, 5]))], {"spec=4": 1.04, "spec=5": 1.09})
@@ -5063,8 +5089,8 @@ class FindingsHandsTest(HandsBase):
         fsio.write_json(path, {"engine": ENGINE, "nemochonk": {"warnings": ["one window left out"]}})
         asked = {}
 
-        def ask(doc, facts, intake, groups, flags_doc, table=None, notes=None, drafting=None, steps=None):
-            asked.update(doc=doc, facts=facts, intake=intake, groups=groups, flags=flags_doc, drafting=drafting, steps=steps)
+        def ask(doc, facts, intake, groups, flags_doc, table=None, notes=None, drafting=None, steps=None, cache_room=None):
+            asked.update(doc=doc, facts=facts, intake=intake, groups=groups, flags=flags_doc, drafting=drafting, steps=steps, cache_room=cache_room)
             notes.append("a note of the rules")
             return [finding("a", WORDS)]
 
@@ -5075,7 +5101,7 @@ class FindingsHandsTest(HandsBase):
         self.assertEqual((found["parts"], [each["id"] for each in found["findings"]], found["notes"]), ([{"part": "trunk"}], ["a"], ["a note of the rules", "the profile: one window left out"]))
         self.assertEqual(found["start"], {"flags": {"-c": "4096"}, "options": {"spec": 3}, "env": {}})  # what the engine that was profiled ran with, the launcher's own choices among them
         self.assertEqual((reader.call_args.args[0]["engine"], reader.call_args.args[1], reader.call_args.args[3]), (ENGINE, {"key": "k"}, {"g": 1}))
-        self.assertEqual((asked["facts"], asked["intake"]["slug"], asked["groups"], asked["flags"], asked["drafting"], asked["steps"]), ({"key": "k"}, "t1", {"g": 1}, {"unused": []}, None, "1024:2048"))
+        self.assertEqual((asked["facts"], asked["intake"]["slug"], asked["groups"], asked["flags"], asked["drafting"], asked["steps"], asked["cache_room"]), ({"key": "k"}, "t1", {"g": 1}, {"unused": []}, None, "1024:2048", None))
         self.assertEqual(facts.call_args.kwargs["config"], self.cfg)
         self.assertEqual(unused.call_args.args[0], "llama-vulkan")
 
@@ -5088,6 +5114,15 @@ class FindingsHandsTest(HandsBase):
             self.hands.findings({"sid": "s", "file": path}, self.base)
         cost = ask.call_args.kwargs["drafting"]
         self.assertEqual((round(cost["cutoff"], 2), cost["workload"], len(cost["arms"])), (0.14, "u2", 4))
+
+    def test_the_findings_of_llama_cpp_are_asked_with_the_room_for_an_expert_cache(self):
+        path = os.path.join(self.work, "PROFILE.json")
+        fsio.write_json(path, {"engine": "llama-vulkan", "llama": {"warnings": []}})
+        with mock.patch.object(machine, "facts", return_value={}), mock.patch.object(findings, "tensor_groups", return_value={}), mock.patch.object(findings, "ask", return_value=[]) as ask, \
+                mock.patch.object(findings, "parts", return_value=[]), mock.patch.object(findings, "reader", return_value=mock.Mock(start={})), mock.patch.object(flags, "unused", return_value={"unused": []}), \
+                mock.patch.object(findings, "drafting_of", return_value=None), mock.patch.object(improve.screen, "base_row", return_value={"cpu_moe_layers": 4, "cache_room_mib": 6464}):
+            self.hands.findings({"sid": "s", "file": path}, self.base)
+        self.assertEqual(ask.call_args.kwargs["cache_room"], 6464)
 
     def test_an_old_profile_is_read_again_from_its_logs(self):
         """A loop that finished before the profile said where the time of a reading goes looks again with no arm on the card."""
@@ -5141,7 +5176,7 @@ class AdviceHandsTest(HandsBase):
         seen = [{"cure": key.split(" ", 1)[1], "key": key, "with": [], "says": "worse", "change_pct": {"u2": -2.0}, "source": "improve-r1-e1", "at": self.MOMENT} for key in tried]
         cookbook.put({"arch": arch, "engine": "llama-vulkan", "memory": "vram"}, {
             "campaign": "cousin", "measured": self.MOMENT, "values_measured": None, "patches_measured": None, "cures_measured": self.MOMENT, "model": "m", "traits": self.TRAITS, "weights_bytes": 1000, "format": "Q8_0",
-            "context": CONTEXT, "card": "card", "build": self.build, "base": None, "base_gap_pct": {}, "values": [], "patches": [], "cures": found, "tried": seen, "baseline": {}, "adopted": None, "phase_minutes": {}, **facts}, self.work)
+            "context": CONTEXT, "card": "card", "build": self.build, "base": None, "base_gap_pct": {}, "values": [], "patches": [], "cures": found, "tried": seen, "closed_under": [], "singles": [], "baseline": {}, "adopted": None, "phase_minutes": {}, **facts}, self.work)
 
     def test_the_words_the_winners_and_the_losers_are_those_of_the_traits_of_the_model(self):
         self.recipe(({"options": {"spec": 5}}, 14.5), ({"env": {"NAME": "1"}}, -4.0), tried=("arm --x",))
@@ -5163,6 +5198,57 @@ class AdviceHandsTest(HandsBase):
         self.assertEqual((list(self.hands.worked("llama-vulkan")), list(self.hands.seen("llama-vulkan"))), (["arm spec"], ["arm --x"]))
         self.assertEqual(self.hands.seeds("llama-vulkan"), [])
         self.assertEqual([loss["skips"] for loss in self.hands.lost("llama-vulkan")], [False])  # it shares the build and the card alone
+
+    def test_what_lost_under_other_conditions_is_not_left_out_and_what_the_campaign_closed_so_is_tried_again(self):
+        """The disk was another one and the card's queue the slow one (2026-12-28): the word of then holds for then."""
+        then = [{"levers": ["arm NAME", "arm --min-p", "arm --x"], "copy_queue": "compute"}]
+        self.recipe(({"env": {"NAME": "1"}}, -4.0), ({"extra_args": ["--min-p", "0.1"]}, -3.0), tried=("arm --x",), closed_under=then)
+        self.assertEqual(len(self.hands.lost("llama-vulkan")), 2)  # the configuration of the launcher has no variable of the queue: as then
+        self.assertEqual(self.hands.reopened("llama-vulkan"), [])
+        self.cfg["llama"]["llama-vulkan"]["env"] = {"GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"}
+        self.assertEqual(self.hands.lost("llama-vulkan"), [])
+        self.assertEqual(self.hands.reopened("llama-vulkan"), [])  # another campaign closed it: its own loop looks at it again
+        os.remove(os.path.join(self.work, cookbook.path_of({"arch": "gemma", "engine": "llama-vulkan", "memory": "vram"})))
+        self.recipe(({"env": {"NAME": "1"}}, -4.0), ({"extra_args": ["--min-p", "0.1"]}, -3.0), tried=("arm --x",), closed_under=then, campaign=self.intake["slug"], arch=self.intake["model"]["arch"])
+        again = self.hands.reopened("llama-vulkan")
+        self.assertEqual([(item["lever"], item["key"], item["change"]) for item in again], [("arm NAME", "arm NAME", {"env": {"NAME": "1"}}), ("arm --x", "arm --x", None)])  # the sampling is not a loop's to change
+        self.assertEqual(again[0]["why"], "arm NAME was slower in %s (2026-12-19), but under other conditions: compute queue then, universal queue now" % self.intake["slug"])
+
+    def test_a_finished_loop_is_offered_again_until_a_round_heard_of_what_was_closed_under_other_conditions(self):
+        self.cfg["llama"]["llama-vulkan"]["env"] = {"GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"}
+        self.recipe(({"env": {"NAME": "1"}}, -4.0), ({"env": {"OTHER": "1"}}, -4.0), closed_under=[{"levers": ["arm NAME", "arm OTHER"], "copy_queue": "compute"}], campaign=self.intake["slug"],
+                    arch=self.intake["model"]["arch"])
+
+        def levers() -> list:
+            return [item["lever"] for item in improve.reopened(self.c, "llama-vulkan", self.cfg, self.work)]
+
+        self.assertEqual(levers(), ["arm NAME", "arm OTHER"])  # there is no loop yet
+        doc = improve.fresh(self.c.state["slug"], self.base, "the baseline", ["u2"])
+        round_ = {"n": 1, "rebuilt": False, "plan": [{"state": "waiting", "lever": "arm OTHER"}, {"state": "tried", "lever": "arm NAME"}]}
+        record = {"started": self.MOMENT, "engine": "llama-vulkan", "env_set": {"GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"}}
+        arm = os.path.join(self.c.dir, "explore", "improve-r1-e1", "arm.json")
+        os.makedirs(os.path.dirname(arm))
+        for heard, ran, left in (([], record, ["arm NAME", "arm OTHER"]), (["arm NAME", "arm OTHER"], record, ["arm OTHER"]), (["arm NAME", "arm OTHER"], {**record, "env_set": {}}, ["arm NAME", "arm OTHER"])):
+            with self.subTest(heard=heard, queue=ran["env_set"]), mock.patch.object(improve, "load", return_value={**doc, "rounds": [{**round_, "again": heard}]}):
+                fsio.write_json(arm, ran)
+                self.assertEqual(levers(), left)  # one that the round left waiting is still to be tried, and so is what it heard of under the conditions of before
+
+    def test_a_round_is_elsewhere_when_its_arms_ran_under_other_conditions_and_its_build_is_the_binarys_matter(self):
+        self.intake["engines"]["llama-vulkan"]["config"] = {"cpu_moe_layers": 3}
+        fsio.write_json(os.path.join(self.c.dir, "intake.json"), self.intake)
+        round_ = {"n": 2, "base": {"arm": dataclasses.asdict(self.base)}}
+        self.assertEqual(self.hands.elsewhere(round_), {})  # it ran nothing
+        old, new = ({"started": self.MOMENT, "engine": "llama-vulkan", "memory_start": {"mem_available": free * 2**30}, "build_stamp": {"pin": pin * 40, "patches": "b" * 64}} for free, pin in ((40, "c"), (54, "a")))
+        for name, record in (("improve-r2-pair/arms/base1", old), ("improve-r20-pair/arms/base1", new)):
+            path = os.path.join(self.c.dir, "series", name, "arm.json")
+            os.makedirs(os.path.dirname(path))
+            fsio.write_json(path, record)
+        self.assertEqual(self.hands.elsewhere(round_), {})  # 7 GiB between 40 and the middle of the newest arms, 47
+        for number in range(3):
+            path = os.path.join(self.c.dir, "explore", "e%d" % number, "arm.json")
+            os.makedirs(os.path.dirname(path))
+            fsio.write_json(path, new)
+        self.assertEqual(self.hands.elsewhere(round_), {"ram_free_gib": (40, 54)})
 
     def test_a_change_that_is_not_a_loops_to_make_is_no_winner_to_try(self):
         """A series that a person made can judge anything: the K/V type, the context and the sampling of a model are the user's."""

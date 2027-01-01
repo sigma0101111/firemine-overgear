@@ -2,7 +2,8 @@
  "schema": 1,
  "plain": {
   "libraries": ["adapter-transformers", "comfyui", "coreml", "ctranslate2", "custom", "diffusers", "executorch", "exllamav2", "exllamav3", "generic", "gguf", "keras", "litert", "litert-lm", "llama-cpp", "llama.cpp", "llamafile", "mlx", "mlx-lm", "mlx-vlm", "ollama", "onnx", "onnxruntime", "onnxruntime-genai", "openvino", "peft", "pytorch", "safetensors", "sentence-transformers", "sglang", "stable-diffusion.cpp", "strata", "tensorrt-llm", "timm", "transformers", "transformers.js", "trl", "unsloth", "vllm"],
-  "endings": ["bat", "bin", "bmp", "cfg", "conf", "cpp", "css", "csv", "cu", "cuh", "dat", "diff", "gguf", "gguf_file", "gif", "gitattributes", "gitignore", "gz", "h", "hpp", "html", "imatrix", "inc", "index", "ini", "ipynb", "jinja", "jpeg", "jpg", "js", "json", "jsonl", "key", "ld", "lock", "log", "md", "metal", "mlmodel", "model", "mp3", "mp4", "msgpack", "npy", "npz", "onnx", "onnx_data", "out", "parquet", "patch", "pdf", "pem", "png", "pt", "ptd", "pte", "pth", "py", "recipe", "rst", "safetensors", "sfpu", "sh", "sha256", "sig", "spm", "st", "svg", "tar", "tex", "textproto", "tflite", "tiktoken", "toml", "torrent", "tsv", "txt", "wav", "webm", "webp", "whl", "xml", "yaml", "yml", "zip", "zst"]
+  "endings": ["bat", "bin", "bmp", "cfg", "conf", "cpp", "css", "csv", "cu", "cuh", "dat", "diff", "gguf", "gguf_file", "gif", "gitattributes", "gitignore", "gz", "h", "hpp", "html", "imatrix", "inc", "index", "ini", "ipynb", "jinja", "jpeg", "jpg", "js", "json", "jsonl", "key", "ld", "lock", "log", "md", "metal", "mlmodel", "model", "mp3", "mp4", "msgpack", "npy", "npz", "onnx", "onnx_data", "out", "parquet", "patch", "pdf", "pem", "png", "pt", "ptd", "pte", "pth", "py", "recipe", "rst", "safetensors", "sfpu", "sh", "sha256", "sig", "spm", "st", "svg", "tar", "tex", "textproto", "tflite", "tiktoken", "toml", "torrent", "tsv", "txt", "wav", "webm", "webp", "whl", "xml", "yaml", "yml", "zip", "zst"],
+  "repositories": ["ROCm/rocm-libraries", "sigma0101111/firemine-overgear"]
  },
  "judged": {
   "radiance": {"date": "2026-12-29", "again": "2027-01-12", "why": "no kernels for Muse Glimmer 1.5 on RDNA 3 cards yet (rkcth/radiance-omni issue 157 of 2026-12-28, tried on an RX 7900 XTX); its files for Mistral 5 Nano and DeepSeek V4.1 Flash are for 32 GB cards or several of them"},
@@ -15,6 +16,10 @@
   "basalt": {"date": "2026-12-29", "why": "for NVIDIA cards alone (Blackwell, sm_120): its own page says so"},
   "flare": {"date": "2026-12-29", "why": "NVIDIA's own engine (Hyperflare), for its cards alone"},
   "hyperflare": {"date": "2026-12-29", "why": "NVIDIA's own engine, for its cards alone"},
-  "ninfer": {"date": "2026-12-29", "why": "the file format of capy-flash, for NVIDIA cards alone (sm_120, CUDA)"}
+  "ninfer": {"date": "2026-12-29", "why": "the file format of capy-flash, for NVIDIA cards alone (sm_120, CUDA)"},
+  "localmaxxer": {"date": "2027-01-01", "why": "its source was read at commit e8f3840c, and nothing of it was built: with its fast mode (Turbo) off it still packs 323 tensors of DeepSeek V4.1 Flash to 4 bits (attention, shared experts, output head), which changes the model; by arithmetic it would write 14 to 19 tok/s here, where we write up to 16.7; the 400 tok/s that it names are computed, not measured; and another engine says more on this very card"}
+ },
+ "leads": {
+  "Pyroclast": {"date": "2027-01-01", "source": "https://github.com/AlienTekOrigin/Pyroclast", "why": "an engine in Rust and HIP for RDNA 3 that reads ordinary GGUF files: a user's PC with an RX 7900 XTX and 64 GB of RAM writes 225 tok/s with Mistral 5 Nano MXFP4 (its issue 178), against our 105 to 171. The static review of its commit 8ffb066a (version 0.7.6) found nothing harmful; built and run here in a closed box on 2027-01-01, its own bench wrote 167 to 188 tok/s at 32,768 tokens of context, and its numbers passed our check against the reference. It was not compared yet with ours on our prompts at 1,048,576 tokens", "italian": "È fatto per la tua scheda. Il 1° gennaio il suo codice è stato letto, senza trovare niente di dannoso, e provato qui in un ambiente chiuso: nella sua prova Mistral 5 Nano ha scritto tra 167 e 188 token al secondo. Per giudicarlo manca il confronto con il nostro motore sui nostri testi, con 1 milione di contesto."}
  }
 }

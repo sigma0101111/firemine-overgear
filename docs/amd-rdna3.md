@@ -1078,6 +1078,23 @@ Patch 0038: the first product of a layer also hints the experts of the other two
 
 **A faster disk doubles such a model, and it still needs the read-ahead.** The engine was ready in 23 s against 224 to 243. The two disks were not measured on the same day or with the same patches.
 
+**The expert cache on this disk, four single pairs of the same evening.** On the SATA disk it had been given up: lab starts of 2026-12-15, the same evening too, gave 3.6 to 3.9 tok/s with a cache of
+10,240 MiB and 3.6 to 4.1 without. Here each side is one start of a lab build and four unseen requests (three prompts of 105 to 166 tokens with 128 answered, one of 1,888 with 32), 524,288 tokens of
+context, `--n-cpu-moe 36` and no cache against `--n-cpu-moe 99 --moe-cache-mib 12000 --moe-cache-cpu-share 0.9`. Mean ms a token over the four requests, and their range:
+
+| Lab build | No cache | With the cache | Change |
+|---|---|---|---|
+| `build-wt3` | 113.3 (103.7-128.3) | 94.1 (80.0-110.3) | -17 % |
+| `build-wt3b` | 103.0 (98.8-110.8) | 99.9 (80.9-119.5) | -3 % |
+| `build-wt4`, prompts in steps of 2,048 | 152.1 (126.8-186.9) | 146.5 (135.2-159.7) | -4 % |
+| `build-wt4` made again, the same | 158.7 (142.5-175.8) | 137.6 (116.6-159.4) | -13 % |
+
+They are single runs and no verdict. All four favour the cache, but the start without one differs by 10 ms between the first two builds, and by 7 between the last two: more than the second and the
+third pair show. 14 of the 16 prompts were read slower with the cache, by up to 29 %. All of these runs used the compute queue, which copies from the RAM to the card at about a third of the speed of
+the universal one, the launcher's (next section): what the cache gives on that one is not measured. In `build-wt3` a cache with no share of the processor gave 117.6 ms and one with half 117.2: no
+gain. The files are in `~/.cache/firemine/deepseek41-2026-12-15/quick`, the pairs in the recipe of the model (`scripts/overgear cookbook show ds41-iq1s`), and `scripts/overgear outdated` asks for
+the measurement.
+
 ## DeepSeek-V4.1-Flash UD-IQ1_S: a prompt read while the card computes (2026-12-29)
 
 Patches 0047 to 0052: steps of 2,048 tokens, and 12 threads that read the experts past the page cache into memory that the card copies from, while the card computes the layer before.

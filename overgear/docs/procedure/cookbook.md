@@ -10,9 +10,11 @@ night or `improve` tried, and what each did on each workload, in the words of th
 scripts/overgear cookbook list
 scripts/overgear cookbook learn <slug>
 scripts/overgear cookbook learn --all
+scripts/overgear cookbook single <slug> <file>
 ```
 
-You rarely need these: `adopt` learns its campaign, and a night with nothing left to do learns all of them. **Who commits them:** the command that
+You rarely need these: `adopt` learns its campaign, and a night with nothing left to do learns all of them. `single` is for runs that
+somebody made by hand: they have no verdict, and the recipe says that they were made, on what and under which conditions. **Who commits them:** the command that
 wrote them, at once, in a local commit.
 
 **What it does.** It says where to start:
@@ -33,4 +35,6 @@ never "no difference". `--no-recipe` of `screen`, `families` and `improve` measu
 traits (experts, drafter, sliding window); and when the weights are within a factor of 1.5. Otherwise it leaves nothing out and gives only hints,
 which say what differs. So after an engine is built from a new pin every entry of the old build is stale at once: the first screen measures
 everything, and its adoption writes the entry that works. That is no fault. **An entry with no build skips nothing for any campaign and only gives
-hints.** What makes two values comparable, and what a campaign teaches: [overgear cookbook](../reference/cookbook.md#overgear-cookbook).
+hints.** **What was slower on another disk, with less free RAM, with another copy queue or on a much older engine is open again**: the recipe keeps
+the conditions, `scripts/overgear outdated` lists the lever, and the loop of that model tries it again. What makes two values comparable, and what a
+campaign teaches: [overgear cookbook](../reference/cookbook.md#overgear-cookbook).

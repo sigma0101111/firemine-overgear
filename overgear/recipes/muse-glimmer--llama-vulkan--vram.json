@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "muse-glimmer",
     "engine": "llama-vulkan",
@@ -154,6 +154,19 @@
           "at": "2026-12-21T17:27:02+01:00"
         }
       ],
+      "closed_under": [
+        {
+          "levers": [
+            "arm --spec-draft-p-min"
+          ],
+          "copy_queue": "universal",
+          "build": {
+            "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+            "patches": "d03812aca174b718919ed13b19bb2d159736eac647e6785fed7810ae80c7fcc1"
+          }
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 40.739,
@@ -558,6 +571,21 @@
           "at": "2026-12-29T19:31:28+01:00"
         }
       ],
+      "closed_under": [
+        {
+          "levers": [
+            "arm GGML_VK_DISABLE_MMVQ",
+            "arm --spec-draft-p-min",
+            "arm GGML_VK_FORCE_MMVQ"
+          ],
+          "copy_queue": "universal",
+          "build": {
+            "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+            "patches": "b17cb20c98e02bd0379f9ca71068f32378c7a4c68167abe69021adaf86ce159c"
+          }
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 90.274,

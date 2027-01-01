@@ -164,7 +164,8 @@
       "cures": [
         {"kind": "arm", "options": {"moe_cache_cpu_share": 0.5}, "when": "cache", "exact": "rounding", "numerics": "kl", "what": "let the CPU compute half of the experts that the cache misses, in place of uploading them"},
         {"kind": "arm", "knob": "moe_cpu", "value": "moe_less", "what": "keep the experts of one layer fewer in RAM"},
-        {"kind": "arm", "knob": "moe_cache", "value": "mcache1024", "what": "keep the experts that are asked for most in a cache on the card"},
+        {"kind": "arm", "knob": "moe_cache", "value": "mcache_cs09", "what": "keep the experts that are asked for most in a cache on the card, and let the CPU compute most of those that it misses"},
+        {"kind": "arm", "knob": "moe_cache", "value": "mcache", "what": "keep the experts that are asked for most in a cache on the card"},
         {"kind": "arm", "knob": "threads", "towards": "below", "what": "leave a core to the thread that gives the card its work"},
         {"kind": "arm", "knob": "readahead_on", "value": "readahead_on", "what": "ask the kernel for the experts of a batch before the threads touch them"},
         {"kind": "arm", "knob": "cpu_pin", "value": "pin16", "what": "keep each thread on a core of its own"},
@@ -192,7 +193,7 @@
       "says": "{free} of the card's {total} GiB were free when the engine was ready, and the experts of {layers} layers are in RAM.",
       "cures": [
         {"kind": "arm", "knob": "moe_cpu", "value": "moe_less", "when": "no_cache", "what": "keep the experts of one layer fewer in RAM"},
-        {"kind": "arm", "knob": "moe_cache", "value": "mcache1024", "when": "no_cache", "what": "keep the experts that are asked for most in a cache on the card"},
+        {"kind": "arm", "knob": "moe_cache", "value": "mcache", "when": "no_cache", "what": "keep the experts that are asked for most in a cache on the card"},
         {"kind": "arm", "options": {"moe_cache_mib": {"row_delta": 1024}}, "when": "cache", "exact": "rounding", "numerics": "kl", "what": "a larger expert cache"}
       ]
     },

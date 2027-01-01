@@ -3392,6 +3392,36 @@ class LlamaNemochonkTest(MatrixTest):
         self.assertEqual(row["config"]["moe_cache_mib"], 128)
         self.assertNotIn("expert_cache_tight", warning_codes(row))
 
+    def test_a_start_may_ask_for_a_cache_on_a_build_that_the_matrix_plans_none_for(self):
+        # the early cache of the first pinned build: the row without a request is the whole layers', and one that asks for a cache is made with the cache's terms. The option used to be refused, because
+        # the cache would have been laid on a card that the layers had filled already
+        unplanned = {"llama_builds": fixtures.llama_builds()}
+        for flavour in (self.NEW, self.HIP):
+            whole = self.cache_row(300, flavour=flavour, **unplanned)
+            self.assertNotIn("moe_cache_mib", whole["config"])
+            row = self.cache_row(300, flavour=flavour, llama_cache_mib=whole["cache_room_mib"], **unplanned)
+            self.assertEqual((row["config"]["cpu_moe_layers"], row["config"]["moe_cache_mib"]), (38, 256))  # every block of the trunk leaves the card, and the cache has the room
+            self.assertNotIn("expert_cache_tight", warning_codes(row))
+            # the host weights are loaded as they were without the cache, whatever RAM there is, and nothing of the second build's measured start comes with it: the cache is the one difference
+            self.assertEqual(row["config"]["load_mode"], "mmap")
+            self.assertEqual([key for key in ("moe_cache_cpu_share", "threads") if key in row["config"]], [])
+            self.assertEqual(self.cache_row(300, flavour=flavour, llama_cache_mib=256, llama_load_mode="none", **unplanned)["config"]["load_mode"], "none")
+            said = {w["code"]: w["message"] for w in row["warnings"]}
+            self.assertIn("an early one, which the matrix never plans by itself", said["expert_cache_early"])
+            self.assertIn("host weights mapped (-lm mmap)", said["expert_cache"])
+            self.assertNotIn("compute buffers that only large ubatches use", said["expert_cache"])  # it borrows no buffer
+            self.assertNotIn("expert_cache_early", warning_codes(self.cache_row(300, flavour=flavour)))
+            self.assertIn("expert_cache_tight", warning_codes(self.cache_row(300, flavour=flavour, llama_cache_mib=640, **unplanned)))
+
+    def test_the_row_says_how_large_a_cache_fits_in_the_place_of_its_layers(self):
+        unplanned = {"llama_builds": fixtures.llama_builds()}
+        row = self.cache_row(300, **unplanned)
+        self.assertEqual(row["cache_room_mib"], 256)  # what the plan gives the cache of the second build on this card
+        self.assertEqual(self.cache_row(300, llama_cache_mib=0)["cache_room_mib"], 256)  # a start that asked for none
+        self.assertIsNone(self.cache_row(300)["cache_room_mib"])  # it has a cache
+        self.assertIsNone(self.cache_row(1000, **unplanned)["cache_room_mib"])  # the model is whole on the card
+        self.assertIsNone(self.cache_row(63, **unplanned)["cache_room_mib"])  # too little for a cache to be of use
+
     def test_the_draft_context_has_a_micro_batch_of_its_own(self):
         # --spec-draft-n-ubatch: on llama-next-hip the draft context's scores and mask are its micro-batch x 4 bytes for each cached token, where the
         # target's are -ub x 6. Planned at 32 (`llama_draft_ubatch`): 1962 MiB less of the card at 1048576 tokens than llama-server's default, the

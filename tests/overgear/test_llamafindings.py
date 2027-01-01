@@ -60,8 +60,8 @@ def parts(found: dict, machine_facts: dict = MACHINE) -> dict:
     return {each["part"]: each for each in findings.parts(found["profile"], machine_facts, found["intake"], found["groups"])}
 
 
-def ask(found: dict, machine_facts: dict = MACHINE, flags: dict | None = None, notes: list | None = None, drafting: dict | None = None, steps: str | None = None) -> list:
-    return findings.ask(found["profile"], machine_facts, found["intake"], found["groups"], flags, notes=notes, drafting=drafting, steps=steps)
+def ask(found: dict, machine_facts: dict = MACHINE, flags: dict | None = None, notes: list | None = None, drafting: dict | None = None, steps: str | None = None, cache_room: int | None = None) -> list:
+    return findings.ask(found["profile"], machine_facts, found["intake"], found["groups"], flags, notes=notes, drafting=drafting, steps=steps, cache_room=cache_room)
 
 
 def cures(found: dict) -> list:
@@ -407,20 +407,21 @@ class FindingsTest(unittest.TestCase):
 
     def test_time_off_the_card_has_the_place_of_the_experts_the_threads_and_the_read_ahead(self):
         self.assertNotIn("off-the-card", ids(ask(made("moe"))))
-        found = one(ask(split()), "off-the-card")
+        found = one(ask(split(), cache_room=3072), "off-the-card")
         off = split()["profile"]["llama"]["off_gpu"]
         self.assertEqual((found["value"], found["part"]), (round(off["share"], 3), "off the card"))
         self.assertIn("not told apart", found["says"])  # the CPU's work, the copies and the logger's waits
         words = cures(found)
-        self.assertEqual(words[:3], [("arm", "cpu_moe_layers=19"), ("arm", "moe_cache_mib=1024"), ("arm", "threads=15")])
+        self.assertEqual(words[:4], [("arm", "cpu_moe_layers=19"), ("arm", "moe_cache_mib=3072 moe_cache_cpu_share=0.9"), ("arm", "moe_cache_mib=3072"), ("arm", "threads=15")])
         self.assertNotIn(("arm", "expert_readahead=True"), words)  # a patch of the first build: the second one has none, and a note says so
         self.assertEqual(words[-1][0], "words")
         notes: list = []
         ask(split(), notes=notes)
         self.assertTrue(any("the knob readahead_on does not apply to this start (not for llama-next-vulkan" in note for note in notes), notes)
+        self.assertTrue(any("the knob moe_cache does not apply to this start (needs cache_room)" in note for note in notes), notes)  # a start whose row has no room for one
         with_cache = [each for each in cures(one(ask(split(cpu_layers=41, moe_cache_mib=4096)), "off-the-card"))]
         self.assertEqual(with_cache[0], ("arm", "moe_cache_cpu_share=0.5"))
-        self.assertNotIn("moe_cache_mib=1024", [each for _, each in with_cache])
+        self.assertFalse([each for _, each in with_cache if each.startswith("moe_cache_mib=")])
 
     # `vecdot` on the reference machine, 2026-12-30, 12 threads and the pinned build.
     KERNELS = {"threads": 12, "read": 75.0, "at": "2026-12-30T22:36:00+01:00", "why": {},
@@ -453,9 +454,9 @@ class FindingsTest(unittest.TestCase):
 
     def test_vram_that_stays_empty_with_experts_in_ram_is_a_finding_and_not_without(self):
         self.assertNotIn("empty-vram", ids(ask(made("moe"))))  # 16 GiB are empty and every expert is on the card
-        found = one(ask(split()), "empty-vram")
+        found = one(ask(split(), cache_room=3072), "empty-vram")
         self.assertEqual(found["value"], 4.0)
-        self.assertEqual(cures(found), [("arm", "cpu_moe_layers=19"), ("arm", "moe_cache_mib=1024")])
+        self.assertEqual(cures(found), [("arm", "cpu_moe_layers=19"), ("arm", "moe_cache_mib=3072")])
         self.assertEqual(cures(one(ask(split(cpu_layers=41, moe_cache_mib=4096)), "empty-vram")), [("arm", "moe_cache_mib=5120")])
         full = split()
         full["profile"]["llama"]["memory"]["vram_ready"] = (23 << 30) + (1 << 29)

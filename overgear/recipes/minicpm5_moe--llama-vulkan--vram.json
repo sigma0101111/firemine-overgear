@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "minicpm5_moe",
     "engine": "llama-vulkan",
@@ -290,6 +290,26 @@
       "patches": [],
       "cures": [],
       "tried": [],
+      "closed_under": [
+        {
+          "levers": [
+            "ub128",
+            "ub256",
+            "ub1024",
+            "kvq8",
+            "queue_off",
+            "nodes50",
+            "nodes200",
+            "mmvq_off",
+            "mmvq_force",
+            "t8",
+            "t12",
+            "lazy_off"
+          ],
+          "copy_queue": "universal"
+        }
+      ],
+      "singles": [],
       "baseline": {
         "llama-vulkan": {
           "w1": 271.505,

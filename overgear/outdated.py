@@ -24,8 +24,9 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from firemine import config as firemine_config
-from overgear import (bumpfile, bumpjudge, cli, cookbook, enginetable, find, jobs, knobs, leftovers, machine, nightwork, paths, scout, strangers, trees, upgrade,
+from overgear import (bumpfile, bumpjudge, choose, cli, conditions, cookbook, drivers, enginetable, find, improve, jobs, knobs, leftovers, machine, nightwork, paths, scout, strangers, trees, upgrade,
                       upgradereport, variants)
+from overgear.campaign import ADOPTED_FILE, Campaign
 
 LOOK_DAYS = 7  # a mirror that was fetched longer ago says nothing sure of upstream; the engines of others are looked for as often (`strangers.DUE_DAYS`)
 NO_CARD, CARD = "senza scheda", "con la scheda"
@@ -40,12 +41,16 @@ NIGHT_WORDS = {"adopt": ("un avvio più veloce da adottare", "%d avvii più velo
                "loop": ("la ricerca di velocità di un modello", "la ricerca di velocità di %d modelli"), "jobs": ("una serie di lavori sui motori", "%d serie di lavori sui motori"),
                "again": ("un lavoro da ritentare", "%d lavori da ritentare"), "repair": ("un errore mio da riparare", "%d errori miei da riparare"),
                "official": ("un modello che può passare al motore ufficiale", "%d modelli che possono passare al motore ufficiale")}
+# What is another now than when a lever was closed (`overgear.conditions`), from what it was to what it is.
+CONDITIONS = {conditions.DISK: "il disco era %s e adesso è %s", conditions.DISK_SPEED: "il disco leggeva a %s GB al secondo e adesso a %s", conditions.RAM: "c'erano %s GiB di RAM liberi e adesso sono %s",
+              conditions.CARD: "gli altri programmi tenevano %s MiB della scheda e adesso %s", conditions.QUEUE: "la scheda copiava con la coda %s e adesso con la coda %s", conditions.BUILD: "il motore è cambiato"}
+QUEUES = {conditions.COMPUTE: "di calcolo", conditions.UNIVERSAL: "universale"}
 # Why a build is not what the repository says (`variants.NotAsPinned.fault`).
 FAULTS = {"pin": "è di un'altra versione", "patches": "non ha le modifiche che ci sono adesso", "unknown": "non si può sapere da che cosa è stato fatto"}
 UPGRADES = {"asks": ("aspetta una tua risposta", "scripts/overgear upgrade --show %s"), "waits": ("aspetta qualcosa che ancora non c'è", "scripts/overgear upgrade --continue"),
             "paused": ("è fermo", "scripts/overgear resume")}
 
-ERRORS = tuple(dict.fromkeys((*bumpfile.ERRORS, *upgrade.ERRORS, *strangers.ERRORS, *leftovers.ERRORS, firemine_config.ConfigError)))
+ERRORS = tuple(dict.fromkeys((*bumpfile.ERRORS, *improve.ERRORS, *upgrade.ERRORS, *strangers.ERRORS, *leftovers.ERRORS, firemine_config.ConfigError)))
 _SHOWN = tuple(dict.fromkeys((OSError, KeyError, TypeError, *ERRORS, *nightwork.UNREADABLE)))  # what a record that is gone or half written raises: its row says so, and the others are shown
 
 
@@ -237,6 +242,32 @@ def _for_him(entries: list[dict], waiting: list[dict]) -> Iterator[Row]:
         yield Row(_count(len(left), "Un indizio aperto che nessuna notte risolve", "%d indizi aperti che nessuna notte risolve"), "scripts/overgear clues list --open", "un momento, %s" % NO_CARD)
 
 
+# ------------------------------------------------------------------ what was closed under other conditions
+
+def _another(name: str, then, here) -> str:
+    """A condition that is another one now, in the words of the page."""
+    if name == conditions.BUILD:
+        return CONDITIONS[name]
+    return CONDITIONS[name] % tuple(choose._number(each, 1) if isinstance(each, float) else QUEUES.get(each, each) for each in (then, here))
+
+
+def _other_conditions(config: dict, waiting: list[dict]) -> Iterator[Row]:
+    """A row for each adopted model that is here whose recipe closed something on the engine that it runs on, or has single runs alone, under other conditions than those of now (`improve.reopened`)."""
+    alone = {item["what"] for item in waiting if item["kind"] == "loop"}
+    for key, entries in cookbook.recipes(trees.REPO_ROOT):
+        for slug in (entry["campaign"] for entry in entries if os.path.isdir(os.path.join(paths.campaign_root(), entry["campaign"]))):
+            made = Campaign.open(paths.campaign_root(), slug)
+            adopted = made._read_json(*ADOPTED_FILE.split("/")) or {}
+            model = (adopted.get("arm") or {}).get("model_id")
+            found = improve.reopened(made, key["engine"], config) if (adopted.get("start") or {}).get("engine") == key["engine"] and drivers.startable(config, model) else []
+            if found:
+                changes = {name: each for item in found for name, each in item["changed"].items()}
+                yield Row("%s: %s (%s), perché %s" % (nightwork.Registry(config["data_dir"]).get(model)["name"], _count(len(found), "una prova da rifare", "%d prove da rifare"), _and(item["lever"].removeprefix("arm ") for item in found),
+                                                        _and(_another(name, *each) for name, each in changes.items())), "scripts/overgear improve %s" % slug,
+                          "%s, %s; %s" % ("almeno %s" % _long(FROM_DISK_MIN) if _from_disk(model, config) else "circa %s" % _long(usual("improve", improve.DEFAULT_BUDGET_MINUTES)), CARD,
+                                          "lo faccio anche da solo di notte" if slug in alone else "di notte non parte da solo"))
+
+
 # ------------------------------------------------------------------ the files
 
 def _files(config: dict) -> Iterator[Row]:
@@ -309,7 +340,7 @@ def page(config: dict, now: float, network: bool = False) -> tuple[list[Row], li
             *(row for found in engines for row in _guarded(found.family, lambda found=found: _not_as_built(found, config))),
             *(row for data in bumps if data["id"] not in carried for row in _guarded("Il passaggio %s" % data["id"], lambda data=data: filter(None, [_begun(data, config)]))),
             *(row for found in engines for row in _guarded(found.family, lambda found=found: filter(None, [_newer(found, bumps, config)]))),
-            *night, *_guarded("Gli indizi", lambda: _for_him(entries, waiting)), *_old_looks(engines, now), *_guarded("I file che si generano", lambda: _files(config)),
+            *night, *_guarded("Le prove fatte in altre condizioni", lambda: _other_conditions(config, waiting)), *_guarded("Gli indizi", lambda: _for_him(entries, waiting)), *_old_looks(engines, now), *_guarded("I file che si generano", lambda: _files(config)),
             *_guarded("Le prove vecchie", lambda: _space(now))]
     return rows, _quiet(engines, bumps, config, now)
 

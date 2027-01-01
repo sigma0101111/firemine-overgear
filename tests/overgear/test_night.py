@@ -179,12 +179,13 @@ class NightBase(unittest.TestCase):
         git(self.repo, "commit", "-qm", "all of it")
         for owner, name, value in ((nightwork, "Registry", FakeRegistry), (night, "Registry", FakeRegistry), (drivers, "startable", lambda config, model: model in MODELS), (find, "machine_bytes", lambda config: (24 * GIB, 64 * GIB)),
                                    (brain, "passed", lambda config: self.brains), (brain, "judged_since", lambda model, moment: self.checked.get(model, 0) >= moment), (brain, "under_check", lambda model: None),
-                                   (improve, "next_adoption", lambda made: next(iter(self.needs.get(made.state["slug"], [])), None)), (improve, "looks_again", lambda doc, engine: False),
+                                   (improve, "next_adoption", lambda made: next(iter(self.needs.get(made.state["slug"], [])), None)), (improve, "looks_again", lambda doc, engine: False), (improve, "reopened", lambda made, engine, config: []),
                                    (improve, "standing", lambda made, config: {"series": self.kept[made.state["slug"]]} if made.state["slug"] in self.kept else None), (improve, "speed_of", lambda name: self.speeds.get(name)),
                                    (batch, "refusal", lambda name, entry: self.refused.get(name)), (batch, "_wall", lambda: self.time), (trees, "REPO_ROOT", self.repo), (launcher, "_status", lambda *args: self.status),
                                    (launcher, "_engine_status", lambda *args: (self.status or {}).get("engine")), (launcher, "launcher_url", lambda config: "http://127.0.0.1:1"), (night.firemine_config, "load", lambda *args: self.config),
                                    (night.firemine_config, "brain", lambda config: "second"), (limits, "missing", lambda root="/": self.lacking), (limits, "sentence", lambda root="/": "Il limite manca." if self.lacking else None),
-                                   (notice, "tell", lambda title, says, *rest: self.told.append(says) or True), (powerlog, "ACTIVE", False), (jobs, "LOST_GRACE_S", 0), (upgrade, "POLL_S", 0.01)):
+                                   (notice, "tell", lambda title, says, *rest: self.told.append(says) or True), (powerlog, "ACTIVE", False), (jobs, "LOST_GRACE_S", 0), (upgrade, "POLL_S", 0.01),
+                                   (strangers, "for_a_person", lambda names: [])):
             patch = mock.patch.object(owner, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -1346,7 +1347,8 @@ class CarryTest(bumpbase.CarryBase):
         super().setUp()
         self.persons, self.hands, self.told = set(), CarryHands(self), []
         for owner, name, value in ((improve, "speed_of", lambda name: None if name in self.persons or (code.load(name)["label"] or "").startswith("bump-") else {"campaign": "loop-1", "spec": {"model_id": "v"}}), (nightwork.Lab, "measurable", lambda lab, model: True), (nightwork.Lab, "speeds", lambda lab: {}),
-                                   (brain, "passed", lambda config: []), (trees, "REPO_ROOT", self.repo), (night, "in_the_way", lambda config: None), (notice, "tell", lambda title, says, *rest: self.told.append(says)), (powerlog, "ACTIVE", False)):
+                                   (brain, "passed", lambda config: []), (trees, "REPO_ROOT", self.repo), (night, "in_the_way", lambda config: None), (notice, "tell", lambda title, says, *rest: self.told.append(says)), (powerlog, "ACTIVE", False),
+                                   (strangers, "for_a_person", lambda names: [])):
             patch = mock.patch.object(owner, name, value)
             patch.start()
             self.addCleanup(patch.stop)

@@ -110,8 +110,9 @@ def defaults() -> dict:
         # the user's file has it for the old one; the Vulkan queue setting is the old build's measurement, not yet the new one's).
         # The third pair is that release with the patches of overgear's own architectures (scripts/build-llama-fm.sh), so it starts as the
         # second; it defers to no engine, because no other reads a model of its architectures (`fm-...`) and it reads no other model.
-        # `moe_cache`: the build has the expert cache that the matrix plans (b13448's: the lookup within the graph, experts held in the
-        # compute buffers); the first pair's is the early one of b12977, so the options that start it are refused there.
+        # `moe_cache`: the matrix plans an expert cache for the build by itself (b13448's: the lookup within the graph, experts held in the
+        # compute buffers). The first pair's is the early one of b12977, which no series has judged: a start there has one only when it asks
+        # for it (`moe_cache_mib`), which a build whose llama-server takes the flag allows.
         "llama": {"llama-vulkan": {"server_bin": os.path.join(REPO_ROOT, "build-llama", "vulkan", "bin", "llama-server"),
                                    "extra_args": ["--device", "Vulkan0"], "port_base": 18110, "kv_type": "f16",
                                    "env": {"GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"}, "patched": True, "moe_cache": False},

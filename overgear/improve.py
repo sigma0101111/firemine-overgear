@@ -90,7 +90,7 @@ from collections.abc import Callable
 from firemine import config as firemine_config, engines as firemine_engines, matrix
 from firemine.registry import Registry
 from firemine.supervisor import CARD_STUCK
-from overgear import (adopt, arms, batch, changes, cli, code, cookbook, cookbook_advice, cpukernels, drafters, enginetable, exact, experts, explore, families, findings, flags, fsio,
+from overgear import (adopt, arms, batch, changes, cli, code, conditions, cookbook, cookbook_advice, cpukernels, drafters, enginetable, exact, experts, explore, families, findings, flags, fsio,
                       gate, handoff, jobs, kernel, knobs, launcher, machine, ncnumerics, numerics, paths, phases, powerlog, probe, profile, same, scout, screen, series,
                       seriesresult, stats, trees, variants)
 from overgear import workloads as catalog
@@ -479,6 +479,7 @@ class Loop:
 
     def __init__(self, directory: str, doc: dict, hands, note: Callable[[str], None] = print, clock: Callable[[], float] = time.monotonic):
         self.directory, self.doc, self.hands, self.note, self.clock = directory, doc, hands, note, clock
+        self._other_pc: dict = {}  # {(the round that is open, a round before): what `Hands.elsewhere` says of it}
         self.looked = False  # whether this process looked for the base of a round: one that an earlier process chose may be no base any more
 
     # -------------------------------------------------------------- the run
@@ -746,11 +747,12 @@ class Loop:
     # -------------------------------------------------------------- what is slow, and what to try
 
     def _find(self, round_: dict) -> None:
-        """The profile, the findings and the plan of the round. The profile of a round before that had the same base on the same binary is this one's too, when it was made on the workloads that this one is made on."""
+        """The profile, the findings and the plan of the round. The profile of a round before that had the same base on the same binary is this one's too, when it was made on the workloads that this one is made on and under the
+        conditions of now (`_elsewhere`)."""
         base = _spec(round_["base"])
         if round_["profile"] is None:
             known = [other["profile"] for other in self.doc["rounds"] if other["profile"] and (other["binary"], other["launch"]) == (round_["binary"], round_["launch"])
-                     and set(profiled_workloads(other["workloads"])) == set(profiled_workloads(round_["workloads"]))]
+                     and set(profiled_workloads(other["workloads"])) == set(profiled_workloads(round_["workloads"])) and not self._elsewhere(other)]
             round_["profile"] = known[-1] if known else self._do("profile of the base (round %d)" % round_["n"], lambda: self.hands.profile(base, "improve-r%d-profile" % round_["n"]))
             self._save()
         if round_["findings"] is None:
@@ -765,6 +767,7 @@ class Loop:
     def _plan(self, round_: dict) -> list:
         """The cures of the round's findings that are still to be tried on this binary and what the rounds before left behind (`_left_behind`), with what the recipes say of them and the winners that they add (`_advised`), in the
         order they are tried. A cure that two findings name is one entry, and so are two of which the same arms are left (`_joined`)."""
+        round_["notes"] += ["what round %d closed is asked again, because it ran under other conditions: %s" % (other["n"], conditions.difference(changes)) for other in self.doc["rounds"][:-1] if (changes := self._elsewhere(other))]
         parts = {part["part"]: part for part in round_["parts"]}
         room = {name: part.get("room_ms") for name, part in parts.items()}
         share = {name: part.get("room_share") for name, part in parts.items()}  # of the time of the part's own view: a step's ms and a chunk's are not one scale
@@ -856,11 +859,13 @@ class Loop:
         - What a series called slower (`cookbook_advice.lost`) is left out or tried last (`_leave_out`), but for a base that runs a variant: the build of a recipe is the launcher's own. A cure of which nothing is left is no entry
           of the plan: the round keeps it (`left_out`) for one that does not leave it out (`_left_behind`).
         - A winner that adds what no entry does, and that has no word of its own here (`_untried`: a ladder that stopped before it says nothing of it), is an entry of its own, at most `MAX_SEEDS` a round. It has the class that the
-          recipe says; one without a class is taken to change the arithmetic, so that its numerics are made."""
+          recipe says; one without a class is taken to change the arithmetic, so that its numerics are made.
+        - What the campaign closed itself under other conditions (`reopened`) is tried again the same way, after the cures that nobody has seen. The round keeps which levers it heard of (`again`), but for those that `MAX_SEEDS` cut:
+          the loop is not offered another time for them as long as the conditions stay."""
         engine = self.doc["engine"]
         worked, seen, winners = self.hands.worked(engine), self.hands.seen(engine), [(_adds(round_, seed["change"]), seed) for seed in self.hands.seeds(engine)]
         lost = [] if _spec(round_["base"]).variant else self.hands.lost(engine)
-        kept, asked, added = [], [], []
+        kept, asked, added, back = [], [], [], self.hands.reopened(engine)
         for entry in entries:
             entry.update(worked=worked.get(entry["key"]), seen=seen.get(entry["key"]))
             if entry["kind"] == ARM:
@@ -878,14 +883,16 @@ class Loop:
                 elif any(seed["key"] == entry["key"] for _, seed in winners):
                     entry["worked"] = None
             kept.append(entry)
-        for won, seed in winners:
+        for won, seed in [*winners, *((_adds(round_, item["change"]), item) for item in back if item["change"])]:
             if not won or won in asked:
                 continue
             cure = {"kind": ARM, **seed["change"], "what": seed["what"], "exact": seed["class"]["exact"] or ROUNDING, "numerics": seed["class"]["numerics"]}
-            entry = {**_entry({**cure, "id": self._id(cure)}, seed["key"], []), "worked": seed["why"]}
+            entry = {**_entry({**cure, "id": self._id(cure)}, seed["key"], []), **({"seen": seed["why"], "lever": seed["lever"]} if "lever" in seed else {"worked": seed["why"]})}
             if self._untried(round_, entry):
                 asked.append(won)
                 added.append(entry)
+        cut = {entry.get("lever") for entry in added[MAX_SEEDS:]}
+        round_["again"] = [item["lever"] for item in back if item["lever"] not in cut]
         order = [seed["why"] for _, seed in winners]
         return sorted(kept + added[:MAX_SEEDS], key=lambda entry: order.index(entry["worked"]) if entry["worked"] in order else len(order))
 
@@ -1031,6 +1038,13 @@ class Loop:
         """`[(a round before, a cure of it)]` of the cures that it tried, refused or made a job of, and of those that it had begun when it was closed: a cure that is begun has its `change`."""
         return [(other, before) for other in self.doc["rounds"] if other is not round_ for before in other["plan"] or [] if (before["state"] != WAITING or before["change"]) and not before["unjudged"]]
 
+    def _elsewhere(self, other: dict) -> dict:
+        """What is another now than when the round `other` ran (`Hands.elsewhere`), asked once in each round: the arms of the round that is open are among those that say what this PC is like."""
+        key = self.doc["rounds"][-1]["n"], other["n"]
+        if key not in self._other_pc:
+            self._other_pc[key] = self.hands.elsewhere(other)
+        return self._other_pc[key]
+
     def _undone(self, round_: dict) -> bool:
         """Whether a round on the binary of now stood on a winner that was taken back since (`_check_base`), and whose settings the base of now does not have again (`_has`): what it saw beside that arm says nothing of a cure
         beside this one, which may have been slow for what the winner did."""
@@ -1044,8 +1058,8 @@ class Loop:
         return changes.choices(laid).items() <= self.hands.settings(self._base_spec()).items() or self._replaced(round_, laid)
 
     def _left(self, other: dict, before: dict) -> list | None:
-        """The values that the round `other` gave the cure `before` and that are still to be tried on the workloads of now, in the order of its ladder; None when that round says nothing for them (it did not run them all, or it
-        stood on a winner that was taken back since: `_undone`), and the cure is as if it had not been tried. When the end of the round cut the ladder, those after the last one that was tried are among them.
+        """The values that the round `other` gave the cure `before` and that are still to be tried on the workloads of now, in the order of its ladder; None when that round says nothing for them (it did not run them all, it
+        stood on a winner that was taken back since: `_undone`, or it ran under other conditions: `_elsewhere`), and the cure is as if it had not been tried. When the end of the round cut the ladder, those after the last one that was tried are among them.
 
         What an exploration saw holds for the workloads that it ran (`explored_workloads`: not the long prompt, when another one reads a prompt cold), and what a series said for all of the round's: a long prompt that is given
         to the loop later sends back to a series what one judged, and nothing else. With fewer workloads the words are taken again from what was measured on those that stay, so a cure that only a workload that is gone spoke
@@ -1053,7 +1067,7 @@ class Loop:
         were better, the one that gave most, unless a series settled it (`_to_judge`). What a proof refused is refused on any workload: the numbers are the engine's."""
         if before["tries"] and _refused_whole(other, before):
             return []
-        if self._undone(other):  # what a proof refused is refused beside any arm too
+        if self._undone(other) or self._elsewhere(other):  # what a proof refused is refused beside any arm too, and under any conditions
             return None
         values, now, then = _given(before), set(explored_workloads(self.doc["workloads"])), set(explored_workloads(other["workloads"]))
         best = _best_for(other, before, self.doc["workloads"])
@@ -1689,7 +1703,7 @@ class Hands:
 
     def findings(self, made: dict, spec: arms.ArmSpec) -> dict:
         """`{"start", "parts", "findings", "notes"}` of a profile (`overgear.findings`), with this machine's figures (measured now when no file of this boot configuration has them), the bytes of the model's
-        header, the switches of the engine that nothing uses, what a draft costs on the arms that the campaign ran and the larger steps for a prompt that fit in the buffers of the start (`_larger_steps`). `start` is what the engine that was profiled ran with, the launcher's own choices among them
+        header, the switches of the engine that nothing uses, what a draft costs on the arms that the campaign ran, the larger steps for a prompt that fit in the buffers of the start (`_larger_steps`) and the expert cache that fits in the place of its layers on the card. `start` is what the engine that was profiled ran with, the launcher's own choices among them
         (`findings.Reader`)."""
         with open(made["file"], encoding="utf-8") as stream:
             doc = json.load(stream)
@@ -1706,7 +1720,8 @@ class Hands:
         except flags.FlagsError as error:
             unused = None
             notes.append("the engine's switches that nothing uses were not judged: %s" % error)
-        found = findings.ask(doc, facts, intake, groups, unused, table=table, notes=notes, drafting=findings.drafting_of(self.campaign, doc, table), steps=self._larger_steps(spec, notes))
+        found = findings.ask(doc, facts, intake, groups, unused, table=table, notes=notes, drafting=findings.drafting_of(self.campaign, doc, table), steps=self._larger_steps(spec, notes),
+                             cache_room=screen.base_row(self.config, spec, self.root)["cache_room_mib"] if table["reader"] == "llama" else None)
         return {"start": findings.reader(doc, facts, intake, groups, table).start, "parts": findings.parts(doc, facts, intake, groups, table), "findings": found,
                 "notes": notes + ["the profile: " + warning for warning in doc[table["section"]]["warnings"]]}
 
@@ -1784,14 +1799,23 @@ class Hands:
         return cookbook_advice.cures_tried(self._intake(), engine, self.repo, self._traits())
 
     def seeds(self, engine: str) -> list:
-        """What won on the models like this one (`cookbook_advice.seeds`) and a loop may try: nothing that sets the context or the K/V type (`findings.FIXED_OPTIONS`) or what the engine's table calls no switch of its speed
-        (the sampling). A series that a person made may have judged such a change, which is not a loop's to make."""
-        fixed = {*findings.FIXED_OPTIONS, *findings.load_table(engine)["not_a_speed_switch"]}
-        return [seed for seed in cookbook_advice.seeds(self._intake(), engine, self.repo, self._traits()) if not fixed & set(changes.settings(seed["change"]))]
+        """What won on the models like this one (`cookbook_advice.seeds`) and a loop may try."""
+        return [seed for seed in cookbook_advice.seeds(self._intake(), engine, self.repo, self._traits()) if _may_try(engine, seed["change"])]
 
     def lost(self, engine: str) -> list:
         """What a series called slower on a workload of the loop (`cookbook_advice.lost`), for the launcher's own build of the engine: it is left out, or tried last."""
-        return cookbook_advice.lost(self._intake(), engine, self.repo, self._traits(), cookbook.build_of(engine), self.workloads)
+        intake = self._intake()
+        return cookbook_advice.lost(intake, engine, self.repo, self._traits(), cookbook.build_of(engine), self.workloads, conditions.now(self.config, intake, engine))
+
+    def reopened(self, engine: str) -> list:
+        """What the campaign closed under other conditions than those of now (`cookbook_advice.reopened`) and a loop may try."""
+        return _closed_elsewhere(self._intake(), engine, self.config, self.repo)
+
+    def elsewhere(self, round_: dict) -> dict:
+        """What is another now than when the arms of a round of the loop ran (`conditions.changed`), {} for nothing and for a round that ran none. The build is not among it: the words of a round are of its binary (`Loop._counts`)."""
+        intake, engine = self._intake(), round_["base"]["arm"]["engine"]
+        changes = conditions.changed(conditions.of_round(intake, engine, round_["n"]), conditions.now(self.config, intake, engine))
+        return {name: each for name, each in changes.items() if name != conditions.BUILD}
 
     # -------------------------------------------------------------- the arms
 
@@ -2750,6 +2774,29 @@ def looks_again(doc: dict, engine: str) -> bool:
     waits for the network."""
     last = doc["rounds"][-1] if doc.get("rounds") else None
     return last is not None and (last.get("table") != findings.digest(engine) or any(entry["kind"] == UPSTREAM and entry["state"] == WAITING for entry in last.get("plan") or []))
+
+
+def _may_try(engine: str, change: dict) -> bool:
+    """Whether a change that the recipes have is a loop's to make: none that sets the context or the K/V type (`findings.FIXED_OPTIONS`) or what the engine's table calls no switch of its speed (the sampling). A series that a
+    person made may have judged such a one."""
+    return not {*findings.FIXED_OPTIONS, *findings.load_table(engine)["not_a_speed_switch"]} & set(changes.settings(change))
+
+
+def _closed_elsewhere(intake: dict, engine: str, config: dict, repo: str) -> list:
+    return [item for item in cookbook_advice.reopened(intake, engine, repo, conditions.now(config, intake, engine)) if _may_try(engine, item["change"] or {})]
+
+
+def reopened(campaign: Campaign, engine: str, config: dict, repo: str = trees.REPO_ROOT) -> list:
+    """What the next run of `improve` has to try again: what the campaign's recipe has as closed on `engine` under other conditions than those of now (`cookbook_advice.reopened`), but for what a round of its loop heard of under
+    those of now (`again`) and did not leave waiting. ImproveError for a loop that cannot be read, CookbookError for a recipe."""
+    intake = _read(campaign, "intake.json")
+    found = _closed_elsewhere(intake, engine, config, repo) if intake else []
+    rounds = (load(_directory(campaign)) or {"rounds": []})["rounds"] if found else []
+    here, heard = conditions.now(config, intake, engine) if rounds else {}, set()
+    for round_ in rounds:
+        if not round_["rebuilt"] and not conditions.changed(conditions.of_round(intake, engine, round_["n"]), here):
+            heard |= set(round_.get("again", [])) - {entry.get("lever") for entry in round_["plan"] or [] if entry["state"] == WAITING}
+    return [item for item in found if item["lever"] not in heard]
 
 
 def may_still_give(job: str) -> bool:

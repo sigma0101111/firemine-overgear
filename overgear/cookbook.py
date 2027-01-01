@@ -5,7 +5,7 @@ The format is in overgear/docs/REFERENCE.md (`### A recipe file`). A recipe says
 - `entry_of` reads the dossier of a campaign (`intake.json`, `screen/SCREEN.json`, the series, `adopt/ADOPT.json`) and its hours of the GPU (`overgear.hours`), and makes the entry of one engine; `put` writes
   it into the recipe of its key (`path_of` is where that file is); `read` gives the entries of a recipe back. `every_lesson` makes the entries of every campaign of this machine, `news` says which of them the
   recipes do not have, and `keep` writes those and commits the files, so that no recipe is left changed for the next adoption to refuse: `cookbook learn` and a night that has nothing left to do call them.
-  `learn`, `list` and `show` are the command line (`scripts/overgear cookbook ...`).
+  `learn`, `single`, `list` and `show` are the command line (`scripts/overgear cookbook ...`).
 - A *value* is an arm of the campaign's screen (one value of one switch of the knob catalog), kept with the change that its arm made, in the words of the catalog when the catalog still gives that (`_change_of_arm`). It is learned only from a screen made on a
   plain base arm (`beyond_plain`, the test `screen` applies to the base it is asked to screen), and with the facts of that base (`base_facts`), so that a campaign with another base
   can tell the value was judged on something else. A *patch* is a series that judged an engine built from a code job's change (a new arm whose variant is a code job's: `c<N>`)
@@ -38,7 +38,11 @@ The format is in overgear/docs/REFERENCE.md (`### A recipe file`). A recipe says
   of its layers see a sliding window alone. The engine and the place of the weights are no traits: the key of the recipe has them. `null` when they are not known: a model that is not registered any more, or one with no MTP
   head whose campaign skipped the drafters phase. An entry leaves something out only for a model with the same traits, both known (`overgear.cookbook_advice.stale`), and learning a campaign again keeps the traits that its
   model had when it was still there (`entry_of`).
-- Learning a campaign again replaces its entry, and takes from the old one what can no longer be read: the patches of a variant whose tree is gone, the traits and the build. `losses` says what an entry has less than before.
+- What an entry closed (`closed`: a value, a cure or a tried one that gave nothing or was slower, a patch that was slower) keeps the conditions of the arms that closed it (`closed_under`, `overgear.conditions`): the disk and its
+  speed, the free RAM, what was taken of the card, the queue, the build. Nobody leaves a lever alone for a word that was said under others (`overgear.cookbook_advice.reopened`).
+- `singles` are runs that a person made outside a campaign, one for each side: what was compared (in words, and by the key of the cure), the two figures, where they are and the conditions. They are no verdict, so nothing ranks or
+  leaves out anything by them; made under other conditions than those of now, they say that the cure is to be measured. `single` writes them, and learning the campaign again keeps them.
+- Learning a campaign again replaces its entry, and takes from the old one what can no longer be read: the patches of a variant whose tree is gone, the traits, the build and the single runs. `losses` says what an entry has less than before.
 - A screen and a research night are measured at their own times: `values_measured` is the time the newest arm of the screen started, `patches_measured` that of the newest arm of the
   patch series and `cures_measured` that of the newest series of a cure (null when the entry has none of them), with their offset, and `measured` the latest of the three. The entries of a recipe are kept in the order of `measured`,
   oldest first; the advice tells which is newest for the values and for the families by their own times.
@@ -61,14 +65,14 @@ import subprocess
 from datetime import datetime
 
 from firemine import config as firemine_config, dflash2, llama_arch, registry as firemine_registry
-from overgear import arms, cli, code, fsio, hours, knobs, paths, phases, scout, series, seriesresult, stats, trees, variants
+from overgear import arms, cli, code, conditions, fsio, hours, knobs, paths, phases, scout, series, seriesresult, stats, trees, variants
 from overgear.campaign import REPORT_STEPS, SERIES_PHASES, Campaign, CampaignError, refuse_under_executor
 from overgear.common import now as _now
 
 SUBJECT_CHARS = 52  # what `git format-patch` keeps of a subject in the name of its file
 STAMP_COMMITS = 200  # how many commits of the patches `_stamp_patches` looks at
 RECIPES_DIR = "overgear/recipes"  # relative to the repository's root
-SCHEMA = 2
+SCHEMA = 3
 FASTER, SLOWER, MIXED, NONE = "faster", "slower", "mixed", "none"
 VRAM, RAM, DISK = "vram", "ram", "disk"
 
@@ -99,7 +103,7 @@ MIN_EFFECT_PCT = stats.MIN_REL * 100
 
 KEY_PARTS = ("arch", "engine", "memory")
 ENTRY_KEYS = ("campaign", "measured", "values_measured", "patches_measured", "cures_measured", "model", "traits", "weights_bytes", "format", "context", "card", "build", "base", "base_gap_pct",
-              "values", "patches", "cures", "tried", "baseline", "adopted", "phase_minutes")
+              "values", "patches", "cures", "tried", "closed_under", "singles", "baseline", "adopted", "phase_minutes")
 TRAITS_KEYS = ("moe", "drafter", "swa")
 # What the launcher drafts with when nothing asks for a drafter (`firemine.matrix`): the head in the model's file, else a drafter file (DFlash2 or DSpark) that fits and is on disk, else nothing.
 DRAFTERS = ("mtp", "dflash2", "dspark", "none")
@@ -112,6 +116,7 @@ CLASS_KEYS = ("exact", "numerics")
 # The settings that are the campaign's, were sized for the model or name a file made for it (a drafter is trained for one model): a change that sets one is given to no other model.
 OF_THE_MODEL = ("max_context", "gpu_layers", "cpu_moe_layers", "moe_cache_mib", "draft_vocab", "short_ubatch", "LLAMA_UBATCH_SHORT", "drafter", "-ctk", "-ctv", "--cache-type-k", "--cache-type-v", "-c", "--ctx-size")
 TRIED_KEYS = ("cure", "key", "with", "says", "change_pct", "source", "at")
+SINGLE_KEYS = ("what", "key", "figures", "unit", "source", "at", "under")
 # What an exploration says (`overgear.explore`) and the two of its words that a cure that was tried has: it is never `faster` or `slower`, which are the words of a series.
 TRIED_WORDS = ("worse", "unclear")
 EXPLORE_DIR, EXPLORE_FILE = "explore", "EXPLORE.json"
@@ -404,6 +409,50 @@ def _check_tried(found, where: str) -> list:
     return checked
 
 
+def closed(entry: dict) -> dict:
+    """`{a lever: the item of it}` of what an entry closed, so that who reads it leaves it alone or puts it after the others: the values that were slower or gave nothing, by their names, the cures of a start that were, by their
+    keys, the cures that explorations tried, by theirs, and the patches that were slower, as `patch <name>` (a family is left out for those alone). A cure that no start can have is none: nothing is left out for its word."""
+    return {**{item["name"]: item for item in entry["values"] if item["outcome"] in (SLOWER, NONE)}, **{"patch " + item["name"]: item for item in entry["patches"] if item["outcome"] == SLOWER},
+            **{item["key"]: item for item in entry["cures"] if item["change"] and item["outcome"] in (SLOWER, NONE)}, **{item["key"]: item for item in entry["tried"]}}
+
+
+def _check_conditions(found: dict, where: str) -> dict:
+    """`found` as conditions that arms ran under (`overgear.conditions`), a copy in their order; CookbookError for what is none of them."""
+    texts, numbers = (conditions.DISK, conditions.QUEUE), (conditions.DISK_SPEED, conditions.RAM, conditions.CARD)
+    if not isinstance(found, dict) or not found or not set(found) <= set(conditions.MATTERS[DISK]) or not all(isinstance(found[name], str) and found[name] for name in texts if name in found) or not all(
+            _is_number(found[name]) for name in numbers if name in found):
+        raise CookbookError("%s must be one or more of %s, %s (text), %s (numbers) and %s" % (where, *texts, ", ".join(numbers), conditions.BUILD))
+    kept = {name: found[name] for name in conditions.MATTERS[DISK] if name in found}
+    if conditions.BUILD in kept:
+        kept[conditions.BUILD] = _object(kept[conditions.BUILD], ("pin", "patches"), where + ": build")
+    return kept
+
+
+def _check_closed_under(found, entry: dict, where: str) -> list:
+    """`found` as the conditions under which the levers of the entry were closed, copies in the order of their keys; CookbookError for what is not a list of them, and for a lever that the entry did not close or that is there twice."""
+    if not isinstance(found, list) or not all(isinstance(group, dict) and isinstance(group.get("levers"), list) and group["levers"] for group in found):
+        raise CookbookError("%s: closed_under must be a list of {levers: [name], and the conditions that they were closed under}" % where)
+    levers = [name for group in found for name in group["levers"]]
+    if len(set(levers)) != len(levers) or not set(levers) <= set(closed(entry)):
+        raise CookbookError("%s: closed_under names each lever that the entry closed once, and no other" % where)
+    return [{"levers": list(group["levers"]), **_check_conditions({name: each for name, each in group.items() if name != "levers"}, where + ": closed_under")} for group in found]
+
+
+def _check_singles(found, where: str) -> list:
+    """`found` as the single runs of an entry, copies with their keys in the order of `SINGLE_KEYS`; CookbookError for what is not a list of them."""
+    if not isinstance(found, list):
+        raise CookbookError("%s: singles must be a list" % where)
+    checked = []
+    for item in found:
+        item = _object(item, SINGLE_KEYS, where + ": singles")
+        if not all(isinstance(item[name], str) and item[name] for name in ("what", "key", "unit", "source")) or not isinstance(item["figures"], dict) or set(item["figures"]) != {"without", "with"} or not all(
+                _is_number(figure) and figure > 0 for figure in item["figures"].values()):
+            raise CookbookError("%s: a single run has its words, the key of the cure that it tried, the figures {without, with} and their unit, and where they are" % where)
+        moment_of(item["at"] if isinstance(item["at"], str) else "", where + ": the time of " + item["source"])
+        checked.append({**item, "figures": {side: item["figures"][side] for side in ("without", "with")}, "under": _check_conditions(item["under"], "%s: the conditions of %s" % (where, item["source"]))})
+    return checked
+
+
 def _check_entry(found, where: str) -> dict:
     """`found` as an entry of a recipe, a copy with its keys in the order of `ENTRY_KEYS`; CookbookError for what is not one (`where` says which)."""
     entry = _object(found, ENTRY_KEYS, where)
@@ -456,6 +505,8 @@ def _check_entry(found, where: str) -> dict:
         entry[key] = checked
     entry["cures"] = _check_cures(entry["cures"], where)
     entry["tried"] = _check_tried(entry["tried"], where)
+    entry["closed_under"] = _check_closed_under(entry["closed_under"], entry, where)
+    entry["singles"] = _check_singles(entry["singles"], where)
     times = {}
     for key, listed in (("values_measured", entry["values"]), ("patches_measured", entry["patches"]), ("cures_measured", entry["cures"])):
         if (entry[key] is None) != (not listed):
@@ -927,9 +978,13 @@ def _gaps(campaign: Campaign, sids: list, workloads: list) -> dict:
 
 def _arm_json(directory: str, name: str) -> dict:
     """The `arm.json` of the arm `name` of the series in `directory`; {} for an arm that left none."""
+    return _arm_record(os.path.join(directory, "arms", name))
+
+
+def _arm_record(directory: str) -> dict:
+    """The `arm.json` in the directory of an arm or of an exploration; {} when it left none."""
     try:
-        with open(os.path.join(directory, "arms", name, "arm.json"), encoding="utf-8") as handle:
-            found = json.load(handle)
+        found = fsio.read_json(os.path.join(directory, "arm.json"))
     except (OSError, ValueError):
         return {}
     return found if isinstance(found, dict) else {}
@@ -1096,10 +1151,12 @@ def _git(*words, where: str | None = None) -> bytes:
 
 def _stamp_patches(stamp) -> dict | None:
     """`{file name: sha256}` of the patches of a build of the launcher, by the stamp that its arm recorded: the stamp has one digest over all of them (`firemine.build_stamp`), and the repository's history
-    has the directory `scripts/*-patches` that gives it, newest first. None without a stamp, and when no commit gives that digest (a build made from files that nobody committed)."""
+    has the directory `scripts/*-patches` that gives it, newest first. {} for the digest of no patch at all, None without a stamp, and when no commit gives that digest (a build made from files that nobody committed)."""
     wanted = stamp.get("patches") if isinstance(stamp, dict) else None
     if not isinstance(wanted, str):
         return None
+    if wanted == hashlib.sha256().hexdigest():
+        return {}
     try:
         for commit in _git("log", "--format=%H", "-n", str(STAMP_COMMITS), "--", "scripts/*-patches/*.patch").decode().split():
             directories: dict = {}
@@ -1471,6 +1528,25 @@ def _tried(campaign: Campaign, engine: str, judged: set, before: dict | None, no
     return sorted((item for key, item in words.items() if key not in better and key not in judged), key=lambda item: moment_of(item["at"]))
 
 
+def _closed_under(campaign: Campaign, engine: str, memory: str, entry: dict, screened_in: list) -> list:
+    """The conditions of the arms that closed each lever of the entry (`closed`), those of one series or exploration together, and levers closed under the same ones in one group: `[{"levers": [...], and the conditions}]`. A lever
+    of whose arms nothing is known has none. `screened_in` are the series of the screen."""
+    in_screen = {name: sid for sid in screened_in for name in _arm_names(campaign, sid)}
+    places: dict = {}  # the directories of the arms of a series, or of an exploration -> the levers that they closed
+    for lever, item in closed(entry).items():
+        sid = item.get("series") or in_screen.get(lever)
+        places.setdefault(tuple(os.path.join(campaign.dir, "series", sid, "arms", name) for name in _arm_names(campaign, sid)) if sid else (os.path.join(campaign.dir, EXPLORE_DIR, item.get("source", "")),), []).append(lever)
+    groups: list = []
+    for ran, levers in places.items():
+        under = conditions.of_arms([_arm_record(directory) for directory in ran], memory, entry["weights_bytes"])
+        same = next((group for group in groups if {name: each for name, each in group.items() if name != "levers"} == under), None)
+        if same:
+            same["levers"] += levers
+        elif under:
+            groups.append({"levers": levers, **under})
+    return groups
+
+
 def _baseline(campaign: Campaign) -> dict:
     """{engine: {workload: median tok/s}} of the baseline sweep's arms that ran and were neither disturbed nor off a card with room for them, {} when the campaign has none."""
     directory = os.path.join(campaign.dir, "series", phases.BASELINE_SID)
@@ -1525,7 +1601,7 @@ def entry_of(campaign: Campaign, engine: str | None = None, adopted: dict | None
     adopted one, or the one engine of the patch series and the loop; two need `engine`. The baseline is that of every engine the sweep measured. The entry says `measured` the time its newest arm started, and has the
     `build` that those arms ran on when it is known and one (`_build_of_arms`).
 
-    The campaign's earlier entry in the recipes of `repo` says what cannot be read any more and was when that entry was made: the patches of a variant whose tree is gone (`_arm_change`), the traits of
+    The campaign's earlier entry in the recipes of `repo` says what cannot be read any more and was when that entry was made: the patches of a variant whose tree is gone (`_arm_change`), the single runs (`singles`), the traits of
     a model that was deleted, and the build of the same series when a rebuild took its stamp away. It is asked for nothing that can still be read.
     RecipeError when that recipe cannot be read."""
     say = note or (lambda text: None)
@@ -1592,7 +1668,9 @@ def entry_of(campaign: Campaign, engine: str | None = None, adopted: dict | None
     same = before is not None and stands_on(before) == stands_on({**moments, "patches": patches, "cures": cures})
     entry = {"campaign": slug, "measured": max((moment_of(moment) for moment in moments.values() if moment is not None)).isoformat(timespec="seconds"), **moments, **facts, "traits": traits_of(campaign, data_dir) or (before or {}).get("traits"),
              "build": _build_of_arms(engine, shown + tried + judged, before["build"] if same else None), "base": base, "base_gap_pct": gaps, "values": values,
-             "patches": patches, "cures": cures, "tried": _tried(campaign, engine, {cure["key"] for cure in cures}, before, say), "baseline": _baseline(campaign), "adopted": adopted, "phase_minutes": _phase_minutes(campaign)}
+             "patches": patches, "cures": cures, "tried": _tried(campaign, engine, {cure["key"] for cure in cures}, before, say), "singles": (before or {"singles": []})["singles"], "baseline": _baseline(campaign), "adopted": adopted,
+             "phase_minutes": _phase_minutes(campaign)}
+    entry["closed_under"] = _closed_under(campaign, engine, key["memory"], entry, screened_in)
     return key, _check_entry(entry, "the entry of campaign %s" % slug)
 
 
@@ -1724,7 +1802,28 @@ def _say_lesson(key: dict, entry: dict) -> list:
         if any(patch["outcome"] == outcome for patch in entry["patches"]):
             lines.append("patches %s: %s" % (outcome, _names(entry["patches"], outcome)))
     lines += ["cure %s: %s (series %s)%s" % (cure["cure"], cure["outcome"], cure["series"], "" if cure["change"] else ", in words only: it is given to no other model") for cure in entry["cures"]]
-    return lines + ["tried %s: %s (exploration %s, no verdict)" % (item["cure"], item["says"], item["source"]) for item in entry["tried"]]
+    return lines + ["tried %s: %s (exploration %s, no verdict)" % (item["cure"], item["says"], item["source"]) for item in entry["tried"]] + ["closed: %s" % _closed_text(group) for group in entry["closed_under"]]
+
+
+def _closed_text(group: dict) -> str:
+    """A group of `closed_under` in words."""
+    return "%s, under %s" % (", ".join(group["levers"]), conditions.text({name: each for name, each in group.items() if name != "levers"}))
+
+
+def _cmd_single(args) -> int:
+    refuse_under_executor("cookbook single")
+    given = _check_singles(_read_json(args.file, "the single runs"), args.file)
+    found = [(key, entry) for key, entries in recipes(args.repo) for entry in entries if entry["campaign"] == args.slug and args.engine in (None, key["engine"])]
+    if len(found) != 1:
+        raise CookbookError("%d recipes have an entry of %s%s: single runs go beside what one campaign taught of one engine (`cookbook show %s`)" % (
+            len(found), args.slug, " on %s" % args.engine if args.engine else "", args.slug))
+    key, entry = found[0]
+    sources = {item["source"] for item in given}
+    entry = {**entry, "singles": [item for item in entry["singles"] if item["source"] not in sources] + given}
+    print("recipe: %s" % os.path.join(args.repo, path_of(key)))
+    print("\n".join(_single_lines(given)))
+    print("committed: %s (local, not pushed)" % keep([(key, entry)], args.repo))
+    return 0
 
 
 def _cmd_learn(args) -> int:
@@ -1809,7 +1908,15 @@ def _show_entry(entry: dict) -> list:
         rows = [[item["cure"], ", ".join(item["with"]) or "-", item["source"], item["at"], ", ".join("%s %s" % (workload, "-" if change is None else "%+.1f %%" % change) for workload, change in item["change_pct"].items()) or "-",
                  item["says"]] for item in entry["tried"]]
         lines += ["  tried (no verdict: one arm each):"] + _table(["cure", "with", "exploration", "at", "change", "word"], rows)
+    if entry["closed_under"]:
+        lines += ["  closed (tried again when this changes, `overgear.conditions`):"] + ["    " + _closed_text(group) for group in entry["closed_under"]]
+    if entry["singles"]:
+        lines += ["  single runs (no verdict, one run each side):"] + ["    " + line for line in _single_lines(entry["singles"])]
     return lines
+
+
+def _single_lines(singles: list) -> list:
+    return ["%s: %s -> %s %s (%s, %s; %s)" % (item["what"], item["figures"]["without"], item["figures"]["with"], item["unit"], item["source"], item["at"][:10], conditions.text(item["under"])) for item in singles]
 
 
 def _cmd_show(args) -> int:
@@ -1828,11 +1935,11 @@ def _cmd_show(args) -> int:
 
 
 def _cmd_cookbook(args) -> int:
-    return {"learn": _cmd_learn, "list": _cmd_list, "show": _cmd_show}[args.cookbook_command](args)
+    return {"learn": _cmd_learn, "single": _cmd_single, "list": _cmd_list, "show": _cmd_show}[args.cookbook_command](args)
 
 
 def register(subparsers) -> None:
-    group = cli.add_command(subparsers, "cookbook", "cookbook: what finished campaigns learned on an architecture, an engine and a memory placement: learn, list, show",
+    group = cli.add_command(subparsers, "cookbook", "cookbook: what finished campaigns learned on an architecture, an engine and a memory placement: learn, single, list, show",
                             cli.guarded(_cmd_cookbook, ERRORS))
     actions = group.add_subparsers(dest="cookbook_command", metavar="ACTION", required=True)
     text = ("write what a campaign, or every campaign (--all), measured into the recipes, and commit them: the values of its screen, its patch series and the cures that series judged with what they did, the baseline, the adoption and the "
@@ -1842,10 +1949,16 @@ def register(subparsers) -> None:
     learn.add_argument("--all", action="store_true", help="every campaign of this machine, each with every engine that it can teach")
     learn.add_argument("--dry-run", action="store_true", help="say what would be written, and write and commit nothing")
     learn.add_argument("--engine", help="the engine to learn (default: the engine of the screen's base)")
+    text = ("put single runs that a person made beside what the campaign taught, and commit the recipe: what was compared, one figure for each side, where the runs are and the conditions that they ran under. They are no verdict: "
+            "nothing is ranked or left out by them; `cookbook show` has them, and `outdated` when they were made under other conditions than those of now")
+    single = actions.add_parser("single", help=text, description=text)
+    single.add_argument("slug")
+    single.add_argument("file", help="a JSON list of {what, key: the cure's, figures: {without, with}, unit, source, at, under: {the conditions, as `closed_under` has them}}; one with the source of another takes its place")
+    single.add_argument("--engine", help="the engine of the runs, when the campaign taught of more than one")
     text = "list the recipes: key, campaigns, values and patches"
     list_ = actions.add_parser("list", help=text, description=text)
     text = "show a recipe as tables: by its file name without `.json`, or the entries of one campaign in every recipe"
     show = actions.add_parser("show", help=text, description=text)
     show.add_argument("name", help="a recipe's key (`<arch>--<engine>--<memory>`) or a campaign's slug")
-    for parser in (learn, list_, show):
+    for parser in (learn, single, list_, show):
         parser.add_argument("--repo", default=trees.REPO_ROOT, help=argparse.SUPPRESS)  # the repository the recipes are in, for the tests

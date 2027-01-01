@@ -427,7 +427,7 @@ WRITTEN_LLAMA = ("llama-fm-vulkan", "llama-fm-hip")  # the third build, b13448 w
 def llama_builds(pinned=frozenset({"llama"}), new=frozenset({"llama", "nemochonk"}), defers=PINNED_LLAMA, cache=False, written=frozenset({"fm-composed"})) -> dict:
     """What httpd.App.decide hands the matrix (`llama_builds`) for the six llama.cpp engines of the default configuration: the architectures
     each pair reads (None: its build lists none), that the second pair is unpatched and defers to the first, and, with `cache`, that the
-    second and the third have the expert cache that the matrix plans (`llama.<engine>.moe_cache`; the default configuration says so, and a matrix made
+    matrix plans an expert cache for the second and the third (`llama.<engine>.moe_cache`; the default configuration says so, and a matrix made
     without it plans none)."""
     return {**{name: {"architectures": pinned, "patched": True, "defer_to": (), "moe_cache": False} for name in PINNED_LLAMA},
             **{name: {"architectures": new, "patched": False, "defer_to": tuple(defers), "moe_cache": cache} for name in NEXT_LLAMA},

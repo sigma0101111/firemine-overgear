@@ -418,7 +418,7 @@ def entry(campaign: str = "model-q8-0", **kwargs) -> dict:
     found = {"campaign": campaign, "measured": moment, "values_measured": moment, "patches_measured": moment, "cures_measured": None, "model": "Model 4B", "traits": dict(TRAITS), "weights_bytes": 4_005_000, "format": "Q8_0",
              "context": 4096, "card": "CARD", "build": dict(BUILD), "base": json.loads(json.dumps(FACTS)), "base_gap_pct": {"u2": 0.5, "u5": 0.5},
              "values": [{"name": "ub128", "knob": "ub", "change": CHANGE_UB128, "verdicts": {"u2": FASTER, "u5": SAME}, "change_pct": {"u2": 5.0, "u5": 0.0}, "outcome": "faster"}],
-             "patches": [{"name": "family-x-c3", "series": "family-x-c3", "verdicts": {"u2": SAME}, "outcome": "none"}], "cures": [], "tried": [],
+             "patches": [{"name": "family-x-c3", "series": "family-x-c3", "verdicts": {"u2": SAME}, "outcome": "none"}], "cures": [], "tried": [], "closed_under": [], "singles": [],
              "baseline": {"llama-vulkan": {"u2": 100.0}}, "adopted": {"engine": "llama-vulkan", "options": {"max_context": 4096}, "config_patch": None},
              "phase_minutes": {"baseline": 12.5}}
     found.update(kwargs)
@@ -514,10 +514,10 @@ class StoreTest(unittest.TestCase):
         self.assertTrue(text.endswith("}\n"))
         document = json.loads(text)
         self.assertEqual(list(document), ["schema", "key", "entries"])
-        self.assertEqual(document["schema"], 2)
+        self.assertEqual(document["schema"], 3)
         self.assertEqual(list(document["key"]), ["arch", "engine", "memory"])
         self.assertEqual(list(document["entries"][0]), ["campaign", "measured", "values_measured", "patches_measured", "cures_measured", "model", "traits", "weights_bytes", "format", "context", "card",
-                                                        "build", "base", "base_gap_pct", "values", "patches", "cures", "tried", "baseline", "adopted", "phase_minutes"])
+                                                        "build", "base", "base_gap_pct", "values", "patches", "cures", "tried", "closed_under", "singles", "baseline", "adopted", "phase_minutes"])
         self.assertEqual(list(document["entries"][0]["traits"]), ["moe", "drafter", "swa"])
         self.assertEqual(list(document["entries"][0]["values"][0]), ["name", "knob", "change", "verdicts", "change_pct", "outcome"])
         self.assertEqual(text, json.dumps(document, indent=2, ensure_ascii=False) + "\n")
@@ -613,7 +613,7 @@ class StoreTest(unittest.TestCase):
             json.dump({"schema": 1, "key": KEY, "entries": [{key: value for key, value in entry().items() if key != "traits"}]}, handle)
         before = slurp(self.file)
         for call in (lambda: cookbook.read(KEY, self.repo), lambda: cookbook.put(KEY, entry(), self.repo), lambda: cookbook.recipes(self.repo)):
-            with self.assertRaisesRegex(CookbookError, r"qwen35--llama-vulkan--vram\.json has schema 1, expected 2$"):
+            with self.assertRaisesRegex(CookbookError, r"qwen35--llama-vulkan--vram\.json has schema 1, expected 3$"):
                 call()
         self.assertEqual(slurp(self.file), before)
 
@@ -628,9 +628,9 @@ class StoreTest(unittest.TestCase):
 
     def test_a_file_that_is_not_a_recipe_is_refused_by_read_and_left_alone_by_put(self):
         os.makedirs(os.path.dirname(self.file))
-        good = json.loads(json.dumps({"schema": 2, "key": KEY, "entries": [entry()]}))
-        for text in ("not json", "[]", json.dumps({**good, "schema": 3}), json.dumps({**good, "key": {**KEY, "memory": "ram"}}), json.dumps({**good, "entries": {}}),
-                     json.dumps({**good, "entries": [{**entry(), "outcome": 1}]}), json.dumps({"schema": 2, "key": KEY})):
+        good = json.loads(json.dumps({"schema": 3, "key": KEY, "entries": [entry()]}))
+        for text in ("not json", "[]", json.dumps({**good, "schema": 2}), json.dumps({**good, "key": {**KEY, "memory": "ram"}}), json.dumps({**good, "entries": {}}),
+                     json.dumps({**good, "entries": [{**entry(), "outcome": 1}]}), json.dumps({"schema": 3, "key": KEY})):
             with self.subTest(text=text[:60]):
                 with open(self.file, "w", encoding="utf-8") as handle:
                     handle.write(text)
@@ -639,6 +639,81 @@ class StoreTest(unittest.TestCase):
                 with self.assertRaises(CookbookError):
                     cookbook.put(KEY, entry("new"), self.repo)
                 self.assertEqual(slurp(self.file), text)
+
+
+class ClosedUnderTest(CookbookBase):
+    """What an entry closed has the conditions of the arms that closed it, and the single runs that a person wrote beside it stay when it is learned again."""
+
+    SINGLE = {"what": "a cache of 12,000 MiB", "key": "arm moe_cache_mib", "figures": {"without": 113.3, "with": 94.1}, "unit": "ms a token", "source": "quick/wt3 and quick/cache-90", "at": "2026-12-28T20:00:00+01:00",
+              "under": {"disk": "FAST 2TB", "copy_queue": "compute"}}
+
+    def ran(self, where: str, **record) -> None:
+        """The arm in the directory `where` of the campaign ran under what `record` says."""
+        path = os.path.join(self.dir, where, "arm.json")
+        write_json(path, {**(read_json(path) if os.path.exists(path) else {}), **record})
+
+    def learn(self) -> dict:
+        return cookbook.entry_of(self.campaign, repo=self.repo)[1]
+
+    def test_what_gave_nothing_or_was_slower_is_closed_and_what_was_faster_is_not(self):
+        self.screened()
+        queue = {"env_set": {"GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"}, "build_stamp": {**STAMP, "script": "x"}}
+        for name in ("base1", "ub128", "nodes200", "queue_off", "kvq8", "spec2", "base2"):
+            self.ran("series/screen/arms/" + name, **({**queue, "env_set": {}} if name == "queue_off" else queue))
+        found = self.learn()
+        self.assertEqual(found["closed_under"], [{"levers": ["nodes200", "queue_off"], "copy_queue": "universal", "build": STAMP}])  # the arm without the queue is the one that tried it
+        self.assertEqual(list(cookbook.closed(found)), ["nodes200", "queue_off"])
+        for name in ("base1", "ub128", "nodes200", "queue_off", "kvq8", "spec2", "base2"):
+            self.ran("series/screen/arms/" + name, engine="strata-q4", build_stamp=None)
+        self.assertEqual(self.learn()["closed_under"], [])  # nothing is known: nothing is claimed
+
+    def test_a_model_on_the_disk_has_the_disk_and_the_room_too_and_each_series_has_its_own(self):
+        self.screened()
+        self.write_intake(configs={"llama-vulkan": {"max_context": 4096, "cpu_moe_layers": 36, "no_repack": True}})
+        self.add_series("by-hand", [("old1", "llama-vulkan", None), ("new1", "llama-vulkan", None)], [(["old1"], ["new1"], {"u2": SAME})])
+        self.runs("by-hand", {"new1": {"extra_argv": ["--flag", "3"]}})
+        for name, free, disk in (("base1", 40, "SLOW 1TB"), ("nodes200", 46, "SLOW 1TB"), ("base2", 44, None)):
+            self.ran("series/screen/arms/" + name, model_disk=disk, warm_s=0.005, memory_start={"mem_available": free * 2**30}, vram_before=300 * 2**20)
+        for name in ("old1", "new1"):
+            self.ran("series/by-hand/arms/" + name, model_disk="FAST 2TB", env_set={"GGML_VK_ALLOW_GRAPHICS_QUEUE": "1"})
+        self.assertEqual(self.learn()["closed_under"], [
+            {"levers": ["nodes200", "queue_off"], "disk": "SLOW 1TB", "disk_gb_s": 0.8, "ram_free_gib": 44, "card_taken_mib": 300, "copy_queue": "compute"},
+            {"levers": ["arm --flag"], "disk": "FAST 2TB", "copy_queue": "universal"}])
+
+    def test_conditions_that_are_not_those_of_a_lever_that_was_closed_are_refused(self):
+        good = {"levers": ["nodes200"], "copy_queue": "universal"}
+        closing = entry()
+        closing["values"] = [{**closing["values"][0], "name": "nodes200", "verdicts": {"u2": SLOWER}, "outcome": "slower"}]
+        cookbook.put(KEY, {**closing, "closed_under": [good]}, self.repo)
+        for bad in ({}, [{"copy_queue": "universal"}], [{**good, "levers": ["ub128"]}], [good, good], [{"levers": ["nodes200"]}], [{**good, "moon": "full"}], [{**good, "disk": 3}], [{**good, "ram_free_gib": "54"}],
+                    [{**good, "build": {"pin": "a"}}]):
+            with self.subTest(bad=bad), self.assertRaises(CookbookError):
+                cookbook.put(KEY, {**closing, "closed_under": bad}, self.repo)
+        for bad in ({}, [{}], [{**self.SINGLE, "figures": {"with": 1.0}}], [{**self.SINGLE, "figures": {"without": 0, "with": 1.0}}], [{**self.SINGLE, "at": "yesterday"}], [{**self.SINGLE, "under": {}}], [{**self.SINGLE, "what": ""}]):
+            with self.subTest(bad=bad), self.assertRaises(CookbookError):
+                cookbook.put(KEY, {**closing, "singles": bad}, self.repo)
+
+    def test_single_runs_go_beside_what_the_campaign_taught_and_stay_when_it_is_learned_again(self):
+        self.screened()
+        key, found = cookbook.entry_of(self.campaign, repo=self.repo)
+        cookbook.put(key, found, self.repo)
+        path = os.path.join(self.tmp, "singles.json")
+        write_json(path, [self.SINGLE])
+        with mock.patch.object(cookbook, "keep", side_effect=lambda lessons, repo: [cookbook.put(key, each, repo) for key, each in lessons] and "c" * 40), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(cli.main(["cookbook", "single", "model-q8-0", path, "--repo", self.repo]), 0)
+            write_json(path, [{**self.SINGLE, "figures": {"without": 113.3, "with": 95.0}}])
+            self.assertEqual(cli.main(["cookbook", "single", "model-q8-0", path, "--repo", self.repo]), 0)
+        self.assertIn("a cache of 12,000 MiB: 113.3 -> 94.1 ms a token (quick/wt3 and quick/cache-90, 2026-12-28; disk FAST 2TB, compute queue)", said.getvalue())
+        again = self.learn()
+        self.assertEqual([item["figures"]["with"] for item in again["singles"]], [95.0])  # one with the same source takes its place
+        self.assertEqual({**again, "singles": []}, found)  # no verdict, no value, no cure
+        self.assertEqual(cookbook.closed(again), cookbook.closed(found))
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertEqual(cli.main(["cookbook", "show", "model-q8-0", "--repo", self.repo]), 0)
+        self.assertIn("  single runs (no verdict, one run each side):\n    a cache of 12,000 MiB: 113.3 -> 95.0 ms a token", shown.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as refused:
+            self.assertNotEqual(cli.main(["cookbook", "single", "another", path, "--repo", self.repo]), 0)
+        self.assertIn("0 recipes have an entry of another", refused.getvalue())
 
 
 class LearnTest(CookbookBase):
@@ -720,7 +795,7 @@ class LearnTest(CookbookBase):
                           "card": "AMD GPU [1002:744c]|gfx1100|24560 MiB|60 GiB", "build": BUILD, "patches": [], "adopted": None})
         self.assertEqual(found["baseline"], {"llama-vulkan": {"u2": 100.0, "u5": 110.0}, "llama-hip": {"u2": 100.0, "u5": 110.0}})
         self.assertEqual(list(found), ["campaign", "measured", "values_measured", "patches_measured", "cures_measured", "model", "traits", "weights_bytes", "format", "context", "card", "build", "base",
-                                       "base_gap_pct", "values", "patches", "cures", "tried", "baseline", "adopted", "phase_minutes"])
+                                       "base_gap_pct", "values", "patches", "cures", "tried", "closed_under", "singles", "baseline", "adopted", "phase_minutes"])
 
     def test_the_moment_is_the_newest_arm_with_its_own_offset_to_the_second(self):
         self.screened()
@@ -1121,7 +1196,7 @@ class RamShareTest(unittest.TestCase):
         self.assertEqual(facts(["x", "--n-cpu-moe", "8"], {}, {**ROW, "cpu_moe_layers": 8})["flags"], [])
 
     def test_the_knobs_that_depend_on_it_are_the_ones_the_catalog_says(self):
-        self.assertEqual(cookbook.catalog_by_ram("llama-vulkan"), set(['mc_cs0', 'mc_cs05', 'mcache1024', 'moe_less', 'moe_more', 'nocache', 'pin16', 'poll0', 'poll100', 'readahead_off', 'readahead_on', 'short_ubatch_off', 't12', 't14', 't15', 'threads10', 'threads8', 'ub1024c2', 'ub1024p2', 'ub2048c6', 'ub2048p6']))  # threads8 and threads10 are the arms that only the ladder of `threads` makes
+        self.assertEqual(cookbook.catalog_by_ram("llama-vulkan"), set(['mc_cs0', 'mc_cs05', 'mcache', 'mcache_cs09', 'moe_less', 'moe_more', 'nocache', 'pin16', 'poll0', 'poll100', 'readahead_off', 'readahead_on', 'short_ubatch_off', 't12', 't14', 't15', 'threads10', 'threads8', 'ub1024c2', 'ub1024p2', 'ub2048c6', 'ub2048p6']))  # threads8 and threads10 are the arms that only the ladder of `threads` makes
         self.assertEqual(cookbook.catalog_by_ram("strata-q4"), set())
         with self.assertRaises(CookbookError):
             cookbook.catalog_by_ram("frobnicate")

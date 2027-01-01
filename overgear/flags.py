@@ -116,8 +116,8 @@ _SAMPLES = {"max_context": 4096, "ubatch": 256, "gpu_layers": 20, "cpu_moe_layer
 
 
 def _samples(adapter) -> tuple:
-    """(the options, the notes): a start option for each key of the adapter's `OPTIONS` that its `check_options` accepts alone (a start the adapter refuses writes no flag: the pinned
-    llama.cpp has the expert cache's flags and no `moe_cache`, so the launcher never passes them), and a sentence for each refused one that has flags of its own."""
+    """(the options, the notes): a start option for each key of the adapter's `OPTIONS` that its `check_options` accepts alone (a start that the adapter refuses writes no flag), and a
+    sentence for each refused one that has flags of its own."""
     accepted, notes = {}, []
     for key, kind in adapter.OPTIONS.items():
         if key == "drafter":  # each kind of start gives it, below

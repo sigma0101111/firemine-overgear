@@ -522,6 +522,9 @@ class ImproveStepBase(CampaignTestCase):
         self.c.state["phases"]["adopt"].update(status="done", decision="adopted")
         self.c.save()
         self.adopted("strata-nemochonk")
+        patch = mock.patch.object(firemine_config, "load", return_value={"data_dir": self.root})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def put(self, *names, data):
         path = os.path.join(self.c.dir, *names)
@@ -563,6 +566,16 @@ class ImproveStepTest(ImproveStepBase):
             with self.subTest(round_, run=run):
                 self.put("improve", "IMPROVE.json", data={"schema": 1, "runs": [run], "start_rounds": 0, "workloads": ["u2"], "rounds": [{"table": "before", "winner": None, "ended": "x"}, {"winner": None, "ended": "x", **round_}]})
                 self.assertEqual(self.c.next_step() == line, again)
+
+    def test_a_finished_loop_is_offered_again_for_what_was_closed_under_other_conditions(self):
+        """`improve.reopened` says what; a loop that a person stopped is not offered for it."""
+        line, table = "scripts/overgear improve t1", findings.digest("strata-nemochonk")
+        for reopened, run, again in (([], {"finished": True, "stopped": False}, False), ([{"lever": "threads16"}], {"finished": True, "stopped": False}, True), ([{"lever": "threads16"}], {"finished": False, "stopped": True}, False)):
+            with self.subTest(reopened, run=run), mock.patch.object(improve, "reopened", return_value=reopened) as asked:
+                self.put("improve", "IMPROVE.json", data={"schema": 1, "runs": [{**run, "ended": "x"}], "start_rounds": 0, "workloads": ["u2"], "rounds": [{"winner": None, "ended": "x", "table": table}]})
+                self.assertEqual(self.c.next_step() == line, again)
+                if run["finished"]:
+                    asked.assert_called_once_with(self.c, "strata-nemochonk", {"data_dir": self.root})
 
     def test_every_engine_has_a_loop_and_a_campaign_that_adopted_nothing_is_complete(self):
         for engine in ("llama-vulkan", "llama-next-vulkan", "llama-fm-vulkan", "llama-hip", "strata-q4", "strata-inkling", "strata"):

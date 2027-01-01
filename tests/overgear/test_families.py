@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import io
 import json
 import os
@@ -21,7 +22,7 @@ from unittest import mock
 
 from firemine import config as firemine_config
 from firemine.registry import Registry
-from overgear import attentionbench, batch, campaign, checks, cli, code, cookbook, cookbook_advice, drivers, families, findings, fsio, machine, paths, phases, profile, scout, shaderbench, trees
+from overgear import attentionbench, batch, campaign, checks, cli, code, conditions, cookbook, cookbook_advice, drivers, families, findings, fsio, machine, paths, phases, profile, scout, shaderbench, trees
 from overgear.campaign import Campaign
 
 from .coverprog import ctest_cover
@@ -117,6 +118,7 @@ class FamiliesBase(unittest.TestCase):
         self.read_recipe = self.start_mock(cookbook, "read", side_effect=lambda key, repo: list(self.entries))
         self.build_of = self.start_mock(cookbook, "build_of", return_value=dict(BUILD))
         self.subject_of = self.start_mock(cookbook_advice, "subject_of", return_value=SUBJECT)
+        self.now = self.start_mock(conditions, "now", return_value={"copy_queue": "universal"})
         self.won: dict = {}
         self.traits_of = self.start_mock(cookbook, "traits_of", return_value=dict(TRAITS))
         self.families_that_won = self.start_mock(cookbook_advice, "families_that_won", side_effect=lambda intake, engine, repo, traits: dict(self.won))
@@ -1442,7 +1444,8 @@ class RecipeTest(FamiliesBase):
         self.read_recipe.assert_called_once_with(KEY, trees.REPO_ROOT)
         self.build_of.assert_called_once_with("strata-q4")
         self.subject_of.assert_called_once_with(intake, "strata-q4", BUILD, None, TRAITS)  # no base: a night asks for families, and no value is read
-        self.advise.assert_called_once_with([ENTRY], SUBJECT, None, None, None, None)
+        self.now.assert_called_once_with(mock.ANY, intake, "strata-q4")
+        self.advise.assert_called_once_with([ENTRY], dataclasses.replace(SUBJECT, now={"copy_queue": "universal"}), None, None, None, None)
 
     def test_the_listing_marks_a_family_the_recipe_skips_with_its_reason_and_prints_the_hints_under_the_table(self):
         self.both_apply()

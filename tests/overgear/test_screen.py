@@ -24,7 +24,7 @@ from unittest import mock
 
 from firemine import matrix
 from firemine.registry import Registry
-from overgear import arms, campaign, cli, cookbook, cookbook_advice, flags, fsio, handoff, hours, jobs, knobs, logs, phases, quantword, screen, series, stats, trees
+from overgear import arms, campaign, cli, conditions, cookbook, cookbook_advice, flags, fsio, handoff, hours, jobs, knobs, logs, phases, quantword, screen, series, stats, trees
 from overgear.campaign import Campaign
 
 from tests.launcher import helpers
@@ -337,6 +337,13 @@ class RowTest(ScreenBase):
         rows = self.judged_rows(base=self.spec_file("base", config_patch=kv_patch("f16")))
         self.assertEqual({row["kv_type"] for row in rows}, {"f16"})
 
+    def test_the_row_has_the_cache_that_fits_in_the_place_of_its_layers(self):
+        """The size of the arms of the knob `moe_cache` comes from it: the matrix says it beside the row's settings, which are the start's."""
+        with mock.patch.object(matrix, "_llama_cache_room", return_value=6464):
+            self.assertEqual({row["cache_room_mib"] for row in self.judged_rows()}, {6464})
+        base = arms.ArmSpec("base1", self.model_id, "llama-vulkan", {"max_context": CONTEXT}, [], {}, ["u2"])
+        self.assertIsNone(screen.base_row(self.cfg, base, self.root)["cache_room_mib"])  # the model is whole on the card
+
     def test_the_row_has_the_measured_steps_of_its_kind_of_start(self):
         """They are an arm of the knob `short_ubatch`: the matrix gives them only to a start with experts in the RAM."""
         figures = {**matrix.llama_steps_with(2.0, {}), "context": CONTEXT, "steps": [[1024, 4096], [2048, 1024]]}
@@ -559,9 +566,11 @@ class RecipeTest(ScreenBase):
 
     def setUp(self):
         super().setUp()
-        patch = mock.patch.object(screen, "_launch_key", own_launch)  # these tests look at the launches `arms.plan_launch` is asked for: the base's, for its facts
-        patch.start()
-        self.addCleanup(patch.stop)
+        launches = mock.patch.object(screen, "_launch_key", own_launch)  # these tests look at the launches `arms.plan_launch` is asked for: the base's, for its facts
+        now = mock.patch.object(conditions, "now", return_value={"copy_queue": "universal"})
+        for patch in (launches, now):
+            self.now = patch.start()
+            self.addCleanup(patch.stop)
 
     def know(self, skip: dict, hints: list | None = None) -> None:
         """The recipe of the engine has an entry, and the advice of the entries is `skip` (value name to reason) and `hints`."""
@@ -609,7 +618,8 @@ class RecipeTest(ScreenBase):
         self.recipe.read.assert_called_once_with(KEY, trees.REPO_ROOT)
         self.recipe.build_of.assert_called_once_with("llama-vulkan")
         self.assertEqual(self.recipe.subject_of.call_args.args[:3], (self.intake(), "llama-vulkan", BUILD))
-        self.assertEqual(self.recipe.advise.call_args.args[:2], ([ENTRY], SUBJECT))
+        self.assertEqual(self.recipe.advise.call_args.args[:2], ([ENTRY], dataclasses.replace(SUBJECT, now={"copy_queue": "universal"})))
+        self.now.assert_called_once_with(mock.ANY, self.intake(), "llama-vulkan")
 
     def test_the_recipe_is_told_what_kind_of_model_the_campaign_is_of(self):
         """An entry of another campaign leaves something out only for a model with the same traits: a screen that did not say them would measure everything again, and nobody would see why."""
@@ -689,7 +699,7 @@ class RecipeTest(ScreenBase):
         self.assertEqual(result["arms"], ["base1", "ub256", "t8", "kvq8", "base2"])
         self.assertEqual((result["by_recipe"], result["hints"], result["recipe_note"]), ([], [], None))
         self.recipe.read.assert_called_once()
-        for asked in (self.recipe.build_of, self.recipe.subject_of, self.recipe.advise):
+        for asked in (self.recipe.build_of, self.recipe.subject_of, self.recipe.advise, self.now):
             asked.assert_not_called()
 
     def test_a_value_the_advice_names_that_is_not_a_candidate_is_ignored(self):

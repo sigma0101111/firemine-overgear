@@ -34,9 +34,9 @@ WRITTEN = ("llama-fm-vulkan", "llama-fm-hip")  # the llama.cpp of the engines th
 # The knobs that act only through firemine's patches of the first llama.cpp (larger steps for a prompt, the draft vocabulary, the experts' read-ahead): the second one and the third have none of them.
 PATCHED_ONLY = ("short_ubatch", "vocab_off", "readahead_off", "readahead_on", "short_ubatch_off")
 BASE = arms.ArmSpec("base", "m1", "llama-vulkan", {"max_context": 8192}, [], {}, ["u2"])
-# a row from which every shipped knob resolves: draft vocabulary, MTP drafts, experts on the CPU, an expert cache with its load mode, the K/V type of the base, the measured steps of a prompt
+# a row from which every shipped knob resolves: draft vocabulary, MTP drafts, experts on the CPU, an expert cache with its load mode and the room for one, the K/V type of the base, the measured steps of a prompt
 ROW = {"max_context": 8192, "ubatch": 512, "spec": 1, "drafter": "mtp", "draft_vocab": "/lists/v.txt", "cpu_moe_layers": 4, "moe_cache_mib": 8000, "load_mode": "none", "kv_type": "f16",
-       "measured_steps": "1024:4096,2048:1024"}
+       "cache_room_mib": 6464, "measured_steps": "1024:4096,2048:1024"}
 INTAKE = {"model": {"mtp": True, "moe": True}}
 
 
@@ -320,16 +320,21 @@ class ShippedCatalogTest(unittest.TestCase):
                 self.assertTrue(all(knobs._kl_expressible(value["change"]) for value in by_id[name]["values"]))
         self.assertIn("src/llama-moe-cache.cpp:185-186", by_id["moe_cache"]["evidence"])  # why: every expert of a cached layer is computed on the device
 
-    def test_the_first_pair_refuses_the_cache_values_in_words_and_the_second_takes_them(self):
-        """`moe_cache_mib` is an option, so the adapter refuses it on a build that has no planned cache (the first pair's, `moe_cache` false): the screen leaves the value out with
-        these words, and a raw flag in `extra_argv` could not be refused."""
+    def test_a_build_without_the_flag_refuses_the_cache_values_in_words_and_one_with_it_takes_them(self):
+        """`moe_cache_mib` is an option, so the adapter refuses it on a build whose server does not take the flag: the screen leaves the value out with these words, and a raw flag in `extra_argv` could not be
+        refused. A build that has the flag takes the option, whether the matrix plans a cache for it or not."""
         found = next(k for k in knobs.load() if k["id"] == "moe_cache")
-        (value,) = found["values"]
-        for engine in LLAMA:
-            with self.assertRaisesRegex(ValueError, "moe_cache_mib is the expert cache's, which %s does not have" % engine):
-                llama.LlamaAdapter(engine, "/bin/llama-server").check_options(value["change"]["options"])
-        for engine in NEXT:
-            self.assertEqual(llama.LlamaAdapter(engine, "/bin/llama-server", moe_cache=True).check_options(value["change"]["options"]), {"moe_cache_mib": 1024})
+        with tempfile.TemporaryDirectory() as build:
+            server = os.path.join(build, "llama-server")
+            with open(server, "wb") as stream:
+                stream.write(b"\x7fELF --moe-cache-mib\0")
+            for engine in LLAMA:
+                for spec in knobs.arm_specs(dataclasses.replace(BASE, engine=engine), found, {"cpu_moe_layers": 4, "cache_room_mib": 6464}):
+                    with self.subTest(engine=engine, value=spec.name):
+                        with self.assertRaisesRegex(ValueError, "moe_cache_mib is the expert cache's, which %s does not have" % engine):
+                            llama.LlamaAdapter(engine, "/bin/llama-server").check_options(spec.options)
+                        self.assertEqual(llama.LlamaAdapter(engine, server).check_options(spec.options), spec.options)
+                        self.assertEqual(llama.LlamaAdapter(engine, "/bin/llama-server", moe_cache=True).check_options(spec.options), spec.options)
 
     def test_the_depth_arms_of_nemochonk_are_the_depths_their_names_say(self):
         """`depth5` and `depth1` were the base's `spec` plus 2 and minus 2, so a base with 2 drafts made `depth5` a depth of 4."""
@@ -477,8 +482,9 @@ class ValidateTest(unittest.TestCase):
         self.refused(knob(values=[{"name": "v", "change": {"options": {"draft_vocab": {"row_delta": 1}}}}]), "row_delta is for a whole-number option")
         self.refused(knob(values=[{"name": "v", "change": {"options": {"ubatch": {"row_delta": "1"}}}}]), "row_delta must be a whole number")
         self.assertIsNone(knobs.validate(knob(numerics="a sentence", values=[{"name": "v", "change": {"options": {"short_ubatch": {"row": "measured_steps"}}}}])))
-        for bad in ({"ubatch": {"row": "measured_steps"}}, {"short_ubatch": {"row": 3}}):
-            self.refused(knob(values=[{"name": "v", "change": {"options": bad}}]), "row names a key of the base row, for an option of text")
+        self.assertIsNone(knobs.validate(knob(numerics="a sentence", values=[{"name": "v", "change": {"options": {"moe_cache_mib": {"row": "cache_room_mib"}}}}])))
+        for bad in ({"moe_cache_cpu_share": {"row": "measured_steps"}}, {"expert_readahead": {"row": "measured_steps"}}, {"short_ubatch": {"row": 3}}):
+            self.refused(knob(values=[{"name": "v", "change": {"options": bad}}]), "row names a key of the base row, for an option of text or a whole number")
         self.refused(knob(values=[{"name": "v", "change": {"options": {"short_ubatch": {"row": "a", "row_delta": 1}}}}]), r'an object must be \{"row_delta": n\} or \{"row": key\}')
 
     def test_a_change_holds_only_options_extra_argv_env_and_config_patch(self):
@@ -759,8 +765,9 @@ class ApplicableTest(unittest.TestCase):
         cache = {"cpu_moe_layers": 31, "moe_cache_mib": 8000, "load_mode": "none", "moe_cache_cpu_share": 0.9}
         self.assertEqual(knobs.applicable(by_id["moe_cpu"], "llama-next-hip", {}, cache), "not with cache")  # the cache plan keeps every block of the trunk on the host: one layer more is the MTP block's
         self.assertIsNone(knobs.applicable(by_id["moe_cpu"], "llama-next-hip", {}, {"cpu_moe_layers": 31}))
-        self.assertEqual(knobs.applicable(by_id["moe_cache"], "llama-next-hip", {}, cache), "not with cache")
-        self.assertIsNone(knobs.applicable(by_id["moe_cache"], "llama-next-hip", {}, {"cpu_moe_layers": 31}))
+        self.assertEqual(knobs.applicable(by_id["moe_cache"], "llama-next-hip", {}, {**cache, "cache_room_mib": 6464}), "not with cache")
+        self.assertIsNone(knobs.applicable(by_id["moe_cache"], "llama-next-hip", {}, {"cpu_moe_layers": 31, "cache_room_mib": 6464}))
+        self.assertEqual(knobs.applicable(by_id["moe_cache"], "llama-next-hip", {}, {"cpu_moe_layers": 31, "cache_room_mib": None}), "needs cache_room")  # a cache of no use
         self.assertIsNone(knobs.applicable(by_id["moe_nocache"], "llama-next-hip", {}, cache))
         self.assertEqual(knobs.applicable(by_id["moe_nocache"], "llama-next-hip", {}, {"cpu_moe_layers": 31}), "needs cache")
         self.assertIsNone(knobs.applicable(by_id["moe_cache_hip"], "llama-next-hip", {}, cache))
@@ -1216,8 +1223,8 @@ class NemochonkKnobsTest(unittest.TestCase):
                 with self.subTest(arm=name):
                     self.assertEqual(spec.options, {"max_context": 1048576, "spec": 1, **names[name]})
                     self.assertFalse(spec.extra_argv)
-        (cache,) = knobs.arm_specs(base, self.by_id()["moe_cache"], self.ROW)
-        self.assertEqual((cache.name, cache.options["moe_cache_mib"], cache.extra_argv), ("mcache1024", 1024, []))
+        made = {cache.name: (cache.options["moe_cache_mib"], cache.options.get("moe_cache_cpu_share"), cache.extra_argv) for cache in knobs.arm_specs(base, self.by_id()["moe_cache"], {**self.ROW, "cache_room_mib": 6464})}
+        self.assertEqual(made, {"mcache": (6464, None, []), "mcache_cs09": (6464, 0.9, [])})  # as large as the room of the layers in whose place it is, whatever the model
 
     def test_the_batch_that_the_cache_pays_for_takes_the_gibibytes_of_the_scores_from_the_cache(self):
         """2.0 GiB of indexer scores more at `-ub` 1024 and 6.0 at 2048 for 1,048,576 tokens (4 bytes a token a row, 512 rows planned): the cache is that much smaller."""
@@ -1277,11 +1284,11 @@ class PlanTest(ArmsBase):
 
     def test_the_argv_knobs_reach_the_command_line(self):
         config = self.config(self.fake_llama())
-        config["llama"]["llama-vulkan"]["moe_cache"] = True  # the adapter of the second build, which has the planned cache
+        config["llama"]["llama-vulkan"]["moe_cache"] = True  # the adapter of the second build, for which the matrix plans a cache
         for knob_id, value, words in (("ub", "ub256", ["-ub", "256"]), ("threads", "t12", ["-t", "12"]),
                                       ("p_min", "pmin05", ["--spec-draft-p-min", "0.5"]), ("draft_ub", "dub128", ["--spec-draft-n-ubatch", "128"]),
-                                      ("moe_cache", "mcache1024", ["--moe-cache-mib", "1024"])):
-            spec = next(s for s in knobs.arm_specs(self.base(spec=2), self.knob(knob_id), {"cpu_moe_layers": 2}) if s.name == value)
+                                      ("moe_cache", "mcache", ["--moe-cache-mib", "1024"])):
+            spec = next(s for s in knobs.arm_specs(self.base(spec=2), self.knob(knob_id), {"cpu_moe_layers": 2, "cache_room_mib": 1024}) if s.name == value)
             with self.subTest(knob=knob_id):
                 argv = self.plan(spec, config).argv
                 self.assertEqual(argv[argv.index(words[0]):argv.index(words[0]) + 2], words)

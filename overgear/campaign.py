@@ -752,7 +752,7 @@ class Campaign:
         """What goes on after the adoption: the loop that makes the adopted arm faster (`overgear.improve`), and the adoption of what it kept; None when there is nothing of them to do. An adoption of that kind that is under way or was cut
         comes before all. Then the campaign adopted an arm: every engine has a table of findings (`findings.load_table`), its own or the plain one. A run of the loop that its budget ended, that was killed, or that needs
         only the restart of the PC (a clock limit is missing, the card does not answer) goes on. Once the last run finished or was stopped (by a person, or at a power-off, which a person's flag passes) it is what it kept
-        (`improve.next_adoption`), and after it a loop that finished is offered once more when it has something new to look for (`improve.looks_again`); one that was stopped is not."""
+        (`improve.next_adoption`), and after it a loop that finished is offered once more when it has something new to look for (`improve.looks_again`), or when what it closed was closed under other conditions (`improve.reopened`); one that was stopped is not."""
         again = self._adopting_again()
         if again:
             return self._adopting() or again
@@ -770,7 +770,7 @@ class Campaign:
         from overgear import improve  # here: improve imports this module
 
         try:
-            return improve.next_adoption(self) or (f"scripts/overgear improve {slug}" if last.get("finished") and improve.looks_again(found, engine) else None)
+            return improve.next_adoption(self) or (f"scripts/overgear improve {slug}" if last.get("finished") and (improve.looks_again(found, engine) or improve.reopened(self, engine, firemine_config.load())) else None)
         except improve.ERRORS as error:  # the launcher's configuration or its registry cannot be read
             raise CampaignError(f"what the loop of {slug} kept cannot be looked at: {error}") from None
 

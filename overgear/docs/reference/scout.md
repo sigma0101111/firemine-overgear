@@ -164,20 +164,48 @@ the card of a line).
 scripts/overgear strangers "<model name>" [--gfx <G>]
 ```
 
-The engines that this repository does not know and that other people run a model on (`overgear.strangers`). It asks Hugging Face alone, and fetches no
-weights and no code.
+The engines that this repository does not know and that other people run a model on (`overgear.strangers`). It asks Hugging Face and GitHub, and
+fetches names and texts alone: no weights and no code.
 
-- **What is searched**: the repositories with the model's name, and those made from the same `base_model`, which finds the ones with another name.
-- **What an engine is**: a library name that `overgear/strangers/known.json` does not have under `plain`, or an unknown file ending that two
-  repositories have. One that a single repository is made for is counted (`few`) and not read.
-- **What the cards say**: up to four model cards of each engine are read by the rule of `prscout`. The engines are ordered by the nearest card:
-  `measured on this card`, `measured on the same architecture family`, `names AMD cards`, `names no AMD card`.
-- **Judged engines** are under `judged` in `known.json`, with the day and the reason, and with `again` when the judgement holds only until a day. The
-  report names them, and the user is not told of them again.
+- **On Hugging Face**: the repositories with the model's name, and those made from the same `base_model`. An engine there is a library name that
+  `overgear/strangers/known.json` does not have under `plain`, or an unknown file ending that two repositories have. One that a single repository is
+  made for is counted (`few`) and not read. Up to four model cards of each are read.
+- **On GitHub**: an engine that reads ordinary files leaves no mark on Hugging Face. So the issues and the pull requests of every repository are
+  searched for the card, a name of the model and `tok/s`, and the descriptions and first pages for the card and the name. The two first names of the
+  card and up to three names of the model make twelve searches at most. The answers are put together by repository.
+- **The names of the model** (`called`): its own, those that many publishers give it on Hugging Face (`Mistral 5 Nano`), and the word of its
+  architecture when its name begins with it (`NemoChonk`).
+- **What is left out on GitHub**: the upstreams of the engines that are here, the repositories and the libraries under `plain`. What is written in no
+  language of engines, or calls itself a list, a guide or a benchmark, is only named (`others`), as one that says no speed that could be read.
+- **What is read on GitHub**: the text of each issue as the search gives it, without its comments, and the first pages of eight repositories: those
+  with most such texts first, then those for this card. A page that could not be asked for is under `unread`.
+- **What counts as a speed** (`overgear.claims`): a line that says it of writing, of this model and of one card of this kind. Reading a prompt,
+  several requests together, several cards, a peak and a row of another engine do not count. A text's speed is the middle one of its figures.
+- **The order**: `measured on this card`, `measured on the same architecture family`, `names AMD cards`, `names no AMD card`, then the faster.
+- **Beside ours**: the fastest stands in one row with what the launcher's calibration measured of the installed start (`quick`): card, file, RAM,
+  context and drafts, each only when it is said.
+- **`known.json`**: `judged` has the engines that somebody looked at, with the day, the reason and, when the judgement holds only until a day,
+  `again`. The report names them and the user is not told of them again. `leads` has those that somebody noted and nobody has judged: the day,
+  the `source`, the reason and its `italian` sentence.
 - **The nights**: a night with nothing left to do looks again for each installed chat model whose last look is seven days old
-  (`overgear.strangers.refresh`), and its page names the five best engines that name an AMD card.
+  (`overgear.strangers.refresh`).
+- **The page of the morning** says each engine once, in this order: one that writes a model at least 1.3 times as fast as we do on this very card
+  (`WORTH`), with what is written of it when it is a lead; each other lead, every morning until it is judged; the five best of the others that name an
+  AMD card.
+- **The network is bounded** as that of `prscout`, with its client, its cache and its limits: a request names the card, the model and nothing of the
+  user's. Without `GITHUB_TOKEN` GitHub allows ten searches a minute: a limit that ends within 90 seconds is waited for, and a look may take two
+  minutes.
+- **When a site does not answer**, or GitHub refuses a search, nothing is written: the last look stands.
 - **The gate**: an engine from outside is built and run only after a static security review of one commit and the user's yes
   ([Engines that are not here](../procedure/upstream.md#engines-that-are-not-here)).
 
-It writes `STRANGERS.json` and `STRANGERS.md` in `<lab root>/strangers/<name in letters and digits>/`, the last look at that model alone, and prints a
-line for each engine.
+It writes `STRANGERS.json` and `STRANGERS.md` in `<lab root>/strangers/<name in letters and digits>/`, the last look at that model alone, and prints
+the row beside ours, the leads and a line for each engine. The keys of `STRANGERS.json`:
+
+- `schema`, `model`, `written`, `time`, `card`, `rule`; `called`: the `names`, `sizes` and `words` by which a text is about this model.
+- `listed`: how many repositories of Hugging Face. `github`: how many `searches` and `repositories`, and the `others`.
+- `engines`: each with its `name`, `tier`, `source`, `stars`, `repos`, `downloads`, `newest`, `evidence`, `best` and `texts` (how many say a speed).
+- `best` (of one and of all): `tok_s`, `scope`, `card`, `file`, `ram_gb`, `context`, `drafts`, `line`, `url`, `date` and `figures`, how many the
+  text has.
+- `ours`: `tok_s`, `engine`, `model`, `card`, `file`, `ram_gb`, `context`, `drafts`, `date`; null when nothing was measured.
+- `few`, `judged`, `leads`.

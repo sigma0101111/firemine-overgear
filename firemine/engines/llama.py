@@ -30,6 +30,7 @@ LLAMA_BATCH = 2048
 # against the RAM, with a cache or without, `llama_cache_ram_left_gib`). `mmap`: the file is mapped and its pages are page cache, which the kernel can drop. The
 # others are not offered: `auto` is `mmap`, `mlock` and `mmap+mlock` lock pages the matrix does not count, `dio` was not measured.
 LOAD_MODES = ("none", "mmap")
+CACHE_FLAG = "--moe-cache-mib"  # the flag that starts the expert cache: a build whose llama-server takes it has one (`takes`)
 # --spec-draft-p-min of a DSpark drafter, whose confidence head gives each token of a block a probability. DeepSeek-V4.1-Flash UD-IQ1_S, whose
 # experts are read from the disk: a token that is refused costs the experts it read (docs/multi-engine.md, "DSpark drafter").
 DSPARK_P_MIN = "0.6"
@@ -69,6 +70,28 @@ def draft_architectures(server_bin: str, patched: bool) -> frozenset | None:
     """The GGUF architectures whose MTP drafts read a draft vocabulary (`LLAMA_MTP_DRAFT_VOCAB_FILE`) in the build of `server_bin`: the lines of its `draft-vocabulary.txt`. None of them in a build without
     firemine's patches, and None when a patched build has no such file: it is then taken to read the list for every model, as it was before the file existed."""
     return _listed(server_bin, "draft-vocabulary.txt") if patched else frozenset()
+
+
+@functools.lru_cache(maxsize=None)
+def _holds(path: str, mtime_ns: int, size: int, text: bytes) -> bool:
+    """Whether the file has `text` in it. Its time and size are the key: a rebuilt build is read again."""
+    with open(path, "rb") as stream:
+        return text in stream.read()
+
+
+def takes(server_bin: str, flag: str) -> bool:
+    """Whether the llama-server of this build takes `flag`: the parser of its command line is in the program or in the `libllama-common` beside it (arg.cpp), and the flag's name is in the one that has the
+    parser. The files are read (8 MB, once for each build) and the program is not started for its `--help`: the matrix is made at every look at the page, and a start would wake the card. False for a program
+    found on PATH, whose libraries are not beside it, and for one that is not there."""
+    bin_dir = os.path.dirname(server_bin)
+    for path in (server_bin, os.path.join(bin_dir, "libllama-common.so")) if bin_dir else ():
+        try:
+            info = os.stat(path)
+            if _holds(path, info.st_mtime_ns, info.st_size, flag.encode() + b"\0"):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 NO_DRIVER = "no Vulkan driver shows the card"  # the start of `LlamaAdapter.explain`, which `firemine report` tells too
@@ -120,10 +143,10 @@ class LlamaAdapter(EngineAdapter):
         # config `llama.<engine>.patched`: the build carries firemine's patches (scripts/llama-patches). Two start options act only through
         # them, the MTP draft vocabulary and the expert read-ahead: on another build they would do nothing, silently, so they are refused
         self.patched = patched
-        # config `llama.<engine>.moe_cache`: the build has the expert cache that the matrix plans (b13448's: the lookup within the graph, the
-        # experts held in the compute buffers). The first pinned build (b12977) has the flags --moe-cache-mib and --moe-cache-cpu-share but
-        # its cache is the early one (no lookup within the graph, no compute buffers lent, no direct reads, no --moe-cache-fit): nothing plans
-        # it, and the two options that start a cache are refused there (-lm, -t and --spec-draft-n-ubatch are in both builds)
+        # config `llama.<engine>.moe_cache`: the matrix plans an expert cache for this build by itself (b13448's cache: the lookup within the graph, the
+        # experts held in the compute buffers). The first pinned build (b12977) has the early one (no lookup within the graph, no compute buffers lent, no
+        # direct reads, no --moe-cache-fit), which no series has judged against whole layers on the card: a start has it only when it asks for it
+        # (`has_cache`), and the matrix then makes the row for it
         self.moe_cache = moe_cache
         # config `llama.<engine>.defer_to`: engines whose builds are preferred. The matrix refuses, on this engine, an architecture that one
         # of them reads, so that the second llama.cpp runs only what the pinned one cannot, and a model keeps its patches
@@ -151,17 +174,19 @@ class LlamaAdapter(EngineAdapter):
         """The architectures of this build that draft among a draft vocabulary (the function of the same name)."""
         return draft_architectures(self.server_bin, self.patched)
 
+    def has_cache(self) -> bool:
+        """Whether a start of this build can have an expert cache: the matrix plans one for it, or its llama-server takes the flag."""
+        return self.moe_cache or takes(self.server_bin, CACHE_FLAG)
+
     def check_options(self, options: dict) -> dict:
         out = super().check_options(options)
         if not self.patched:
             for key in ("draft_vocab", "expert_readahead", "short_ubatch"):  # an option that asks for nothing (null, false) is no request for the patch
                 if out.get(key):
                     raise ValueError("%s needs firemine's patched build of llama.cpp, and %s is the build without patches" % (key, self.name))
-        if not self.moe_cache:
-            for key in ("moe_cache_mib", "moe_cache_cpu_share"):  # 0 asks for no cache, and for no share of its misses
-                if out.get(key):
-                    raise ValueError("%s is the expert cache's, which %s does not have (llama.<engine>.moe_cache: the first pinned build's is the "
-                                     "early one, and nothing plans it)" % (key, self.name))
+        for key in ("moe_cache_mib", "moe_cache_cpu_share"):  # 0 asks for no cache, and for no share of its misses
+            if out.get(key) and not self.has_cache():  # a server that does not know the flag would end at the start
+                raise ValueError("%s is the expert cache's, which %s does not have: its llama-server (%s) does not take %s" % (key, self.name, self.server_bin, CACHE_FLAG))
         if out.get("short_ubatch"):
             steps = out["short_ubatch"].split(",")
             if not all(re.fullmatch(r"[1-9][0-9]{0,8}:[1-9][0-9]{0,8}", step) for step in steps):
@@ -258,7 +283,7 @@ class LlamaAdapter(EngineAdapter):
         # how the host weights are loaded, and the threads that compute that share. Each only when asked for: llama-server's own defaults are
         # no cache, no share, `auto` (mmap) and every core
         if options.get("moe_cache_mib"):
-            argv += ["--moe-cache-mib", str(options["moe_cache_mib"])]
+            argv += [CACHE_FLAG, str(options["moe_cache_mib"])]
         if options.get("moe_cache_cpu_share"):
             argv += ["--moe-cache-cpu-share", "%g" % options["moe_cache_cpu_share"]]
         if options.get("load_mode"):

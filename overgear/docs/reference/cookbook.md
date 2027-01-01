@@ -5,6 +5,7 @@
 ```
 scripts/overgear cookbook learn <slug> [--engine <engine>] [--dry-run]
 scripts/overgear cookbook learn --all [--dry-run]
+scripts/overgear cookbook single <slug> <file> [--engine <engine>]
 scripts/overgear cookbook list
 scripts/overgear cookbook show <name>
 ```
@@ -23,6 +24,10 @@ by themselves.
 - **The commit** has only the recipes that were written: `docs(overgear): what <slug, or n campaigns> taught the recipes`. A recipe that is changed
   already refuses the command. `--dry-run` writes and commits nothing. A night with nothing left to do does the same as `--all`. `learn` without
   `--dry-run` is refused to the executor of mode 2.
+- `single <slug> <file>` puts runs that a person made by hand, outside any series, beside what the campaign taught (`singles`), and commits the recipe.
+  `<file>` is a JSON list of objects with the keys of [`singles`](#a-recipe-file); one from the same `source` is replaced. A single run has no verdict
+  and leaves nothing out; it says that a lever was looked at, where, and under which conditions. `--engine <engine>` is needed when two recipes have
+  the campaign. `learn` keeps the single runs that are there. It is refused to the executor of mode 2, as `learn` is.
 - `list`: a line for each recipe. `show <name>`: one recipe, or a campaign's entries in all of them, as tables.
 
 Exit code 0, 1 for a refusal, 2 for a mistake in the command line.
@@ -46,7 +51,7 @@ that reads it.
 
 ### A recipe file
 
-- `schema`: 2. `key`: `arch` (for an architecture that overgear wrote, `fm-...:<base model>`), `engine`, `memory` (`vram`, `ram`, `disk`: where the
+- `schema`: 3. `key`: `arch` (for an architecture that overgear wrote, `fm-...:<base model>`), `engine`, `memory` (`vram`, `ram`, `disk`: where the
   weights live). `entries`: oldest measurement first, one for each campaign.
 - Of an entry:
   - `campaign`, `measured` (the latest of `values_measured`, `patches_measured`, `cures_measured`: each part has its own time, because a night can run
@@ -63,6 +68,18 @@ that reads it.
   `extra_args`, `env`; `null` when it is only for this one), `class` (`exact`, `numerics`), `findings` (what asked for it), `with`, `series`,
   `verdicts`, `change_pct`, `outcome`.
 - `tried`: `cure`, `key`, `with`, `says` (`worse`, `unclear`), `change_pct`, `source`, `at`.
+- `closed_under`: the conditions of the arms that **closed** a lever, each `levers` with what those arms say. Closed are the values and the cures that
+  were `slower` or `none`, what was only tried, and the patches that were `slower`, as `patch <name>`. `overgear.conditions` has the limits of what is
+  enough to open one again:
+  - `disk` (the model of the disk with the weights): another one; `disk_gb_s` (how fast it gave them before the start): twice, or half;
+  - `ram_free_gib` (free when the engine was about to start): 8 more; `card_taken_mib` (what other programs held of the card): 1,024 fewer;
+  - `copy_queue` (what an engine on Vulkan copies with: `universal` or `compute`): the other one;
+  - `build` (`pin`, `patches`): another pin, or 5 patches that are new, gone or others.
+
+  The disk is there only for a model whose weights are read from it (`disk`), the RAM and the card for one that is not all on the card. What the
+  arms do not say is not there, and nobody claims that it changed: arms of before 2027 do not say their disk, those of before 2026-12-19 not the RAM.
+- `singles`: runs of a person outside any series: `what`, `key` (as of a cure), `figures` (`without`, `with`) and their `unit`, `source` (where they
+  are), `at`, `under` (the conditions, as above).
 - `outcome`: `faster` (a workload faster and none slower), `slower`, `mixed` or `none`.
 
 **What a campaign is told** (`overgear.cookbook_advice`):
@@ -73,6 +90,9 @@ that reads it.
   this campaign judges, on the same base, and with the same change; for a knob that acts at a filled context it must have judged `w4` or `cc`, and for
   one that depends on the experts in RAM the `ram_share` must be within 10 points.
 - A `none` skips only when that screen could have seen a gain: every change and every gap of its base arms within 3 %.
+- **What was closed under other conditions than those of now is skipped by nobody**: a value, a family or a cure of `closed_under` of which one is
+  another by enough (`overgear.conditions.changed`). A hint says what changed. The campaign's own loop tries it again
+  ([improve](improve.md#what-was-closed-under-other-conditions)), and so does it with a cure of which it has `singles` alone, and [`outdated`](outdated.md#overgear-outdated) lists it.
 - A value that was `faster` on any workload is never skipped, and neither is a `mixed` one.
 - A **family of patches** is skipped only when every variant of it was `slower`: one patch is often worth less than a series can see.
 - A **cure** that was `faster` is tried first by the next loop on the same engine and memory, those of a model like this one before the others; one

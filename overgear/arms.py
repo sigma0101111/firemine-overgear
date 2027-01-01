@@ -66,7 +66,7 @@ from firemine.engines import llama as llama_engine, strata_nemochonk
 from firemine.engines.base import LOOPBACK
 from firemine.system import Health, sentence
 from firemine.supervisor import CARD_STUCK, foreign_listener, free_port
-from overgear import answers, confine, enginetable, fsio, gate, logs, quantword, stats, thinking, trees, variants, workloads
+from overgear import answers, conditions, confine, enginetable, fsio, gate, logs, quantword, stats, thinking, trees, variants, workloads
 
 # How long after SIGTERM a process group may take before it gets SIGKILL (the launcher's own stop grace).
 KILL_GRACE_S = 15.0
@@ -1913,7 +1913,7 @@ def _new_result(spec: ArmSpec, options: dict, argv: list, env_set: dict, binary_
     counted = logs.counts_kfd_pauses(spec.engine)  # False: its log has no such line
     return {"name": spec.name, "engine": spec.engine, "model_id": spec.model_id, "options": options, "sampled": spec.sampled,
             "config_patch": spec.config_patch, "variant": spec.variant, "argv": argv, "env_set": env_set, "binary_sha256": binary_sha256,
-            "server_sha256": server_sha256, "build_stamp": None, "engine_argv": None, "engine_env": None, "earlier_attempt": None,
+            "server_sha256": server_sha256, "build_stamp": None, "model_disk": None, "engine_argv": None, "engine_env": None, "earlier_attempt": None,
             "started": None, "pgid": None, "ready_s": None, "vram_before": None, "card_holders": None, "card_room": None, "vram_ready": None, "vram_peak": None, "vram_peak_request": None, "gtt_ready": None, "engine_memory": None, "engine_context": None, "engine_files": None,
             "mem_available_min": None, "swap_growth": None, "swap_in_mib": None, "kfd_pauses": {"count": 0, "total_ms": 0} if counted else None,
             "kfd_between": {"count": 0, "total_ms": 0} if counted else None, "guard": None, "quiet_before": None,
@@ -2005,7 +2005,7 @@ def run_arm(spec: ArmSpec, out_dir: str, rules: dict, config: dict, root: str = 
     patch of the launcher's configuration, or None), variant (the id of the variant the arm ran, or None for the pinned engine), argv (the command line of
     the process the arm started: for a Strata engine upstream's Python server), env_set, binary_sha256 (`variants.identity` of the engine started: for
     llama.cpp, of the whole directory of its server), server_sha256 (for a Strata engine, of the Python files of the server it ran: `server_sha256`; None
-    for llama.cpp), engine_argv (what the engine itself got: for llama.cpp `argv`, for a Strata engine the `engine started:` line of its log, which has what
+    for llama.cpp), model_disk (the model of the disk that holds the model's file, `conditions.disk_of`; None when it is on no disk of its own), engine_argv (what the engine itself got: for llama.cpp `argv`, for a Strata engine the `engine started:` line of its log, which has what
     the server rewrote and added; None when it wrote none), engine_env (the variables of `ENGINE_ENV_PREFIXES` in the engine's own process, read when it was
     ready; None when that could not be), earlier_attempt (None, or the directory `killed-<n>` into which what an earlier, killed attempt of the arm left
     here was moved before this one started), started, pgid, ready_s,
@@ -2087,6 +2087,7 @@ def _run_arm(spec: ArmSpec, out_dir: str, rules: dict, config: dict, root: str, 
 
     result = _new_result(spec, chosen, argv, plan.env_set, _binary_sha256(adapter), invariants is not None, server_sha256(adapter))
     result["build_stamp"] = plan.build_stamp
+    result["model_disk"] = conditions.disk_of(plan.entry["path"], root)
     result["card_room"] = room
     result["earlier_attempt"] = os.path.basename(earlier) if earlier else None
     result["engine_files"] = engine_files(spec.engine, launch.files)

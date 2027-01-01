@@ -2054,11 +2054,12 @@ def _llama_recurrent_bytes(d: dict) -> int:
     return sum(1 for count in heads[:trunk] if not count) * values * 4
 
 
-# ---------------------------------------------------------------- the expert cache of llama.cpp b13448
+# ---------------------------------------------------------------- the expert cache of llama.cpp
 
 # The cache (docs/multi-engine.md, "The expert cache"; upstream's docs/moe-cache.md, src/llama-moe-cache.cpp and common/arg.cpp of
 # ~/.cache/firemine/llama.cpp-next) keeps the most used experts of the layers whose experts stay in host RAM in a buffer on the card. What the
-# matrix reads from the source, each with its place:
+# matrix reads from the source of b13448, each with its place (the early cache of the first pinned build, b12977, src/llama-moe-cache.cpp:597-730, has the same layers, groups and
+# banks, with the spare slots inside `--moe-cache-mib`, and neither the lookup on the device nor the borrowed buffers: a row that asks for it is made with the same terms):
 # - `--n-cpu-moe N` puts the experts of blocks 0 to N-1 in host memory, and a layer is cached only when all of its experts are there
 #   (llama-moe-cache.cpp:1254). Layers with the same expert layout share one group of slots, one LRU (:1036, :1292).
 # - `--moe-cache-mib` is split among the groups by the host bytes of their experts (:1397) and each takes the most slots whose banks fit
@@ -2081,19 +2082,19 @@ CACHE_STEP_MIB = 64  # the plan's --moe-cache-mib is a multiple of this, rounded
 LOAD_NONE, LOAD_MMAP = "none", "mmap"  # the values of -lm that the plan uses (engines/llama.py LOAD_MODES)
 
 
-def _llama_has_cache(flavour: str, ctx: Context) -> bool:
-    """Whether the engine's build has the expert cache that the matrix plans (`llama.<engine>.moe_cache`): a matrix made without adapters
-    has none, and a row is made as before."""
+def _llama_plans_cache(flavour: str, ctx: Context) -> bool:
+    """Whether the matrix plans an expert cache for the engine's build by itself (`llama.<engine>.moe_cache`): a matrix made without adapters
+    plans none, and a row is made as before."""
     build = _llama_builds(ctx).get(flavour)
     return bool(build and build.get("moe_cache"))
 
 
 def _llama_cache_want(flavour: str, ctx: Context) -> dict:
-    """What a row asks of the cache beyond the constants: whether the build has one, and the start options that change the plan
+    """What a row asks of the cache beyond the constants: whether one is planned for the build unasked, and the start options that change the plan
     (`App.decide(..., request)`): the draft micro-batch, a cache size, a load mode, the target's -ub, the prompt cache's size and the layers whose experts
     stay on the host (--n-cpu-moe)."""
     options = ctx.options
-    return {"engine": _llama_has_cache(flavour, ctx), "ctx": ctx, "draft_ubatch": options.get("llama_draft_ubatch"),
+    return {"planned": _llama_plans_cache(flavour, ctx), "ctx": ctx, "draft_ubatch": options.get("llama_draft_ubatch"),
             "mib": options.get("llama_cache_mib"), "load_mode": options.get("llama_load_mode"), "ubatch": options.get("llama_ubatch"),
             "prompt_cache_mib": options.get("llama_prompt_cache_mib"), "cpu_moe_layers": options.get("llama_cpu_moe_layers")}
 
@@ -2143,7 +2144,7 @@ def _llama_cache_buffer_cap(d: dict, costs: dict, served: list, n_expert: int, n
 
 
 def _llama_cache_plan(d: dict, memory: dict, costs: dict, flavour: str, target: int, per_token: float, want: dict):
-    """The expert cache plan for a MoE model whose experts do not all fit the card, on an engine that has the cache: every expert block of the
+    """The expert cache plan for a MoE model whose experts do not all fit the card, on an engine whose build has the cache: every expert block of the
     trunk stays in host RAM (the cache serves them; the MTP block's stay on the card) and the VRAM that is left goes to the cache. None when
     the model has no such experts, or when the dense weights and the context leave less than the cache needs to be of use (the whole layers
     plan then stands).
@@ -2154,7 +2155,10 @@ def _llama_cache_plan(d: dict, memory: dict, costs: dict, flavour: str, target: 
     `CACHE_STEP_MIB`. A start option `llama_cache_mib` is the cache instead, and the row warns when it leaves less than the margin.
 
     A start that asks for more layers on the host than the trunk's (`want["cpu_moe_layers"]`) has the MTP block's experts there too (`beyond`): they are held in RAM with the others, and
-    the room that they leave on the card is not given to the cache, whose size stays the one that the plan has for any such start."""
+    the room that they leave on the card is not given to the cache, whose size stays the one that the plan has for any such start.
+
+    A build that the matrix plans no cache for unasked (`want["planned"]` false: the early cache) keeps llama-server's own way of loading the host weights, the mapped file, and no share
+    of the misses for the CPU unless the start asks for them: the start differs from the one without a cache by the cache alone."""
     p, c = d["params"], costs
     by_block = d["bytes"].get("experts_by_layer") or []
     trunk = p.get("trunk_layers") or p.get("layers") or len(by_block)
@@ -2166,8 +2170,8 @@ def _llama_cache_plan(d: dict, memory: dict, costs: dict, flavour: str, target: 
     host, hip = sum(served), LLAMA_FLAVOURS[flavour] == "hip"
     prefix = memory["experts_prefix"]
     beyond = max(0, prefix[min(int(want["cpu_moe_layers"] or 0), len(prefix) - 1)] - host)
-    ram = _llama_pinned_ram(memory, host + beyond, want["ctx"], want["load_mode"], want["prompt_cache_mib"])
-    share = c["llama_cache_cpu_share"] if hip and ram["mode"] == LOAD_NONE else 0.0
+    ram = _llama_pinned_ram(memory, host + beyond, want["ctx"], want["load_mode"] or (None if want["planned"] else LOAD_MMAP), want["prompt_cache_mib"])
+    share = c["llama_cache_cpu_share"] if hip and want["planned"] and ram["mode"] == LOAD_NONE else 0.0
     n_zero = min(used, 64) if share else 0
     groups = sorted(set(served))  # one group for each expert layout; the sizes stand for them
     slot_bytes = {size: size / n_expert for size in groups}
@@ -2191,8 +2195,18 @@ def _llama_cache_plan(d: dict, memory: dict, costs: dict, flavour: str, target: 
     return {"n_cpu_moe": n_cpu_moe, "host": host, "beyond": beyond, "mib": mib, "mode": ram["mode"], "ram": ram, "cpu_share": share, "threads": int(c["llama_cache_threads"]) if share else None,
             "n_zero": n_zero, "groups": len(groups), "slot_bytes": max(slot_bytes.values()), "fraction": min(1.0, mib * MIB / host),
             "tight": want["mib"] is not None and mib * MIB > free, "free": free, "useful_mib": useful, "buffer_cap_mib": cap,
-            "buffer_limit_mib": int(c["llama_vulkan_max_buffer_mib"]), "over_buffer": cap is not None and mib > cap,
+            "buffer_limit_mib": int(c["llama_vulkan_max_buffer_mib"]), "over_buffer": cap is not None and mib > cap, "planned": want["planned"],
             "terms": {"usable": memory["margined"], "on_card": on_card, "context": context, "margin": margin, "state": state, "extra": extra}}
+
+
+def _llama_cache_room(d: dict, memory: dict, costs: dict, flavour: str, plan: dict, want: dict):
+    """The `--moe-cache-mib` of a start like the row's whose card holds an expert cache where `plan` keeps whole layers with their experts: the size that `_llama_cache_plan` gives one, for the row's context and
+    micro-batch. None for a row that keeps no experts on the host or has a cache, and when the room is too small for a cache to be of use. It is what a start can ask for (`moe_cache_mib`), and overgear's
+    knob `moe_cache` does: a cache of another size would be compared with layers that took more of the card, or less."""
+    if plan.get("cache") or not plan["cpu_moe_layers"] or not plan["per_token"]:
+        return None
+    cache = _llama_cache_plan(d, memory, costs, flavour, plan["max_context"], plan["per_token"], {**want, "mib": None})
+    return cache["mib"] if cache else None
 
 
 def _llama_plan(d: dict, memory: dict, costs: dict, kv_bytes: float, flavour: str, requested=None, want=None) -> dict:
@@ -2243,7 +2257,7 @@ def _llama_plan_for(d: dict, memory: dict, costs: dict, kv_bytes: float, flavour
       is for a measurement to say (`_llama_hybrid_bytes`). Nor has one with sliding-window layers in its header: its mask and its fixed
       terms are sized for the -ub that the start asks for, llama-server's 512 when it asks for none (`_llama_swa_layout`). Nor has any other
       model: the rows that a start asks for are counted (`_llama_rows`).
-    - A MoE model whose target does not fit whole even then, on an engine that has the expert cache (`want["engine"]`), keeps the experts of
+    - A MoE model whose target does not fit whole even then, on an engine that the matrix plans an expert cache for (`want["planned"]`) or for a start that asks for one (`want["mib"]`), keeps the experts of
       every trunk block in host RAM and gives the VRAM that is left to the cache (`_llama_cache_plan`; `plan["cache"]`). Without a cache, or
       when the dense weights and the context leave it too little to be of use, it keeps the experts of whole layers in host RAM
       (--n-cpu-moe N, the fewest first layers whose real sizes make weights and context fit): the context comes first. If the experts of
@@ -2300,7 +2314,7 @@ def _llama_plan_for(d: dict, memory: dict, costs: dict, kv_bytes: float, flavour
             kv = int(plan["max_context"] * _llama_kv_rows_bytes(d, costs, kv_bytes, flavour, drafter))
             plan["host_context"] = kv * (layers - plan["gpu_layers"]) // layers
         return plan
-    if want and want["engine"] and want["mib"] != 0:  # a cache of 0 asked for is no cache: the whole layers plan below
+    if want and (want["planned"] if want["mib"] is None else want["mib"]):  # a cache of 0 asked for is no cache: the whole layers plan below
         cache = _llama_cache_plan(d, memory, costs, flavour, target, per[ubatch], want)
         if cache:
             return {**plan, "gpu_layers": None, "cpu_moe_layers": cache["n_cpu_moe"], "host": memory["ram_tables"] + cache["host"], "max_context": target,
@@ -2414,6 +2428,8 @@ def _llama_cache_warnings(plan: dict, flavour: str, d: dict) -> list:
              "prompt_cache_mib": ram["prompt_cache_mib"]}
     if cache["mode"] == LOAD_NONE:
         mode = "pinned (-lm none)"
+    elif not cache["planned"]:
+        mode = "mapped (-lm mmap)"
     elif ram["asked"]:
         mode = "mapped (-lm mmap, as asked)"
     else:
@@ -2429,7 +2445,10 @@ def _llama_cache_warnings(plan: dict, flavour: str, d: dict) -> list:
                       t["usable"] / GIB, t["on_card"] / GIB, t["context"] / GIB, t["margin"] / GIB, t["state"] / MIB, t["extra"] / MIB,
                       "; the CPU computes %g of the misses on %d threads" % (cache["cpu_share"], cache["threads"]) if cache["cpu_share"] else "",
                       mode, "; %s also keeps experts in the part of its compute buffers that only large ubatches use, which adds cached "
-                      "experts and no VRAM here" % flavour if hip else ""), **terms)]
+                      "experts and no VRAM here" % flavour if hip and cache["planned"] else ""), **terms)]
+    if not cache["planned"]:
+        out.append(warning("expert_cache_early", "the cache of this build is an early one, which the matrix never plans by itself and this start asked for: the map of its slots is looked up on the host, and "
+                           "while it is on the experts of a prompt are not read from the file while the card computes (llama.cpp patch 0051 is for a start without a cache)", **terms))
     if cache["tight"]:
         out.append(warning("expert_cache_tight", "the cache asked for (%d MiB) is %d MiB over what the plan leaves with its %d MiB margin: %s"
                            % (cache["mib"], cache["mib"] - cache["free"] // MIB, t["margin"] // MIB,
@@ -2440,16 +2459,16 @@ def _llama_cache_warnings(plan: dict, flavour: str, d: dict) -> list:
                            "each at most %d MiB): the start fails with 'Requested buffer size exceeds device buffer size limit'"
                            % (cache["mib"], cache["buffer_cap_mib"], cache["buffer_limit_mib"]), **terms))
     if not hip:
-        out.append(warning("expert_cache_not_measured", "the expert cache was started and measured on llama-next-hip only; on Vulkan a 9,000 MiB cache did not "
+        out.append(warning("expert_cache_not_measured", "no series has judged the expert cache on Vulkan, and what the plan counts was measured on llama-next-hip only; on Vulkan a 9,000 MiB cache did not "
                            "start (its banks of 4,500 MiB are over a Vulkan buffer's 4,096 MiB), a 7,000 MiB one did, and it has no lookup within the graph and "
                            "lends no compute buffer", **terms))
     return out
 
 
-def _llama_row(gates: list, warnings: list, config: dict, ready: bool, engine_vram=None) -> dict:
-    """A llama.cpp engine's row: `_row` with no estimate of its speed, and the key that only these rows have, `engine_vram` (`_llama_engine_vram`, with `peak_bytes`; None when the first gate says that the
-    engine does not run the model, and where that function gives none: a row refused by another gate has its figure)."""
-    return {**_row(gates, warnings, config, None, ready, None), "engine_vram": engine_vram}
+def _llama_row(gates: list, warnings: list, config: dict, ready: bool, engine_vram=None, cache_room=None) -> dict:
+    """A llama.cpp engine's row: `_row` with no estimate of its speed, and the two keys that only these rows have: `engine_vram` (`_llama_engine_vram`, with `peak_bytes`; None when the first gate says that the
+    engine does not run the model, and where that function gives none: a row refused by another gate has its figure) and `cache_room_mib` (`_llama_cache_room`)."""
+    return {**_row(gates, warnings, config, None, ready, None), "engine_vram": engine_vram, "cache_room_mib": cache_room}
 
 
 def evaluate_llama(flavour: str, d: dict, ctx: Context) -> dict:
@@ -2465,7 +2484,8 @@ def evaluate_llama(flavour: str, d: dict, ctx: Context) -> dict:
     prompt_mib = int(c["llama_prompt_cache_mib"]) if asked_prompt is None else int(asked_prompt)  # the pinned plan below sizes it to the RAM
     kv_bytes = _llama_kv_bytes(ctx, flavour)
     requested = ctx.options.get("max_context")
-    plan = _llama_plan(d, memory, c, kv_bytes, flavour, requested, _llama_cache_want(flavour, ctx))
+    want = _llama_cache_want(flavour, ctx)
+    plan = _llama_plan(d, memory, c, kv_bytes, flavour, requested, want)
     cache = plan.get("cache")
     held = cache["ram"] if cache else None
     if not cache and ctx.options.get("llama_load_mode") == LOAD_NONE and plan["host"] and plan["dense_fits"]:  # asked for with no cache: the same memory, whichever weights are in it
@@ -2582,7 +2602,7 @@ def evaluate_llama(flavour: str, d: dict, ctx: Context) -> dict:
     if held:  # what a request adds to it out of the runtime reserve, where that was measured; the figures of real starts (`_llama_measured`) have it in them
         adds = c["llama_vulkan_peak_mib"] + (scratch["mib"] if scratch else 0) if flavour == "llama-vulkan" and held["from"] == "formula" else 0
         held["peak_bytes"] = adds * MIB
-    return _llama_row(gates, warnings, config, built, held)
+    return _llama_row(gates, warnings, config, built, held, _llama_cache_room(d, memory, c, flavour, plan, want))
 
 
 # ---------------------------------------------------------------- image and video models (ComfyUI, stable-diffusion.cpp)

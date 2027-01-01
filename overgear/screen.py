@@ -118,7 +118,7 @@ def _chosen(catalog: list, ids: list | None, engine: str, option: str = "--knobs
 def base_row(config: dict, base: arms.ArmSpec, root: str) -> dict:
     """The row the knobs are judged on: what the base arm starts with (the matrix's row for its context and drafter, its options on top,
     as `arms._choose` makes it), `kv_type`, the K/V type of its target (`arms.kv_type_of`: what `knobs.arm_specs` and `cookbook.base_facts` read), and on a llama.cpp engine `kv_f16_only`, whether the
-    model can have no other than f16 (the predicate of that name), and `measured_steps`, the larger steps for a prompt that `overgear steps` measured for such a start (`matrix.llama_steps`). The base is checked first (`phases.check_arms`), so what the memory left now says against it is not refused here."""
+    model can have no other than f16 (the predicate of that name), `measured_steps`, the larger steps for a prompt that `overgear steps` measured for such a start (`matrix.llama_steps`), and `cache_room_mib`, the expert cache that fits where the row keeps whole layers on the card (`matrix._llama_cache_room`). The base is checked first (`phases.check_arms`), so what the memory left now says against it is not refused here."""
     reading = hardware.probe(root, rocm_path=config["rocm_path"])
     try:
         app = arms.arm_app(config, base)
@@ -130,6 +130,7 @@ def base_row(config: dict, base: arms.ArmSpec, root: str) -> dict:
     effective["kv_type"] = arms.kv_type_of(adapter, entry["descriptor"])
     if logs.family(base.engine) == "llama":
         effective["kv_f16_only"] = llama.kv_f16_only(entry["descriptor"]) is not None
+        effective["cache_room_mib"] = row["cache_room_mib"]
         effective["measured_steps"] = matrix.llama_steps(app.registry.steps(base.model_id).get(base.engine), adapter.kv_bytes_for(entry["descriptor"]), effective)
     return effective
 
@@ -269,7 +270,7 @@ def _by_recipe(campaign: Campaign, config: dict, base: arms.ArmSpec, row: dict, 
     extra = cookbook.beyond_plain(base)
     layers = intake["model"].get("layers") if isinstance(intake.get("model"), dict) else None
     key, advice = cookbook_advice.ask(intake, base.engine, trees.REPO_ROOT, cookbook.traits_of(campaign, config["data_dir"]), workloads, None if extra else (lambda: _base_facts(campaign, config, base, row, root, layers)),
-                                      cookbook.catalog_changes(base.engine), cookbook.catalog_at_fill(base.engine), cookbook.catalog_by_ram(base.engine))
+                                      cookbook.catalog_changes(base.engine), cookbook.catalog_at_fill(base.engine), cookbook.catalog_by_ram(base.engine), config)
     if advice is None:
         return accepted, [], [], None, None
     name = recipe_name(key)

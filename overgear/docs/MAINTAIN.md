@@ -140,7 +140,8 @@ Tests: `test_workloads`, `test_arms`, `test_series`, `test_stats`, `test_docs`.
 
 ## Add a lesson or a pitfall
 
-- **What a campaign measured** is a recipe, and a command writes it: `scripts/overgear cookbook learn <slug>`. Never edit `overgear/recipes/*.json`.
+- **What a campaign measured** is a recipe, and a command writes it: `scripts/overgear cookbook learn <slug>`, and `cookbook single` for runs
+  by hand. Never edit `overgear/recipes/*.json`.
 - **A clue that is closed** leaves its lesson by itself (`scripts/overgear clues close <id>`, in `overgear/clues/lessons.json`).
 - **A mistake that cost a measurement** is an entry of `pitfalls/`: a `##` heading in the words of the symptom, then **Symptom.**, **Date.** and
   **Guard.**, the function that prevents it now. Write the guard first: an entry without one asks a reader to remember. Then its line in

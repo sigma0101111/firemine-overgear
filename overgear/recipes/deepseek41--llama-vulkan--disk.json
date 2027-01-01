@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "key": {
     "arch": "deepseek41",
     "engine": "llama-vulkan",
@@ -246,7 +246,114 @@
           "outcome": "faster"
         }
       ],
-      "tried": [],
+      "tried": [
+        {
+          "cure": "spec=2 (one of 2 parts that changed together in the exploration dsp2: nothing tells the parts apart)",
+          "key": "arm spec",
+          "with": [
+            "arm -lv"
+          ],
+          "says": "unclear",
+          "change_pct": {
+            "u2": -4.41,
+            "u5": 20.52
+          },
+          "source": "dsp2",
+          "at": "2027-01-01T02:49:51+01:00"
+        },
+        {
+          "cure": "-lv 4 (one of 2 parts that changed together in the exploration dsp2: nothing tells the parts apart)",
+          "key": "arm -lv",
+          "with": [
+            "arm spec"
+          ],
+          "says": "unclear",
+          "change_pct": {
+            "u2": -4.41,
+            "u5": 20.52
+          },
+          "source": "dsp2",
+          "at": "2027-01-01T02:49:51+01:00"
+        }
+      ],
+      "closed_under": [
+        {
+          "levers": [
+            "arm spec",
+            "arm -lv"
+          ],
+          "disk_gb_s": 6.6,
+          "ram_free_gib": 55,
+          "card_taken_mib": 426,
+          "copy_queue": "universal",
+          "build": {
+            "pin": "1579b02545274244eb159d204218d8dfab37baf0",
+            "patches": "076ca759354eca35999544e4cdb9210d50eff56b5327befb9c992d83690c0f55"
+          }
+        }
+      ],
+      "singles": [
+        {
+          "what": "--n-cpu-moe 36 against --n-cpu-moe 99 --moe-cache-mib 12000 --moe-cache-cpu-share 0.9 (build-wt3)",
+          "key": "arm moe_cache_mib moe_cache_cpu_share",
+          "figures": {
+            "without": 113.3,
+            "with": 94.1
+          },
+          "unit": "ms a token, the mean of four requests",
+          "source": "deepseek41-2026-12-15/quick: wt3, cache-90",
+          "at": "2026-12-28T21:34:07+01:00",
+          "under": {
+            "disk": "BIWIN M560 2TB",
+            "copy_queue": "compute"
+          }
+        },
+        {
+          "what": "--n-cpu-moe 36 against --n-cpu-moe 99 --moe-cache-mib 12000 --moe-cache-cpu-share 0.9 (build-wt3b)",
+          "key": "arm moe_cache_mib moe_cache_cpu_share",
+          "figures": {
+            "without": 103.0,
+            "with": 99.9
+          },
+          "unit": "ms a token, the mean of four requests",
+          "source": "deepseek41-2026-12-15/quick: b-same, b-cache90",
+          "at": "2026-12-28T21:41:55+01:00",
+          "under": {
+            "disk": "BIWIN M560 2TB",
+            "copy_queue": "compute"
+          }
+        },
+        {
+          "what": "--n-cpu-moe 36 against --n-cpu-moe 99 --moe-cache-mib 12000 --moe-cache-cpu-share 0.9 (build-wt4, LLAMA_UBATCH_SHORT=2048:131072 in both)",
+          "key": "arm moe_cache_mib moe_cache_cpu_share",
+          "figures": {
+            "without": 152.1,
+            "with": 146.5
+          },
+          "unit": "ms a token, the mean of four requests",
+          "source": "deepseek41-2026-12-15/quick: d-s2048, d-cache90-s2048",
+          "at": "2026-12-28T21:59:33+01:00",
+          "under": {
+            "disk": "BIWIN M560 2TB",
+            "copy_queue": "compute"
+          }
+        },
+        {
+          "what": "--n-cpu-moe 36 against --n-cpu-moe 99 --moe-cache-mib 12000 --moe-cache-cpu-share 0.9 (build-wt4, made again, LLAMA_UBATCH_SHORT=2048:131072 in both)",
+          "key": "arm moe_cache_mib moe_cache_cpu_share",
+          "figures": {
+            "without": 158.7,
+            "with": 137.6
+          },
+          "unit": "ms a token, the mean of four requests",
+          "source": "deepseek41-2026-12-15/quick: e-s2048, e-cache90-s2048",
+          "at": "2026-12-28T22:14:05+01:00",
+          "under": {
+            "disk": "BIWIN M560 2TB",
+            "copy_queue": "compute"
+          }
+        }
+      ],
       "baseline": {
         "llama-vulkan": {
           "u2": 3.96,
@@ -262,7 +369,8 @@
       },
       "phase_minutes": {
         "baseline": 81.0,
-        "confirm": 603.0
+        "confirm": 890.5,
+        "by hand": 34.4
       }
     }
   ]
