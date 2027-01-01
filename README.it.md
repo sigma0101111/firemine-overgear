@@ -253,6 +253,8 @@ Un'immagine 1280x704 con FLUX.2 klein 4B richiede 3,3 s, una clip di 5 secondi c
 
 ## Licenza e ringraziamenti
 
+Fatto da [sigma0101111](https://github.com/sigma0101111) con Claude, un agente di programmazione che ha scritto gran parte del codice.
+
 Copyright (c) 2026 sigma0101111. Il codice di firemine e overgear è **leggibile da tutti, ma non è "open source"**.
 
 | Vuoi | Puoi? |

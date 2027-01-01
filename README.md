@@ -253,6 +253,8 @@ A picture of 1280x704 with FLUX.2 klein 4B takes 3.3 s, and a clip of 5 seconds 
 
 ## Licence and credits
 
+Made by [sigma0101111](https://github.com/sigma0101111) with Claude, an AI coding agent that wrote much of the code.
+
 Copyright (c) 2026 sigma0101111. firemine and overgear are **source available, not open source**.
 
 | You want to | May you? |
