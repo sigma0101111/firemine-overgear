@@ -1690,7 +1690,7 @@ def _vmstat(root: str) -> dict | None:
 
 # The llama-server flags of a launch that asked for a drafter: a speculative type, or a drafter's own model file.
 _DRAFT_MODEL_FLAGS = ("-md", "--model-draft")
-_DRAFTER_FLAGS = ("--spec-type",) + _DRAFT_MODEL_FLAGS
+DRAFTER_FLAGS = ("--spec-type",) + _DRAFT_MODEL_FLAGS
 
 
 def _warm_files(entry: dict, argv: list) -> list:
@@ -1713,7 +1713,7 @@ def _drafter_active(engine: str, argv: list, requests: list, log_text: str) -> b
         return False if loaded and counts and all(count == 0 for count in counts) else loaded
     if any((count or 0) > 0 for count in counts):
         return True
-    return False if timed and _flag_values(argv, _DRAFTER_FLAGS) else None
+    return False if timed and _flag_values(argv, DRAFTER_FLAGS) else None
 
 
 def _gpu_clients(root: str, pgid: int) -> dict | None:

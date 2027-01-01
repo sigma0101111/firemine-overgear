@@ -980,6 +980,12 @@ def _start_of(record: dict) -> dict:
             "tokens in a micro-batch": int(changes.start_flags(record["argv"]).get("-ub", 512))}
 
 
+def _drafter_of(record: dict) -> tuple:
+    """What the arm drafted with, by its command line: two starts with another drafter need another room, whoever held the card. A launcher that learns to draft by itself changes it for the same plan."""
+    flags = changes.start_flags(record["argv"])
+    return tuple(flags.get(flag) for flag in arms.DRAFTER_FLAGS)
+
+
 def _worse_start(record: dict, other: dict) -> str | None:
     """How the start of the arm is worse than that of `other`, in words; None when it is not, and when each is worse in something."""
     here, there = _start_of(record), _start_of(other)
@@ -989,17 +995,18 @@ def _worse_start(record: dict, other: dict) -> str | None:
 
 
 def card_held(campaign: Campaign) -> list:
-    """`card-held` when other programs held more of the card before an arm's engine started (`vram_before` of `arm.json`) and the start was worse for it: beside an arm of the same model file that asked for the same start, in
-    any campaign, with over `HELD_MORE_BYTES` less of the card held, the launcher put less on the card or took a smaller micro-batch (`_worse_start`), or refused the start. What others held says nothing by itself: 564 MiB before 20
-    arms of Muse Glimmer changed no start, and 728 MiB before 36 of Qwen4 put the experts of five layers in the RAM. The key is the program that held the most before the newest such arm (`card_holders`), `unknown` when it does not
-    say. The evidence is the `COUNTER_ARMS` newest of them, and the arm that the newest is compared with. What a Strata engine did with less room is not seen (`_start_of`)."""
+    """`card-held` when other programs held more of the card before an arm's engine started (`vram_before` of `arm.json`) and the start was worse for it: beside an arm of the same model file that asked for the same start, in any
+    campaign, with the same drafter and over `HELD_MORE_BYTES` less of the card held, the launcher put less on the card or took a smaller micro-batch (`_worse_start`), or refused the start. What others held says nothing by itself:
+    564 MiB before 20 arms of Muse Glimmer changed no start, and 728 MiB before 36 of Qwen4 put the experts of five layers in the RAM. The key is the program that held the most before the newest such arm (`card_holders`), `unknown`
+    when it does not say. The evidence is the `COUNTER_ARMS` newest of them, and the arm that the newest is compared with. What a Strata engine did with less room is not seen (`_start_of`)."""
     arms_ = [(owner, name, record, _asked(owner, name, record)) for owner, name, record in _of_the_file(campaign) if _is_int(record.get("vram_before"))]
     worse = []
     for owner, name, record, asked in arms_:
         refused = str(record.get("failed") or "").startswith(arms.REFUSED_PREFIX) and not arms.not_run(record.get("failed"))
         if owner is not campaign or asked is None or not (refused or record.get("argv")):
             continue
-        freer = [arm for arm in arms_ if arm[3] == asked and arm[2].get("argv") and record["vram_before"] - arm[2]["vram_before"] > HELD_MORE_BYTES]
+        freer = [arm for arm in arms_ if arm[3] == asked and arm[2].get("argv") and record["vram_before"] - arm[2]["vram_before"] > HELD_MORE_BYTES
+                 and (refused or _drafter_of(arm[2]) == _drafter_of(record))]
         for other in sorted(freer, key=lambda arm: arm[2]["vram_before"]):
             how = "it was refused" if refused else _worse_start(record, other[2])
             if how:

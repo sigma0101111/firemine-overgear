@@ -1301,6 +1301,18 @@ class CardHeldTest(StartsBase):
         self.add_start("s1/empty", "-ngl", "30", planned={"config_patch": {}, "extra_argv": [], "env": None}, vram_before=1058 << 20)  # no patch is no patch, however it is written
         self.assertEqual(self.keys(clues.card_held(self.campaign)), [("card-held", "unknown")])
 
+    def test_a_start_with_another_drafter_is_another_start(self):
+        """DeepSeek-V4.1-Flash, 2027-01-01: the launcher drafts by itself since a day, and the drafter's room puts the experts of one layer more in the RAM. Six arms were a clue beside one of two weeks before, which had no drafter."""
+        self.write_intake()
+        self.add_start("s1/a", "--n-cpu-moe", "36", vram_before=26 << 20)
+        drafts = ("--spec-type", "draft-dspark", "-md", "/models/drafter.gguf")
+        self.add_start("s1/drafts", "--n-cpu-moe", "37", *drafts, vram_before=1058 << 20)
+        self.assertEqual(clues.card_held(self.campaign), [])
+        self.add_start("s1/refused", vram_before=1058 << 20, failed=arms.REFUSED_PREFIX + "it does not fit")  # no command line says what it would have drafted with
+        self.assertIn("before s1/a, which asked for the same start: it was refused (1 arm so)", clues.card_held(self.campaign)[0]["says"])
+        self.add_start("s1/fuller", "--n-cpu-moe", "38", *drafts, vram_before=2058 << 20, started=LATE)
+        self.assertIn("before s1/drafts, which asked for the same start: 38 layers with their experts in RAM and not 37 (2 arms so)", clues.card_held(self.campaign)[0]["says"])
+
     def test_an_arm_of_another_campaign_of_the_same_file(self):
         self.write_intake()
         self.add_start("s1/late", "-ngl", "30", vram_before=779 << 20)

@@ -1265,6 +1265,192 @@
         "at": "2026-12-31T07:48:29+01:00",
         "batch": "b22"
       }
+    },
+    {
+      "id": "card-held-938f42",
+      "kind": "card-held",
+      "key": "cosmic-comp",
+      "says": "0.45 GiB of the card were in use before s5/dspark2 started, and 0.03 GiB before baseline/llama-vulkan, which asked for the same start: 37 layers with their experts in RAM and not 36 (6 arms so). The most is held by cosmic-comp 266 MiB, code 144 MiB, alacritty 35 MiB. The two speeds are of two starts",
+      "italian": "Prima di 6 prove di DeepSeek-V4.1-Flash-1214 altri programmi occupavano 0,45 GiB della scheda video, e il modello è partito peggio di quando ne occupavano 0,03 GiB: il più grande è cosmic-comp. Va più piano solo per questo. Chi guida la campagna guarda chi occupa la scheda; se è il desktop, va spostato sull'altra.",
+      "status": "closed",
+      "first_seen": {
+        "campaign": "muse-glimmer-1-5-q4-k-m-1m",
+        "at": "2026-12-29T11:46:50+01:00"
+      },
+      "seen": {
+        "muse-glimmer-1-5-q4-k-m-1m": "2026-12-30T11:30:06+01:00",
+        "huihui-qwen3-5-4b-abliterated-q8-0": "2026-12-30T08:30:16+01:00",
+        "nemochonk-nano-95b-a7b-heretic-mxfp4-moe": "2026-12-30T07:05:41+01:00",
+        "ds41-iq1s": "2027-01-01T08:29:51+01:00"
+      },
+      "not_raised": {},
+      "evidence": [
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/prefix1/arms/ncseven2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 387076096
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/prefix1/arms/nceight2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 380325888
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/prefix1/arms/nceight1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 395984896
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/prefix1/arms/ncseven1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 389505024
+          }
+        },
+        {
+          "file": "nemochonk-nano-95b-a7b-heretic-mxfp4-moe/series/baseline/arms/strata-nemochonk/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 27947008
+          }
+        },
+        {
+          "file": "huihui-qwen3-5-4b-abliterated-q8-0/series/again-improve-r1-best/arms/start2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 447127552
+          }
+        },
+        {
+          "file": "huihui-qwen3-5-4b-abliterated-q8-0/series/again-improve-r1-best/arms/improve-r1-best2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 453595136
+          }
+        },
+        {
+          "file": "huihui-qwen3-5-4b-abliterated-q8-0/series/again-improve-r1-best/arms/improve-r1-best1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 454336512
+          }
+        },
+        {
+          "file": "huihui-qwen3-5-4b-abliterated-q8-0/series/again-improve-r1-best/arms/start1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 454332416
+          }
+        },
+        {
+          "file": "huihui-qwen3-5-4b-abliterated-q8-0/series/baseline/arms/llama-vulkan/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 27947008
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/pair53/arms/base2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 475394048
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/pair53/arms/pair2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 465780736
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/pair53/arms/pair1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 474824704
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/pair53/arms/base1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 483885056
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/speed-c49/arms/old1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 472948736
+          }
+        },
+        {
+          "file": "muse-glimmer-1-5-q4-k-m-1m/series/mvsteps-with-0046/arms/installed1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 28037120
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s5/arms/dspark2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 484581376,
+            "start": "37 layers with their experts in RAM and not 36"
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s5/arms/dspark1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 478990336,
+            "start": "37 layers with their experts in RAM and not 36"
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s4/arms/dspark2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 442908672,
+            "start": "37 layers with their experts in RAM and not 36"
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s4/arms/dspark1/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 447107072,
+            "start": "37 layers with their experts in RAM and not 36"
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/s3/arms/pinned2/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 1109676032,
+            "start": "37 layers with their experts in RAM and not 36"
+          }
+        },
+        {
+          "file": "ds41-iq1s/series/baseline/arms/llama-vulkan/arm.json",
+          "where": "vram_before",
+          "numbers": {
+            "vram_before_bytes": 27947008
+          }
+        }
+      ],
+      "closed": {
+        "commit": "6f107b98e6657d53fba3432764514ffb97d76470",
+        "at": "2027-01-01T08:55:43+01:00",
+        "reason": null
+      },
+      "reopened": null
     }
   ]
 }
