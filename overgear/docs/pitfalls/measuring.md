@@ -143,3 +143,13 @@
 - **Date.** 2026-12-30
 - **Guard.** `overgear.shaderbench` and `overgear.attentionbench` set the variable to each build's own directory. Two builds that are equal where one
   was faster an hour before have run the same code: look with `LD_DEBUG=libs` before anything else.
+
+## The replay of a trace promised a gain, and the engine did not give it
+
+- **Symptom.** A rule that skips useless calls of a drafter was replayed on a trace of 2,500 steps, with one half of the texts kept aside: +1 to
+  +2 % in prose. In the engine the same texts ran at 12.00 tok/s with the rule and at 12.08 without it.
+- **Date.** 2027-01-01
+- **Guard.** `overgear.stats.verdict` alone calls a change faster, on the arms of a series. A replay gives each kind of step one mean cost, and
+  what it compares is smaller than what that leaves out: it says which rule to try first. The one run of each build that followed was no better: it read
+  +3 % for a patch in a model whose series then showed nothing. The times of the same trace did show a cost that was worth a patch: a graph built again at
+  each step.

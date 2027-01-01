@@ -40,6 +40,7 @@ has the symptom, the date, and the guard that prevents it now (the function that
 - [Every version of a patch read at one speed: the script had lost a variable](pitfalls/measuring.md#every-version-of-a-patch-read-at-one-speed-the-script-had-lost-a-variable)
 - [One run of each build, in order, read five shapes 12 to 14 % slower that were not](pitfalls/measuring.md#one-run-of-each-build-in-order-read-five-shapes-12-to-14--slower-that-were-not)
 - [Both builds ran the same libraries, and the bench said that they were equal](pitfalls/measuring.md#both-builds-ran-the-same-libraries-and-the-bench-said-that-they-were-equal)
+- [The replay of a trace promised a gain, and the engine did not give it](pitfalls/measuring.md#the-replay-of-a-trace-promised-a-gain-and-the-engine-did-not-give-it)
 
 ## The options of an engine
 

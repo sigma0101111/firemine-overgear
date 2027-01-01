@@ -77,6 +77,8 @@ For Mistral 5 Nano's engine see [amd-rdna3.md](amd-rdna3.md#nano-faster-with-exp
 | Fused GPU steps (patches 0002 to 0034) | on | 35B 280.5 to 298.3 tok/s; Qwen4 189.7 to 211.5-212.9. Exact on Vulkan |
 | **A DFlash2 drafter** | with the drafter's file | Muse Glimmer 1.5: 5 drafts beat 3 by 11.4 % on code. Qwen4: code +37.0 %, Italian -25.6 %, so there it is opt-in |
 | Integer kernels, one read for each weight, K/V decoded once (patches 0039 to 0041, 0043 to 0045, 0053, 0054) | on | Muse Glimmer 1.5: [five series](amd-rdna3.md#llamacpp-patches-0043-to-0045-steps-with-drafts-on-the-rx-7900-xtx-2026-12-22). Rounding |
+| **The graphs of small steps stay built** (patch 0055) | on, for steps of at most 16 tokens | Muse Glimmer 1.5 with 5 drafts: prose +3.0 %, code +3.1 % ([record](amd-rdna3.md#llamacpp-patch-0055-the-graphs-of-the-last-small-steps-stay-built-2027-01-01)). Exact |
+| **A DSpark drafter** for a model with no MTP head | with the drafter's file | DeepSeek-V4.1-Flash: code +36.8 %, a long conversation +29.9 %, prose -4.6 % ([two series](amd-rdna3.md#the-dspark-drafter-of-deepseek-v41-flash-2026-12-31-and-2027-01-01)) |
 | **Read-ahead of experts on the disk** (0037, 0038, 0047 to 0052) | on where experts do not fit in the RAM | DeepSeek-V4.1-Flash: decode +44 %, a session 2.5 times as fast |
 | Longer steps for a prompt (`short_ubatch`) | when `overgear steps` has measured that they fit | reading +5.4 to +6.7 % on Muse Glimmer 1.5 |
 

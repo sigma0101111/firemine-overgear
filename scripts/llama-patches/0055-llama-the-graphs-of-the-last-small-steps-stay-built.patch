@@ -1,0 +1,392 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 05:21:40 +0100
+Subject: [PATCH] llama: the graphs of the last small steps stay built
+
+A context holds one graph, which is used again only by a step of the same shape. With a drafter the number of tokens changes from one
+step to the next, and each change builds the graph, splits it between the backends and places it again: 6.0 ms for the 5,339 nodes of
+DeepSeek-V4.1-Flash (0.8 to build, 5.3 to split and place), in 60 % of the steps of a prose answer, beside a step of 84 ms. A drafter
+that runs its injection and its block in one context rebuilds at every call (0.6 ms).
+
+The last 8 graphs of at most 16 tokens stay built, each with a scheduler of its own; a step that one of them serves (the same test as
+before, llm_graph_result::can_reuse) runs it as it is, another takes the place of the least recently used. LLAMA_GRAPH_SLOTS=<n> sets
+their number, 0 turns them off.
+
+- Only one graph runs at a time, so a slot places its tensors in the compute buffers that the main scheduler has reserved for the worst
+  case (ggml_backend_sched_set_lender): no memory of the device. A change of graph waits for the one that runs.
+- Whatever reserves again, or moves the buffers of the main scheduler, drops the slots.
+- The graphs and the numbers are the same as without them: the answers are identical.
+- With pipeline parallelism, an eval callback or in training nothing changes.
+---
+ ggml/include/ggml-alloc.h   |   4 ++
+ ggml/include/ggml-backend.h |   3 +
+ ggml/src/ggml-alloc.c       |  36 ++++++++++-
+ ggml/src/ggml-backend.cpp   |   5 ++
+ src/llama-context.cpp       | 118 +++++++++++++++++++++++++++++++++---
+ src/llama-context.h         |  28 +++++++++
+ 6 files changed, 185 insertions(+), 9 deletions(-)
+
+diff --git a/ggml/include/ggml-alloc.h b/ggml/include/ggml-alloc.h
+index 81cce2e..98e8768 100644
+--- a/ggml/include/ggml-alloc.h
++++ b/ggml/include/ggml-alloc.h
+@@ -73,6 +73,10 @@ GGML_API bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph
+ 
+ GGML_API size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_id);
+ 
++// firemine: galloc places its graphs in the buffers of lender where they are large enough, and allocates its own where they are not. For allocators of
++// the same buffer types whose graphs never run at the same time. When lender reallocates its buffers or is freed, what galloc allocated is invalid
++GGML_API void ggml_gallocr_set_lender(ggml_gallocr_t galloc, ggml_gallocr_t lender);
++
+ // Utils
+ // Create a buffer and allocate all the tensors in a ggml_context
+ 
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 4f63999..d6c1e66 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -397,6 +397,9 @@ extern "C" {
+     // Set a callback to be called when the compute buffers of a graph are being reallocated
+     GGML_API void                 ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_backend_sched_realloc_callback callback, void * user_data);
+ 
++    // firemine: the graphs of sched are placed in the compute buffers of lender where they fit, see ggml_gallocr_set_lender()
++    GGML_API void                 ggml_backend_sched_set_lender(ggml_backend_sched_t sched, ggml_backend_sched_t lender);
++
+     //
+     // Meta backend
+     //
+diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
+index 90082d8..2e2a20f 100644
+--- a/ggml/src/ggml-alloc.c
++++ b/ggml/src/ggml-alloc.c
+@@ -491,6 +491,9 @@ struct ggml_gallocr {
+ 
+     struct leaf_alloc * leaf_allocs; // [n_leafs]
+     int n_leafs;
++
++    struct ggml_gallocr * lender; // firemine: see ggml_gallocr_set_lender()
++    bool * borrowed;              // firemine: [n_buffers] the buffer is one of lender
+ };
+ 
+ ggml_gallocr_t ggml_gallocr_new_n(ggml_backend_buffer_type_t * bufts, int n_bufs) {
+@@ -506,6 +509,9 @@ ggml_gallocr_t ggml_gallocr_new_n(ggml_backend_buffer_type_t * bufts, int n_bufs
+     galloc->buf_tallocs = calloc(n_bufs, sizeof(struct ggml_dyn_tallocr *));
+     GGML_ASSERT(galloc->buf_tallocs != NULL);
+ 
++    galloc->borrowed = calloc(n_bufs, sizeof(bool));
++    GGML_ASSERT(galloc->borrowed != NULL);
++
+     for (int i = 0; i < n_bufs; i++) {
+         galloc->bufts[i] = bufts[i];
+         galloc->buffers[i] = NULL;
+@@ -548,7 +554,7 @@ void ggml_gallocr_free(ggml_gallocr_t galloc) {
+                     break;
+                 }
+             }
+-            if (!freed) {
++            if (!freed && !galloc->borrowed[i]) {
+                 ggml_vbuffer_free(galloc->buffers[i]);
+             }
+         }
+@@ -574,9 +580,18 @@ void ggml_gallocr_free(ggml_gallocr_t galloc) {
+     free(galloc->buf_tallocs);
+     free(galloc->node_allocs);
+     free(galloc->leaf_allocs);
++    free(galloc->borrowed);
+     free(galloc);
+ }
+ 
++void ggml_gallocr_set_lender(ggml_gallocr_t galloc, ggml_gallocr_t lender) {
++    GGML_ASSERT(galloc->n_buffers == lender->n_buffers && lender->lender == NULL);
++    for (int i = 0; i < galloc->n_buffers; i++) {
++        GGML_ASSERT(galloc->bufts[i] == lender->bufts[i] && galloc->buffers[i] == NULL);
++    }
++    galloc->lender = lender;
++}
++
+ typedef struct ggml_gallocr * ggml_gallocr_t;
+ 
+ static struct hash_node * ggml_gallocr_hash_get(ggml_gallocr_t galloc, struct ggml_tensor * t) {
+@@ -905,6 +920,7 @@ static bool ggml_gallocr_reserve_n_impl(
+         for (int j = 0; j < i; j++) {
+             if (galloc->buf_tallocs[j] == galloc->buf_tallocs[i]) {
+                 galloc->buffers[i] = galloc->buffers[j];
++                galloc->borrowed[i] = galloc->borrowed[j];
+                 break;
+             }
+         }
+@@ -920,7 +936,25 @@ static bool ggml_gallocr_reserve_n_impl(
+                 realloc = true;
+             }
+         }
++        if (realloc && galloc->lender != NULL && !no_alloc && galloc->lender->buffers[i] != NULL) {
++            bool fits = true;
++            for (int c = 0; c < galloc->buf_tallocs[i]->n_chunks; c++) {
++                fits = fits && ggml_dyn_tallocr_max_size(galloc->buf_tallocs[i], c) <= ggml_vbuffer_chunk_size(galloc->lender->buffers[i], c);
++            }
++            if (fits) {
++                if (!galloc->borrowed[i]) {
++                    ggml_vbuffer_free(galloc->buffers[i]);
++                }
++                galloc->buffers[i]  = galloc->lender->buffers[i];
++                galloc->borrowed[i] = true;
++                realloc = false;
++            }
++        }
+         if (realloc) {
++            if (galloc->borrowed[i]) {
++                galloc->buffers[i]  = NULL;
++                galloc->borrowed[i] = false;
++            }
+ #ifndef NDEBUG
+             {
+                 size_t cur_size = galloc->buffers[i] ? ggml_vbuffer_size(galloc->buffers[i]) : 0;
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 88def15..fffe4b8 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2597,6 +2597,11 @@ void ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_ba
+     sched->callback_realloc_user_data = user_data;
+ }
+ 
++void ggml_backend_sched_set_lender(ggml_backend_sched_t sched, ggml_backend_sched_t lender) {
++    GGML_ASSERT(sched && lender);
++    ggml_gallocr_set_lender(sched->galloc, lender->galloc);
++}
++
+ int ggml_backend_sched_get_n_splits(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
+     return sched->n_splits;
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 22a8a84..e5f9f19 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -485,6 +485,9 @@ llama_context::llama_context(
+         if (graph_reuse_disable) {
+             LLAMA_LOG_WARN("%s: graph reuse disabled\n", __func__);
+         }
++
++        const char * LLAMA_GRAPH_SLOTS = getenv("LLAMA_GRAPH_SLOTS");
++        n_graph_slots = graph_reuse_disable ? 0 : LLAMA_GRAPH_SLOTS ? (uint32_t) std::max(0, std::min(64, atoi(LLAMA_GRAPH_SLOTS))) : n_graph_slots;
+     }
+ 
+     {
+@@ -729,6 +732,8 @@ llama_context::~llama_context() {
+     // wait for any pending asynchronous copies into the output buffers before they are freed
+     synchronize();
+ 
++    graph_slots_clear();
++
+     moe_reader.reset(); // its threads use a backend
+ 
+     // when training, ggml_opt allocates extra buffers through the scheduler, so the sizes no longer match the expectation
+@@ -867,13 +872,89 @@ void llama_context::sched_new(const sched_params & params) {
+         return;
+     }
+ 
+-    sched.reset(ggml_backend_sched_new(
++    sched = sched_make(params);
++
++    sched_params_cur = params;
++}
++
++ggml_backend_sched_ptr llama_context::sched_make(const sched_params & params) {
++    ggml_backend_sched_ptr res(ggml_backend_sched_new(
+             backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), params.max_nodes, params.parallel, params.op_offload));
+ 
+-    ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
+-    ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
++    ggml_backend_sched_set_copy_callback(res.get(), sched_copy_experts, this);
++    ggml_backend_sched_set_realloc_callback(res.get(), sched_graph_realloc, this);
+ 
+-    sched_params_cur = params;
++    return res;
++}
++
++void llama_context::graph_slot_switch(graph_slot * slot) {
++    if (slot == graph_slot_cur) {
++        return;
++    }
++
++    // the next graph writes where the last one may still be running
++    ggml_backend_sched_synchronize(sched.get());
++
++    if (graph_slot_cur) {
++        graph_slot_cur->sched = std::move(sched);
++        sched = std::move(sched_main);
++    }
++    if (slot) {
++        sched_main = std::move(sched);
++        sched = std::move(slot->sched);
++    }
++    graph_slot_cur = slot;
++}
++
++void llama_context::graph_slots_clear() {
++    graph_slot_switch(nullptr);
++    graph_slots.clear();
++    graph_slots_stale = false;
++}
++
++llama_context::graph_slot * llama_context::graph_slot_use(
++        const llama_ubatch & ubatch, llm_graph_type gtype, const llama_memory_context_i * mctx, bool & can_reuse) {
++    can_reuse = false;
++
++    if (graph_slots_stale) {
++        graph_slots_clear();
++    }
++
++    if (n_graph_slots == 0 || ubatch.n_tokens > graph_slot_tokens || cparams.pipeline_parallel || cparams.cb_eval || opt_ctx) {
++        graph_slot_switch(nullptr);
++        return nullptr;
++    }
++
++    graph_slot * slot = nullptr;
++    for (auto & cur : graph_slots) {
++        if (cur->active && cur->res->can_reuse(graph_params(cur->res.get(), ubatch, mctx, gtype))) {
++            slot = cur.get();
++            can_reuse = true;
++            break;
++        }
++    }
++
++    if (!slot && graph_slots.size() < n_graph_slots) {
++        auto cur = std::make_unique<graph_slot>();
++        cur->sched = sched_make(sched_params_cur);
++        ggml_backend_sched_set_lender(cur->sched.get(), graph_slot_cur ? sched_main.get() : sched.get());
++        cur->res = std::make_unique<llm_graph_result>(sched_params_cur.max_nodes);
++        slot = cur.get();
++        graph_slots.push_back(std::move(cur));
++    }
++
++    if (!slot) {
++        for (auto & cur : graph_slots) {
++            if (!slot || cur->tick < slot->tick) {
++                slot = cur.get();
++            }
++        }
++    }
++
++    slot->tick = ++graph_slot_tick;
++    graph_slot_switch(slot);
++
++    return slot;
+ }
+ 
+ void llama_context::sched_reserve() {
+@@ -887,6 +968,8 @@ void llama_context::sched_reserve() {
+ 
+     synchronize();
+ 
++    graph_slots_clear();
++
+     const int64_t t_start_us = ggml_time_us();
+ 
+     const uint32_t n_seqs = cparams.n_seq_max;
+@@ -1170,6 +1253,9 @@ bool llama_context::memory_update(bool optimize) {
+                 }
+         }
+ 
++        // the memory module may compute with the scheduler
++        graph_slots_clear();
++
+         // reset the previous graph results to make sure that they won't be reused
+         // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
+         for (auto & res : gf_res_prev) {
+@@ -1960,19 +2046,26 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+         return nullptr;
+     }
+ 
+-    auto * res = get_gf_res_prev();
++    bool slot_can_reuse = false;
++    auto * slot = graph_slot_use(ubatch, gtype, mctx, slot_can_reuse);
++
++    auto * res = slot ? slot->res.get() : get_gf_res_prev();
+     auto * gf  = res->get_gf();
+ 
+     // the new graph parameters
+     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
+     const auto gparams = graph_params(res, ubatch, mctx, gtype);
+ 
+-    if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
++    if (slot ? slot_can_reuse : (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams))) {
+         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
+ 
+         n_reused++;
+     } else {
+-        gf_res_prev_active = nullptr;
++        if (slot) {
++            slot->active = false;
++        } else {
++            gf_res_prev_active = nullptr;
++        }
+         res->reset();
+ 
+         ggml_backend_sched_reset(sched.get());
+@@ -1996,7 +2089,11 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+             return nullptr;
+         }
+ 
+-        gf_res_prev_active = res;
++        if (slot) {
++            slot->active = true;
++        } else {
++            gf_res_prev_active = res;
++        }
+     }
+ 
+     // set the input data for the input tensors
+@@ -3264,6 +3361,11 @@ llm_graph_params llama_context::graph_params(
+ }
+ 
+ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph * gf, bool backend_ids_changed, bool graph_size_changed, void * user_data) {
++    if (static_cast<llama_context *>(user_data)->graph_slot_cur) {
++        return; // a slot, whose graph goes into the buffers that are there
++    }
++    static_cast<llama_context *>(user_data)->graph_slots_stale = true;
++
+     // reallocating after the backend assignments changed is expected, trace only the unexpected ones
+     if (backend_ids_changed) {
+         return;
+diff --git a/src/llama-context.h b/src/llama-context.h
+index da8ff7f..7da87ff 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -476,6 +476,34 @@ private:
+ 
+     llm_graph_result * gf_res_prev_active = nullptr;
+ 
++    // firemine: steps of a few tokens whose number changes from one to the next (drafts) would rebuild the graph each time, as a scheduler holds one graph.
++    // The last n_graph_slots graphs of at most graph_slot_tokens tokens stay built, each with a scheduler of its own. Only one graph runs at a time, so the
++    // slots place theirs in the compute buffers of the main scheduler and take no memory of the device. LLAMA_GRAPH_SLOTS=<n> sets their number, 0: off.
++    // sched is always the scheduler of the graph that ran last; the main one is parked in sched_main while it is a slot's
++    struct graph_slot {
++        ggml_backend_sched_ptr sched; // empty while the slot is the current one
++        llm_graph_result_ptr   res;
++        bool                   active = false; // res is the graph that the scheduler holds
++        uint64_t               tick   = 0;     // the last use
++    };
++
++    static constexpr uint32_t graph_slot_tokens = 16;
++
++    uint32_t                                 n_graph_slots     = 8;
++    std::vector<std::unique_ptr<graph_slot>> graph_slots;
++    graph_slot *                             graph_slot_cur    = nullptr; // nullptr: sched is the main scheduler
++    ggml_backend_sched_ptr                   sched_main;
++    bool                                     graph_slots_stale = false;   // the main scheduler reallocated the buffers that the slots use
++    uint64_t                                 graph_slot_tick   = 0;
++
++    ggml_backend_sched_ptr sched_make(const sched_params & params);
++
++    void graph_slot_switch(graph_slot * slot);
++    void graph_slots_clear();
++
++    // the slot for a step, made the current one; can_reuse: its graph serves the step as it is. nullptr: the step is for the main scheduler
++    graph_slot * graph_slot_use(const llama_ubatch & ubatch, llm_graph_type gtype, const llama_memory_context_i * mctx, bool & can_reuse);
++
+     // host buffer for the model output (logits and embeddings)
+     ggml_backend_buffer_ptr buf_output;
+ 
+-- 
+2.56.0
+

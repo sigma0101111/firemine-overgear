@@ -506,6 +506,7 @@ where each change is one commit. overgear edits this table when it moves the pin
 | 0052 | Vulkan: an allocation in the 200 ms after a free waits until the driver reports the memory free, so it does not land in system memory |
 | 0053 | Vulkan, RDNA3: products of Q4_K and Q6_K with 1 to 8 columns read each weight once |
 | 0054 | Vulkan, RDNA3: in a step with drafts one workgroup takes two tokens, so each cell of K and V is decoded once for both |
+| 0055 | llama, ggml (2027-01-01): the last 8 graphs of at most 16 tokens stay built, each with a scheduler of its own. A context held one graph, and a step with another number of tokens than the last one built it, split it between the backends and placed it again: with drafts that is most steps, 6.0 ms each for the 5,339 nodes of DeepSeek-V4.1-Flash and about 1 ms for Muse-Glimmer-1.5. Only one graph runs at a time, so the kept ones use the compute buffers that the context has reserved already: no memory of the card. The answers are the same to the last token. `LLAMA_GRAPH_SLOTS=<n>` sets how many are kept, 0 none. Measured in [amd-rdna3.md](amd-rdna3.md#llamacpp-patch-0055-the-graphs-of-the-last-small-steps-stay-built-2027-01-01) |
 
 What was checked, and what is known to differ:
 
@@ -569,7 +570,19 @@ What the section above says of a drafter file holds for it: how it is [found](#d
   ([Measured steps](#measured-steps)).
 
 Measured on DeepSeek-V4.1-Flash UD-IQ1_S (`deepseek41`, a MoE of which the launcher keeps 36 layers of experts in the RAM and reads the rest from the NVMe disk; no MTP head in the file) with Unsloth's drafter in Q8_0 on the RX 7900 XTX,
-`llama-vulkan` at pin `1579b025` with the patches, `-c 524288`, `--n-cpu-moe 37`, 2026-12-31: **one run of each start**, 3 prompts of each kind, 256 tokens, medians in tok/s. It says which start to measure in a series and is no verdict.
+`llama-vulkan` at pin `1579b025` with the patches, `-c 524288`: two series of overgear, no drafts against 5 drafts with the floor 0.6, old new new old, medians of the arms in tok/s (the whole record is in
+[amd-rdna3.md](amd-rdna3.md#the-dspark-drafter-of-deepseek-v41-flash-2026-12-31-and-2027-01-01)):
+
+| Workload | no drafts | DSpark | verdict |
+|---|---|---|---|
+| prose, unseen (u2) | 12.3, 12.5 | 11.9, 11.8 | slower, -4.6 % |
+| code, unseen (u5) | 12.3, 12.1 | 16.8, 16.6 | faster, +36.8 % |
+| after a prompt of 79,804 tokens (w4) | 9.1, 9.1 | 11.7, 11.9 | faster, +29.9 % |
+| reading that prompt | 78.0, 77.8 | 77.1, 77.4 | no difference measured |
+
+It is on by default all the same, as drafts are on every model here that can have them, and as DFlash 2 is for Inkling-2-Mini with the same exchange. Who wants only prose of it starts it with `spec` 0.
+
+Why 5 drafts and a floor of 0.6: **one run of each start**, 2026-12-31, `--n-cpu-moe 37` with the drafter, 3 prompts of each kind, 256 tokens, medians in tok/s. It said which start to measure in a series and is no verdict.
 
 | Start | Italian prose | code |
 |---|---|---|

@@ -1220,6 +1220,65 @@ At 262,144 tokens, no drafts:
 
 `llama-next` was moved to b13801 and back to b13448 by `scripts/overgear bump`, as a trial of both ways: all checks passed, and no model ran on that engine, so nothing was measured. The pin is b13448.
 
+## llama.cpp patch 0055: the graphs of the last small steps stay built (2027-01-01)
+
+llama.cpp keeps one graph a context and runs it again only when the next step has the same shape. A step with drafts has 1 to 6 tokens, so its graph was built, split between the backends and placed again whenever the number changed
+([multi-engine.md](multi-engine.md#llamacpp-patches)). Build `llama-vulkan` at pin `1579b025`, Mesa 26.2.4 (RADV), kernel 7.2.9, the card's clock limited to 2,500 MHz and the processor's to 4.3 GHz. Both sides ran the same binary, the old one
+with `LLAMA_GRAPH_SLOTS=0`.
+
+**What it cost**, timed inside `llama_context::process_ubatch` for DeepSeek-V4.1-Flash UD-IQ1_S with its DSpark drafter, ten unseen Italian prompts of 256 tokens: 0.8 ms to build the 5,339 nodes and 5.3 ms to split and place them, in 1,108 of 1,856 steps,
+beside 84 ms for a step of one token and 133 ms for one of two; 0.6 ms for the 433 nodes of the drafter, at each of its calls, because its injection and its block alternate. With the patch 72 steps build a graph.
+
+**Muse-Glimmer-1.5-30B-Heretic Q4_K_M**, 1,048,576 tokens, 5 DFlash2 drafts, the adopted start; old new new old; tok/s of the engine's own decode time:
+
+| workload | old | new | change | slowest, old | slowest, new |
+|---|---|---|---|---|---|
+| prose, unseen (u2, 10 requests an arm), median | 79.9, 79.9 | 82.3, 82.2 | +3.0 % | 70.4, 70.4 | 72.6, 72.5 |
+| the same, weighed by tokens | 84.2, 84.1 | 86.8, 86.7 | +3.0 % | | |
+| code, unseen (u5, 10), median | 107.7, 107.6 | 110.9, 111.0 | +3.1 % | 98.2, 98.0 | 101.1, 101.0 |
+| the same, weighed by tokens | 109.8, 109.8 | 113.1, 113.1 | +3.1 % | | |
+
+Each of the 20 requests is faster in both new arms than in both old ones, and the 22 answers of the four arms are identical, with the same drafts kept and refused.
+
+**DeepSeek-V4.1-Flash with its drafter**, 524,288 tokens: no gain established. One run of u2 a side read 11.69 -> 12.08 tok/s, with 11 of 11 answers identical, but the series with the patch found the drafter as far behind the plain start in prose
+as the series without it ([below](#the-dspark-drafter-of-deepseek-v41-flash-2026-12-31-and-2027-01-01)). A part of the 6 ms does not come back: the rows of the 110 GB table of the next tokens are read from the disk while the graph is built, and now
+the step waits for some of them (1.7 -> 2.6 ms a step of one token).
+
+**Checks.** `test-llama-archs` on the card, with the patch on: 164 of 164 architectures. Memory of the card: unchanged, the kept graphs are placed in the buffers of the context.
+
+**Not in llama-next and llama-fm.** Upstream's tag b13448, their base, lets a context place its graphs in the buffers of another by a mechanism of its own (`ggml_backend_sched_new_child`), which a port would use in place of this patch's
+`ggml_backend_sched_set_lender`. No model with drafts runs on either today.
+
+## The DSpark drafter of DeepSeek-V4.1-Flash (2026-12-31 and 2027-01-01)
+
+UD-IQ1_S with Unsloth's drafter in Q8_0 (7.97 GB, its experts in the RAM), `llama-vulkan` at pin `1579b025`, 524,288 tokens, K/V in `q4_0`, 5 drafts with a floor of 0.6. Two series of overgear (`ds41-iq1s`, s4 and s5), each no drafts, drafts, drafts, no
+drafts; s5 ran the build with patch 0055, on both sides. The start without drafts keeps 36 layers of experts in the RAM, the one with them 37. Medians of the arms in tok/s, and the slowest request of each:
+
+| workload | series | no drafts | drafts | change | slowest, no drafts | slowest, drafts | verdict |
+|---|---|---|---|---|---|---|---|
+| prose, unseen (u2, 10 requests an arm) | s4 | 12.3, 12.4 | 11.8, 11.8 | -4.4 % | 10.5, 10.6 | 10.6, 10.9 | slower |
+| | s5 | 12.3, 12.5 | 11.9, 11.8 | -4.6 % | 11.6, 11.8 | 11.0, 11.0 | slower |
+| code, unseen (u5, 10) | s4 | 12.0, 11.9 | 16.5, 16.2 | +37 % | 11.3, 11.2 | 13.3, 13.1 | faster |
+| | s5 | 12.3, 12.1 | 16.8, 16.6 | +36.8 % | 11.6, 11.5 | 13.2, 13.4 | faster |
+| after a prompt of 79,804 tokens (w4, 3) | s4 | 8.9, 9.0 | 11.5, 11.7 | +29 % | 7.8, 7.7 | 7.5, 9.1 | faster |
+| | s5 | 9.1, 9.1 | 11.7, 11.9 | +29.9 % | 7.8, 7.9 | 9.4, 9.0 | faster |
+| reading that prompt (one an arm) | s4 | 77.3, 77.5 | 75.9, 76.9 | | | | no difference measured |
+| | s5 | 78.0, 77.8 | 77.1, 77.4 | -0.8 % | | | no difference measured |
+
+**Prose depends on the request**: of the ten of u2 two or three gain up to 5 % in a series, and the same two lose 9 to 14 % in both. Every request of code gains, 8 to 48 %.
+
+**The decision.** The rule written before the series was to take the drafter only if no workload was slower, and prose is. It is on all the same, for two reasons that are older than the rule: drafts have been on by
+themselves on every model here since 2026-10-10, and Inkling-2-Mini has had them since 2026-11-29 with the same exchange (prose 5 to 7 % slower, code 1.5 times as fast). It costs 0.6 tok/s on prose, and gives 4.5 on code and 2.7 in a long conversation. `spec` 0 starts
+the model without it.
+
+**What was tried for the prose and left out**, each one run of u2 on the traced build, but the last, which was only replayed:
+
+- *Skipping a drafter call that would keep nothing.* 57 % of the calls in prose keep no draft, 16 ms each. How many were empty in a row does not foretell the next one; the confidences that the last block gave to its later tokens do. A rule on them
+  (no call for a token under 0.2) promised +1 to +2 % when it was replayed on a trace and gave 12.00 against 12.08 tok/s in the engine: what it saves in calls it loses in drafts that would have been kept (899 accepted -> 629).
+- *A smaller drafter.* Its experts are MXFP4 already, and a call reads about 850 MB of them from RAM. In Q2_K a call falls from 16.2 to 13.4 ms, in Q3_K to 14.9, but more drafts come out empty or wrong: 11.57 and 11.94 tok/s against 11.88.
+- *No drafts for a while where the last steps with them took longer than plain ones would have.* The best of 120 settings gives back 0.4 points on u2 and 2.3 on four other prompts of prose when it is replayed on the traces, and takes nothing from code. It
+  is too little to cure 4.6 %, and a replay has promised more than the engine gave before, so it was not written.
+
 ## What would make the models faster here
 
 Not measured unless said.
