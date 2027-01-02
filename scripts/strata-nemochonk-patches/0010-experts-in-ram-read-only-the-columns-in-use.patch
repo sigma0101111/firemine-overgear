@@ -1,0 +1,910 @@
+firemine patch 0010 for strata-nemochonk: an expert held in RAM reads only the columns of its second matrix that a token uses
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied after 0001 to 0009 by scripts/build-strata-nemochonk.sh with
+`git apply`; the lines before the first diff are this note, which `git apply` skips. It touches the processor's side of engine/src/nemochonk (nc_cpu_mxfp4.cpp and .hpp, nc_cpu_mxfp4_avx512.cpp), the loader and the
+copies to the card (nc_engine.cu) and one unit test. No option: it works where the processor has AVX-512 with BF16 and the experts are MXFP4. The idea, and the order in which the columns lie, are Pyroclast's
+(github.com/AlienTekOrigin/pyroclast, MIT, src/nemochonk/experts.rs at 8ffb066a); the code is ours.
+
+What was found (2027-01-01 and 02, Ryzen 9 9950X, the MXFP4_MOE file in use)
+
+  The activation between an expert's two matrices is (16 tanh(x/16))^2 above zero and exactly zero elsewhere. Counted in this file, a token alone gives a value to 12.9 % of the 4,096 columns of W2 in prose and 17.6 % in
+  code; two tokens together to 17.8 and 24.9 %, three to 20.6 and 27.3 %, four to 21.8 and 32.1 %, six to 23.1 and 34.6 %. W2 lay by rows, so all of its 1.67 MB came from RAM to be multiplied mostly by zero. By columns an
+  expert of a decode step needs 2.00 MB in place of 3.34 in prose (40 % less) and 2.08 in code (38 % less).
+
+What it does
+
+  1. W2 lies by columns in RAM (`NcColumns`, nc_cpu_mxfp4.hpp): pieces of 128 rows, each of them 4,096 columns of one 64-byte line (row i in the low nibble of byte i, row i + 64 in the high one), and the scales of a block
+     of 32 columns in two lines. As many bytes as before, so no more RAM; the loader turns each expert as it reads it. The card still gets rows: what is copied to it is turned back (`copy_for_card`, 8 to 9 GB/s on a thread).
+  2. W1 leaves for each token the mask of the values that are not zero. A thread takes one expert with at most 32 tokens and one piece of 128 rows, goes through the columns in use one token at a time, and asks the memory for
+     the columns 40 ahead, across tokens and pieces.
+  3. Where many tokens share an expert (a prompt's chunk) nearly every column is in use. Above 8 tokens, when the columns in use are more than K/8 a token and K/2, the piece is turned back into rows once, in the cache, and
+     goes through patch 0002's kernel.
+  4. The loader refuses a file in which a block of W2 has a scale above 2^119, infinite and NaN ones included: by rows such a block makes every token NaN, by columns it would go unseen whenever its columns are not in use. A
+     block of weights under 2^-60 becomes zero (`nc_mxfp4_scales_for_columns`; the card's kernel of patch 0011 needs both limits). The file in use has neither: all the scales of its W2 lie between 2^-37 and 2^-1.
+
+What it does to the numbers
+
+  Nothing that this file can show. The columns are added in the same 16 lanes and the same order as vdpbf16ps adds the rows, a zero adds nothing, and the lanes are joined by the same tree. On one thread the results are the same bytes. On several,
+  which thread adds which expert first differs from run to run, as it did by rows. One exception: an activation under 2^-125 times a weight of a half is flushed to zero by columns and not by rows.
+
+What an expert costs (recorded calls of real text, 12 threads, the experts out of the caches, two runs)
+
+  prose 45.6-46.3 -> 29.2-29.7 us (1.56 times), code 47.2-48.1 -> 31.3-32.3 (1.5), a prompt's chunk of 2,048 tokens 178.9-180.2 -> 179.8-180.6 (no gain and no loss)
+
+What the engine gains (RX 7900 XTX, forced decode of 2,570 tokens of real prose and code and the engine's own benchmark, 1,048,576 tokens of context; before -> after, mean of the runs, in brackets their range)
+
+  - Experts that do not move (`--promote 0`: 28 % of them on the card, so the processor sets the pace), two comparisons of four and of six runs in mirrored order: prose 26.6 -> 19.4 ms a step (25.0-28.3 -> 18.3-20.7), code
+    35.5 -> 27.0 (33.8-38.0 -> 25.6-29.0). Reading 8,192 tokens 1,008 -> 1,036 and 936 -> 1,071 tok/s (the lower 936 has a cold first run of 797 to 856 in it). The load is up to about 3 s longer.
+  - As in service (`--elastic 1 --kv-init 65536 --expert-heat 128`), but with 34 of the 40 blocks, because all the experts in RAM leave less than 5 GiB free on this PC tonight: 41 % of the experts on the card when it starts, and
+    they are the ones most used, so only 13 to 14 % of the experts of a step are the processor's. Prose 13.04 -> 12.63 ms a step, code 14.60 -> 13.96: 3 % more tokens a second. Reading 8,192 tokens 3,269 -> 3,235 tok/s: 1 % LESS,
+    in all four readings, because the experts that move to the card are turned back into rows. Patch 0011 takes that away.
+  - The whole model exactly as in service: overgear's series of both patches together, in the note of patch 0011. This patch alone was not judged in a series.
+
+How it was checked
+
+  - nc_unit_test (HIP_VISIBLE_DEVICES=0): all pass, with one added: the layout there and back; experts of 1 to 20 tokens, one token without a value and some scales of zero, by columns against by rows: 0 values differ on one
+    thread; on 6 threads 1.1e-7 of the largest value, as by rows.
+  - A program of its own with the kernels alone, 128, 768 x 4096 and 768 x 7168, 1 to 300 tokens, against the rows and against double precision: 0 values differ on one thread, the same error. On 7,250,688 output values
+    of recorded calls of real text: 0 differ.
+  - The whole engine with `--cpu-threads 1`, which repeats itself byte for byte: 257 of 257 rows of the 64 best tokens' log-probabilities are the same bytes as without the patch.
+  - On 12 threads two runs of the engine without the patch differ by a mean |KL20| of 3.6e-3 to 4.0e-3; with and without it, 3.2e-3 to 4.0e-3.
+  - By a second reader, with data meant to break it: the layout for 128 to 896 rows and 512 to 8,192 columns, there and back, no byte written past the end; no, one, the first and last, and all columns in use; sums that f32
+    holds exactly, so that a lost or doubled product shows, rows and columns in turn on one pool of 1 to 31 threads: 28,066,304 values, 0 wrong; the address, undefined-behaviour and thread sanitizers report nothing. The unit
+    test with STRATA_NC_CPU_ISA=avx2, where W2 stays by rows: all pass. The numerics against llama.cpp: patch 0011, which was on too.
+
+diff --git a/engine/src/nemochonk/nc_cpu_mxfp4.cpp b/engine/src/nemochonk/nc_cpu_mxfp4.cpp
+index 3d91c7b..c67bb5f 100644
+--- a/engine/src/nemochonk/nc_cpu_mxfp4.cpp
++++ b/engine/src/nemochonk/nc_cpu_mxfp4.cpp
+@@ -2,6 +2,7 @@
+ #include "nc_cpu_mxfp4.hpp"
+ 
+ #include <algorithm>
++#include <bit>
+ #include <chrono>
+ #include <cmath>
+ #include <cstdlib>
+@@ -1075,7 +1076,7 @@ void CpuMxfp4Pool::worker_loop(int tid) {
+ // group of the expert, so each weight is read from the memory once for a chunk.
+ void CpuMxfp4Pool::run_bf16_range(int tid, int phase) {
+     const int H = cur_latent_dim_, I = cur_inter_dim_;
+-    const int K = phase == 0 ? H : I, rows = phase == 0 ? I : H, tile_rows = phase == 0 ? 64 : kOutTile;
++    const int K = phase == 0 ? H : I, rows = phase == 0 ? I : H, tile_rows = phase == 0 ? 64 : out_tile_;
+     const size_t pstride = static_cast<size_t>(K >> 1), sstride = static_cast<size_t>(K >> 5);
+     const int tiles = (rows + tile_rows - 1) / tile_rows;
+     const int total = win_end_ * tiles, inter0 = grp_inter_off_[static_cast<size_t>(run_start_[static_cast<size_t>(win_begin_)])];
+@@ -1091,7 +1092,7 @@ void CpuMxfp4Pool::run_bf16_range(int tid, int phase) {
+         const int n_groups = run_start_[static_cast<size_t>(w / tiles) + 1] - run_start_[static_cast<size_t>(w / tiles)];
+         NcReadAhead ahead;
+         if (next < total) ahead = tile_bytes(phase, next);
+-        else if (phase == 0) ahead = tile_bytes(1, win_begin_ * ((H + kOutTile - 1) / kOutTile) + tid);
++        else if (phase == 0 && !by_columns_) ahead = tile_bytes(1, win_begin_ * ((H + out_tile_ - 1) / out_tile_) + tid);   // by columns nobody knows yet which ones count
+         const size_t ahead_share = ahead.packed_bytes / static_cast<size_t>(n_groups);
+         const int run = w / tiles, r0 = (w % tiles) * tile_rows, n = std::min(tile_rows, rows - r0);
+         for (int g = run_start_[static_cast<size_t>(run)]; g < run_start_[static_cast<size_t>(run) + 1]; ++g) {
+@@ -1107,8 +1108,10 @@ void CpuMxfp4Pool::run_bf16_range(int tid, int phase) {
+             ahead.packed += ahead_share;
+             ahead.scale_bytes = 0;
+             for (int m = 0; m < grp.count; ++m) {
+-                if (phase == 0) nc_clamped_relu2_bf16_avx512_impl(out + m * 64, inter_bf16_.data() + (ioff + m) * I + r0, n, cur_clamp_);
+-                else {
++                if (phase == 0) {
++                    const uint64_t any = nc_clamped_relu2_bf16_avx512_impl(out + m * 64, inter_bf16_.data() + (ioff + m) * I + r0, n, cur_clamp_);
++                    if (by_columns_) inter_any_[static_cast<size_t>(r0 / 64) * static_cast<size_t>(window_tokens_) + ioff + m] = any;
++                } else {
+                     uint8_t& cell = touched[static_cast<size_t>(grp.token_idx[m]) * static_cast<size_t>(tiles) + static_cast<size_t>(w % tiles)];
+                     nc_axpy_avx512_impl(out + m * 64, grp.weight[m], my_out + static_cast<size_t>(grp.token_idx[m]) * H + r0, n, cell != 0);
+                     cell = 1;
+@@ -1119,10 +1122,83 @@ void CpuMxfp4Pool::run_bf16_range(int tid, int phase) {
+     }
+ }
+ 
++// Phase 1 by columns: a piece of work is 128 rows of an expert for all its tokens. As above a thread takes its next piece before it computes the one it has, and the kernel asks for the next one's
++// first columns while it ends this one.
++void CpuMxfp4Pool::run_columns_range(int tid) {
++    const size_t H = static_cast<size_t>(cur_latent_dim_), I = static_cast<size_t>(cur_inter_dim_), tiles = H / kColumnRows, stride = I / 2 + 64;
++    const int per = static_cast<int>(tiles), total = share_end_ * per, inter0 = grp_inter_off_[static_cast<size_t>(run_start_[static_cast<size_t>(win_begin_)])];
++    float* my_out = tls_out_.data() + static_cast<size_t>(tid) * static_cast<size_t>(cur_n_tokens_) * H;
++    uint8_t* touched = tls_touched_.data() + static_cast<size_t>(tid) * static_cast<size_t>(cur_n_tokens_) * tiles;
++    struct Share {   // tokens of one expert, with their activations and the columns that count
++        int at = -1, n = 0, in_use = 0;
++        const uint16_t* x[kColumnTokens];
++        NcColumnsInUse use[kColumnTokens];
++    };
++    static thread_local std::unique_ptr<Share[]> shares(new Share[2]);   // the share at work and, when the next piece is of another, that one
++    static thread_local std::vector<uint8_t, NcAlign64<uint8_t>> rows;   // a piece turned back into rows
++    shares[0].at = shares[1].at = -1;
++    struct Work { Share* share = nullptr; NcPiece piece; } now, after;
++    const auto work = [&](int w) {
++        const int at = w / per, g0 = share_start_[static_cast<size_t>(at)], g1 = share_start_[static_cast<size_t>(at) + 1];
++        Share& s = shares[static_cast<size_t>(shares[0].at == at ? 0 : shares[1].at == at ? 1 : now.share == &shares[0] ? 1 : 0)];
++        if (s.at != at) {
++            s.at = at;
++            s.n = s.in_use = 0;
++            for (int g = g0; g < g1; ++g)
++                for (int m = 0; m < cur_groups_[g].count; ++m, ++s.n) {
++                    const size_t i = static_cast<size_t>(grp_inter_off_[static_cast<size_t>(g)] - inter0 + m);
++                    s.x[s.n] = inter_bf16_.data() + i * I;
++                    NcColumnsInUse& u = s.use[s.n];
++                    u.n = 0;
++                    for (size_t c = 0; c < I / 64; ++c) u.n += std::popcount(u.any[c] = inter_any_[c * static_cast<size_t>(window_tokens_) + i]);
++                    s.in_use += u.n;
++                }
++        }
++        const size_t q = static_cast<size_t>(w % per);
++        return Work{&s, {{cur_groups_[g0].w2_packed + q * I * (kColumnRows / 2), cur_groups_[g0].w2_scale + q * (I / 32) * kColumnRows}, s.use}};
++    };
++    int w = share_begin_ * per + tid, next;
++    if (w < total) now = work(w);
++    for (; w < total; w = next, now = after) {
++        const bool reserve = total - w > num_threads_;   // near the end another thread may be free before this one is
++        next = reserve ? next_work_.fetch_add(1, std::memory_order_relaxed) : total;
++        after = next < total ? work(next) : Work{};
++        const Share& s = *now.share;
++        const size_t tile = static_cast<size_t>(w % per);
++        int t = 0;
++        // Column by column costs by the columns in use, the kernel by rows by the tokens: many tokens with many columns go by rows, turned back once for all of them. A few tokens never do:
++        // in a decode step it is the memory that counts.
++        const bool dense = s.n > 8 && s.in_use > s.n * cur_inter_dim_ / 8 + cur_inter_dim_ / 2;
++        if (dense) {
++            rows.resize(kColumnRows * (stride + I / 32));
++            nc_mxfp4_rows_from_columns(now.piece.w.packed, now.piece.w.scale, rows.data(), rows.data() + kColumnRows * stride, kColumnRows, cur_inter_dim_, 64);
++        }
++        for (int g = share_start_[static_cast<size_t>(s.at)]; g < share_start_[static_cast<size_t>(s.at) + 1]; ++g) {
++            const int count = cur_groups_[g].count;
++            alignas(64) float out[8 * kColumnRows];
++            if (dense)
++                for (size_t r = 0; r < kColumnRows; r += 32)
++                    nc_mxfp4_tile_avx512_impl(rows.data() + r * stride, stride, rows.data() + kColumnRows * stride + r * (I / 32), I / 32, s.x + t, count, cur_inter_dim_, 32, out + r, kColumnRows);
++            for (int m = 0; m < count; ++m, ++t) {
++                if (!dense) {
++                    NcPiece other{now.piece.w, t + 1 < s.n ? s.use + t + 1 : nullptr};
++                    nc_mxfp4_columns_avx512_impl(now.piece, t + 1 < s.n ? other : after.piece, s.x[t], cur_inter_dim_, out + m * kColumnRows);
++                    now.piece = other;
++                }
++                const size_t token = static_cast<size_t>(cur_groups_[g].token_idx[m]);
++                uint8_t& cell = touched[token * tiles + tile];
++                nc_axpy_avx512_impl(out + m * kColumnRows, cur_groups_[g].weight[m], my_out + token * H + tile * kColumnRows, kColumnRows, cell != 0);
++                cell = 1;
++            }
++        }
++        if (!reserve && (next = next_work_.fetch_add(1, std::memory_order_relaxed)) < total) after = work(next);
++    }
++}
++
+ // The weights of a piece of work of the bf16 path, for the read-ahead; nothing when the window has no such piece.
+ NcReadAhead CpuMxfp4Pool::tile_bytes(int phase, int w) const {
+     const size_t K = static_cast<size_t>(phase == 0 ? cur_latent_dim_ : cur_inter_dim_), rows = static_cast<size_t>(phase == 0 ? cur_inter_dim_ : cur_latent_dim_);
+-    const size_t tile_rows = phase == 0 ? 64 : kOutTile, tiles = (rows + tile_rows - 1) / tile_rows, run = static_cast<size_t>(w) / tiles;
++    const size_t tile_rows = phase == 0 ? 64 : static_cast<size_t>(out_tile_), tiles = (rows + tile_rows - 1) / tile_rows, run = static_cast<size_t>(w) / tiles;
+     if (run >= static_cast<size_t>(win_end_)) return {};
+     const auto& g = cur_groups_[run_start_[run]];
+     const size_t r0 = static_cast<size_t>(w) % tiles * tile_rows, n = std::min(tile_rows, rows - r0);
+@@ -1130,10 +1206,10 @@ NcReadAhead CpuMxfp4Pool::tile_bytes(int phase, int w) const {
+ }
+ 
+ void CpuMxfp4Pool::sum_touched(size_t cell0, size_t cell1) {
+-    const size_t H = static_cast<size_t>(cur_latent_dim_), tiles = (H + kOutTile - 1) / kOutTile, cells = static_cast<size_t>(cur_n_tokens_) * tiles;
++    const size_t H = static_cast<size_t>(cur_latent_dim_), rows = static_cast<size_t>(out_tile_), tiles = (H + rows - 1) / rows, cells = static_cast<size_t>(cur_n_tokens_) * tiles;
+     for (size_t c = cell0; c < cell1; ++c) {
+-        const size_t at = c / tiles * H + c % tiles * kOutTile;
+-        const int n = static_cast<int>(std::min<size_t>(kOutTile, H - c % tiles * kOutTile));
++        const size_t at = c / tiles * H + c % tiles * rows;
++        const int n = static_cast<int>(std::min<size_t>(rows, H - c % tiles * rows));
+         for (size_t t = 0; t < static_cast<size_t>(num_threads_); ++t)
+             if (tls_touched_[t * cells + c]) nc_axpy_avx512_impl(tls_out_.data() + t * static_cast<size_t>(cur_n_tokens_) * H + at, 1.0f, cur_out_ + at, n, true);
+     }
+@@ -1142,11 +1218,12 @@ void CpuMxfp4Pool::sum_touched(size_t cell0, size_t cell1) {
+ void CpuMxfp4Pool::run_single_range(int tid) {
+     const int p = phase_.load(std::memory_order_relaxed);
+     if (!run_start_.empty() && p <= 1) {
+-        run_bf16_range(tid, p);
++        if (p == 1 && by_columns_) run_columns_range(tid);
++        else run_bf16_range(tid, p);
+         return;
+     }
+     if (!run_start_.empty() && p == 3) {
+-        const size_t cells = static_cast<size_t>(cur_n_tokens_) * static_cast<size_t>((cur_latent_dim_ + kOutTile - 1) / kOutTile);
++        const size_t cells = static_cast<size_t>(cur_n_tokens_) * static_cast<size_t>((cur_latent_dim_ + out_tile_ - 1) / out_tile_);
+         const size_t span = (cells + static_cast<size_t>(num_threads_) - 1) / static_cast<size_t>(num_threads_), c0 = std::min(static_cast<size_t>(tid) * span, cells);
+         sum_touched(c0, std::min(c0 + span, cells));
+         return;
+@@ -1449,12 +1526,18 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+     }
+     run_start_.clear();
+     windows_.clear();
++    by_columns_ = groups[0].fmt == ExpertFmt::MXFP4 && groups[0].w2_by_columns;
++    if (by_columns_ && (!cur_bf16_ || has_sk_groups_ || has_kq_groups_ || !nc_columns_shape(latent_dim, inter_dim))) {   // what CpuExpertGroup asks of the caller: the other kernels read rows
++        std::fprintf(stderr, "[nc] an expert whose w2 lies by columns came to a call that has no kernel for it\n");
++        std::abort();
++    }
++    out_tile_ = by_columns_ ? kColumnRows : 32;
+     int bf16_toks = cur_bf16_ ? total_toks : 0;   // token-experts whose activations inter_bf16_ holds at a time: a window's, or all of a mixed call
+     if (cur_bf16_ && !has_sk_groups_ && !has_kq_groups_) {
+         for (int g = 0; g < n_groups; ++g)
+             if (g == 0 || groups[g].w1_packed != groups[g - 1].w1_packed) run_start_.push_back(g);
+         run_start_.push_back(n_groups);
+-        const size_t n_t = static_cast<size_t>(num_threads_) * static_cast<size_t>(n_tokens) * static_cast<size_t>((latent_dim + kOutTile - 1) / kOutTile);
++        const size_t n_t = static_cast<size_t>(num_threads_) * static_cast<size_t>(n_tokens) * static_cast<size_t>((latent_dim + out_tile_ - 1) / out_tile_);
+         // The experts go in windows, w1 then w2, so that the activations between the two stay in the L3; a decode step is one window.
+         const auto first_token = [&](int r) { return r + 1 < static_cast<int>(run_start_.size()) ? grp_inter_off_[static_cast<size_t>(run_start_[static_cast<size_t>(r)])] : total_toks; };
+         const int n_runs = static_cast<int>(run_start_.size()) - 1;
+@@ -1464,6 +1547,15 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+             windows_.push_back({r, end});
+             bf16_toks = std::max(bf16_toks, first_token(end) - first_token(r));
+         }
++        share_start_.clear();
++        for (int g = 0, run = 0, n = 0; by_columns_ && g <= n_groups; ++g) {
++            if (const bool next_run = g == run_start_[static_cast<size_t>(run)]; next_run || n + groups[g].count > kColumnTokens) {
++                share_start_.push_back(g);
++                run += next_run;
++                n = 0;
++            }
++            if (g < n_groups) n += groups[g].count;
++        }
+         tls_touched_.assign(n_t, 0);   // cleared instead of the threads' buffers: 3 MB each for a chunk of 1,024 tokens
+     }
+ 
+@@ -1490,6 +1582,8 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+ 
+     const size_t need_bf16 = static_cast<size_t>(bf16_toks) * static_cast<size_t>(inter_dim);
+     if (inter_bf16_.size() < need_bf16) inter_bf16_.resize(need_bf16);
++    window_tokens_ = bf16_toks;
++    if (by_columns_ && inter_any_.size() < need_bf16 / 64) inter_any_.resize(need_bf16 / 64);
+     const size_t need_inter = run_start_.empty() ? static_cast<size_t>(total_toks) * static_cast<size_t>(inter_dim) : 0;
+     if (inter_buf_.size() < need_inter) inter_buf_.resize(need_inter);
+     const size_t need_tls = static_cast<size_t>(num_threads_) * static_cast<size_t>(n_tokens) * static_cast<size_t>(latent_dim);
+@@ -1512,11 +1606,14 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+         }
+     };
+ 
++    share_end_ = 0;
+     for (const auto& win : windows_) {
+         win_begin_ = win.first;
+         win_end_ = win.second;
+         run_phase(0, win_begin_ * ((inter_dim + 63) / 64) + num_threads_);
+-        run_phase(1, win_begin_ * ((latent_dim + kOutTile - 1) / kOutTile) + num_threads_);
++        if (by_columns_)
++            for (share_begin_ = share_end_; share_start_[static_cast<size_t>(share_end_)] < run_start_[static_cast<size_t>(win_end_)];) ++share_end_;
++        run_phase(1, (by_columns_ ? share_begin_ : win_begin_) * ((latent_dim + out_tile_ - 1) / out_tile_) + num_threads_);
+     }
+     if (run_start_.empty()) run_phase(0);
+     if (has_kq_groups_) {
+@@ -1536,7 +1633,7 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
+     if (out_elems >= 4096 && num_threads_ > 1) {
+         run_phase(3);
+     } else if (!run_start_.empty()) {
+-        sum_touched(0, static_cast<size_t>(n_tokens) * static_cast<size_t>((latent_dim + kOutTile - 1) / kOutTile));
++        sum_touched(0, static_cast<size_t>(n_tokens) * static_cast<size_t>((latent_dim + out_tile_ - 1) / out_tile_));
+     } else {
+         for (int t = 0; t < num_threads_; ++t) {
+             const float* src = tls_out_.data() + static_cast<size_t>(t) * out_elems;
+diff --git a/engine/src/nemochonk/nc_cpu_mxfp4.hpp b/engine/src/nemochonk/nc_cpu_mxfp4.hpp
+index 2f100fc..50e0509 100644
+--- a/engine/src/nemochonk/nc_cpu_mxfp4.hpp
++++ b/engine/src/nemochonk/nc_cpu_mxfp4.hpp
+@@ -7,6 +7,7 @@
+ #include <atomic>
+ #include <condition_variable>
+ #include <cstdint>
++#include <cstring>
+ #include <mutex>
+ #include <new>
+ #include <utility>
+@@ -39,6 +40,7 @@ struct CpuExpertGroup {
+     const uint8_t* w1_scale  = nullptr;  // MXFP4 w1 UE8M0 scales (null for K-quant / S_K)
+     const uint8_t* w2_packed = nullptr;  // MXFP4 w2, K-quant w2, or S_K w2 bytes
+     const uint8_t* w2_scale  = nullptr;  // MXFP4 w2 UE8M0 scales (null for K-quant / S_K)
++    bool w2_by_columns = false;          // MXFP4 w2 and its scales lie by columns (NcColumns): only where nc_cpu_has_avx512_bf16(), every group of the call the same, latents that are bf16 values
+     int count = 0;                       // 1..8 tokens hitting this expert
+     int token_idx[8] = {};
+     float weight[8]  = {};
+@@ -99,6 +101,42 @@ struct NcAlign64 {
+     bool operator!=(const NcAlign64<U>&) const noexcept { return false; }
+ };
+ 
++// firemine's patch 0010: an MXFP4 w2 by columns. The activation that it multiplies is a squared ReLU, and five of six of its values are exactly zero: what such a column holds does not matter, and by
++// columns it need not be read. In pieces of 128 rows, each of them all columns of 64 bytes one after the other: byte i of a column is row i in the low nibble and row i + 64 in the high one. The
++// scales of a block of 32 columns are 128 bytes, by fours: rows 2i, 2i + 1, 2i + 64, 2i + 65. As many bytes as by rows, in another order. The idea and this order are Pyroclast's
++// (github.com/AlienTekOrigin/pyroclast, MIT, src/nemochonk/experts.rs at 8ffb066a); the code is ours.
++struct NcColumns {
++    const uint8_t* packed = nullptr;   // one piece: K columns of 64 bytes, on a 64-byte line
++    const uint8_t* scale = nullptr;    // its K / 32 blocks of 128 scales, on a 64-byte line
++};
++static constexpr int kColumnRows = 128, kColumnsMax = 8192, kColumnTokens = 32;   // rows of a piece; the most columns; the most tokens of an expert that a thread takes at a time
++inline bool nc_columns_shape(int rows, int K) noexcept { return rows > 0 && rows % kColumnRows == 0 && K > 0 && K % 512 == 0 && K <= kColumnsMax; }
++// From rows (nibble 2j of a block in the low half of byte j) to columns and back, `rows` x `K`, where nc_columns_shape says yes. The two matrices do not overlap. `pad`: bytes left
++// between two rows of weights, so that the rows of a piece do not fall on the same few lines of the first cache.
++void nc_mxfp4_columns_from_rows(const uint8_t* packed, const uint8_t* scale, uint8_t* to_packed, uint8_t* to_scale, int rows, int K) noexcept;
++void nc_mxfp4_rows_from_columns(const uint8_t* packed, const uint8_t* scale, uint8_t* to_packed, uint8_t* to_scale, int rows, int K, size_t pad = 0) noexcept;
++// The scales that the kernels by columns take. What a column that is not read holds does not matter only while it is a number: an infinite or NaN block makes every token NaN by rows and would go unseen
++// by columns. And the card's kernel adds a scale's exponent to the activation's (patch 0011). So the loader prepares a w2, still by rows, with this: a block of weights under 2^-60 becomes zero, and
++// false means a scale too large, a file that is refused.
++constexpr int kColumnScaleMin = 64, kColumnScaleMax = 246;
++inline bool nc_mxfp4_scales_for_columns(uint8_t* packed, uint8_t* scale, size_t blocks) noexcept {
++    for (size_t i = 0; i < blocks; ++i) {
++        if (scale[i] > kColumnScaleMax) return false;
++        if (scale[i] < kColumnScaleMin) { std::memset(packed + 16 * i, 0, 16); scale[i] = kColumnScaleMin; }
++    }
++    return true;
++}
++struct NcColumnsInUse {   // the columns to which a token gives a value
++    uint64_t any[kColumnsMax / 64];   // bit c of word i: column 64 i + c
++    int n;
++};
++struct NcPiece {   // one token's work on a piece of a W2 by columns
++    NcColumns w;
++    const NcColumnsInUse* use = nullptr;   // none: no work
++    int asked = 0, word = 0;   // for how many of the columns in use the memory was asked, and the word of `use` after the one that holds the next of them
++    uint64_t left = 0;         // those of that one that are left
++};
++
+ class CpuMxfp4Pool {
+ public:
+     explicit CpuMxfp4Pool(int num_threads = 0);
+@@ -161,6 +199,11 @@ private:
+     std::vector<int> grp_inter_off_;
+     std::vector<float> inter_buf_;
+     void run_bf16_range(int tid, int phase);   // phases 0 and 1 of a call whose groups are all MXFP4 (run_start_ not empty)
++    void run_columns_range(int tid);           // phase 1 when w2 lies by columns (by_columns_)
++    bool by_columns_ = false;
++    std::vector<int> share_start_;       // by columns, first group of each share of phase 1, and n_groups at the end: groups of one expert with at most kColumnTokens tokens together
++    int window_tokens_ = 0;              // token-experts of the largest window
++    int share_begin_ = 0, share_end_ = 0;   // the shares of the window at work
+     std::vector<int> run_start_;         // first group of each run of groups of one expert, and n_groups at the end; empty: the work is cut by group
+     static constexpr int kWindowTokens = 256;   // token-experts after which the bf16 path goes from w1 to w2: 2 MB of activations, which stay in the L3 (more when one
+     // expert has more tokens: a window ends after the expert that reaches it)
+@@ -168,9 +211,10 @@ private:
+     int win_begin_ = 0, win_end_ = 0;   // the runs (run_start_) of the window at work
+     NcReadAhead tile_bytes(int phase, int w) const;
+     void sum_touched(size_t cell0, size_t cell1);   // add the tiles [cell0, cell1) (token * tiles a row + tile) of the threads' buffers that were written to cur_out_
+-    static constexpr int kOutTile = 32;   // rows of w2 that one piece of phase 1 writes
+-    std::vector<uint8_t> tls_touched_;   // for each thread, token and tile of kOutTile outputs, whether the thread wrote it in this call (the rest of tls_out_ is stale)
++    int out_tile_ = 32;   // rows of w2 that one piece of phase 1 writes: kColumnRows by columns
++    std::vector<uint8_t> tls_touched_;   // for each thread, token and tile of out_tile_ outputs, whether the thread wrote it in this call (the rest of tls_out_ is stale)
+     std::vector<uint16_t, NcAlign64<uint16_t>> x_bf16_;       // the latents of this call as bf16 (cur_bf16_)
++    std::vector<uint64_t> inter_any_;   // by columns: which of them are not zero, 64 columns a word: word [64 columns][activations]
+     std::vector<uint16_t, NcAlign64<uint16_t>> inter_bf16_;   // the activations between w1 and w2 of the MXFP4 groups as bf16 (cur_bf16_)
+     std::vector<float> tls_out_;
+     std::atomic<int> phase_{0};
+@@ -202,7 +246,8 @@ bool nc_avx512_tu_built() noexcept;
+ bool nc_f32_to_bf16_exact_avx512_impl(const float* src, uint16_t* dst, size_t n) noexcept;
+ void nc_mxfp4_tile_avx512_impl(const uint8_t* packed, size_t packed_stride, const uint8_t* scale, size_t scale_stride,
+                                const uint16_t* const* x_ptrs, int cnt, int K, int rows, float* out, size_t ldo, NcReadAhead ahead = {}) noexcept;
+-void nc_clamped_relu2_bf16_avx512_impl(const float* in, uint16_t* out, int n, float clamp) noexcept;
++void nc_mxfp4_columns_avx512_impl(NcPiece& now, NcPiece& next, const uint16_t* x, int K, float* out) noexcept;
++uint64_t nc_clamped_relu2_bf16_avx512_impl(const float* in, uint16_t* out, int n, float clamp) noexcept;   // bit i: out[i] is not zero (i < 64)
+ void nc_axpy_avx512_impl(const float* in, float w, float* out, int n, bool add) noexcept;
+ 
+ // Internal AVX2+FMA hooks (compiled in nc_cpu_mxfp4_avx2.cpp, called only when nc_cpu_has_avx2())
+diff --git a/engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp b/engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp
+index b126e0e..ec09c83 100644
+--- a/engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp
++++ b/engine/src/nemochonk/nc_cpu_mxfp4_avx512.cpp
+@@ -119,6 +119,38 @@ void tile(const uint8_t* packed, size_t pstride, const uint8_t* scale, size_t ss
+         rows_by_tokens<1, C>(packed + static_cast<size_t>(r) * pstride, pstride, scale + static_cast<size_t>(r) * sstride, sstride, x, blocks, out + r, ldo, ahead);
+ }
+ 
++// --- W2 by columns (firemine's patch 0010; nc_cpu_mxfp4.hpp has the layout) ---
++// The accumulators are those of rows_by_tokens laid the other way. That kernel has a register of 16 lanes for each row and token, and lane j adds the columns 2j + 1 and 2j of every block, in this
++// order (vdpbf16ps). Here lane j of the piece's 128 rows is 8 registers in memory, and a column is added to all 8. A product of two bf16 values is exact in f32, so a fused multiply-add rounds once,
++// as vdpbf16ps does for each of its two; a column that is left out would have added a zero. The same additions in the same order: the same bytes.
++alignas(64) constexpr float kCodes[16] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
++constexpr int kAhead = 40;   // columns asked for before they are used
++
++// Asks the memory for the columns of a piece that count, up to the n-th of them.
++inline __attribute__((always_inline)) void ask(NcPiece& p, int n) noexcept {
++    if (p.use == nullptr) return;
++    for (const int end = std::min(n, p.use->n); p.asked < end; ++p.asked, p.left &= p.left - 1) {
++        while (p.left == 0) p.left = p.use->any[p.word++];
++        _mm_prefetch(reinterpret_cast<const char*>(p.w.packed + 64 * (64 * static_cast<size_t>(p.word - 1) + static_cast<size_t>(__builtin_ctzll(p.left)))), _MM_HINT_T0);
++    }
++}
++
++// The 128 scales of a block: to[g] for the rows 16 g to 16 g + 15.
++inline __attribute__((always_inline)) void column_scales(const uint8_t* s, __m512* to) noexcept {
++    const auto f = [](__m128i b) noexcept { return _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_cvtepu8_epi32(b), 23)); };
++    for (int h = 0; h < 2; ++h) {   // by fours: rows 2i, 2i + 1, 2i + 64, 2i + 65
++        const __m512i v = _mm512_load_si512(s + 64 * h);
++        const __m256i lo = _mm512_cvtepi32_epi16(v), hi = _mm512_cvtepi32_epi16(_mm512_srli_epi32(v, 16));
++        to[2 * h] = f(_mm256_castsi256_si128(lo));
++        to[2 * h + 1] = f(_mm256_extracti128_si256(lo, 1));
++        to[4 + 2 * h] = f(_mm256_castsi256_si128(hi));
++        to[5 + 2 * h] = f(_mm256_extracti128_si256(hi, 1));
++    }
++}
++inline __m512 bf16_all(const uint16_t* x) noexcept { return _mm512_castsi512_ps(_mm512_set1_epi32(static_cast<int>(static_cast<uint32_t>(*x) << 16))); }
++// The columns of a block in the order of the additions: bit i is column i ^ 1, so that the odd one of a pair comes first.
++inline uint32_t pairs_swapped(uint32_t m) noexcept { return (m >> 1 & 0x55555555u) | (m & 0x55555555u) << 1; }
++
+ // tanh for x >= 0: the rational approximation of Eigen's generic_fast_tanh_float (13th over 6th degree), a few units in the last place of f32.
+ // The caller rounds to bf16, 16 bits coarser.
+ inline __m512 tanh_positive(__m512 x) noexcept {
+@@ -205,9 +237,176 @@ void nc_mxfp4_tile_avx512_impl(const uint8_t* packed, size_t packed_stride, cons
+ #endif
+ }
+ 
++#if defined(NC_AVX512_TU)
++namespace {
++// In each of the four 128-bit lanes: 16 rows of 16 bytes to 16 columns, and back. Four perfect shuffles.
++inline __attribute__((always_inline)) void transpose16(__m512i* m) noexcept {
++    for (int i = 0; i < 4; ++i) {
++        __m512i o[16];
++        for (int j = 0; j < 16; ++j) o[j] = m[j];
++        for (int j = 0; j < 8; ++j) {
++            m[2 * j] = _mm512_unpacklo_epi8(o[j], o[j + 8]);
++            m[2 * j + 1] = _mm512_unpackhi_epi8(o[j], o[j + 8]);
++        }
++    }
++}
++// 64 rows of 64 bytes to 64 columns.
++inline void transpose64(__m512i* m) noexcept {
++    for (int g = 0; g < 64; g += 16) transpose16(m + g);
++    for (int p = 0; p < 16; ++p) {   // byte 16 l + b of row 16 g + p is now byte 16 l + b of the original row 16 g + b, column 16 l + p: the lanes change places
++        const __m512i a = m[p], b = m[16 + p], c = m[32 + p], d = m[48 + p];
++        const __m512i e = _mm512_shuffle_i64x2(a, b, 0x44), f = _mm512_shuffle_i64x2(a, b, 0xEE), g = _mm512_shuffle_i64x2(c, d, 0x44), h = _mm512_shuffle_i64x2(c, d, 0xEE);
++        m[p] = _mm512_shuffle_i64x2(e, g, 0x88);
++        m[16 + p] = _mm512_shuffle_i64x2(e, g, 0xDD);
++        m[32 + p] = _mm512_shuffle_i64x2(f, h, 0x88);
++        m[48 + p] = _mm512_shuffle_i64x2(f, h, 0xDD);
++    }
++}
++// The low nibbles of a, then of b; the high ones. Each other's inverse.
++inline void nibbles_swapped(__m512i& a, __m512i& b) noexcept {
++    const __m512i low = _mm512_set1_epi8(15), x = a;
++    a = _mm512_ternarylogic_epi64(low, x, _mm512_slli_epi16(b, 4), 0xCA);   // low ? x : b << 4
++    b = _mm512_ternarylogic_epi64(low, _mm512_srli_epi16(x, 4), b, 0xCA);
++}
++// Scales: 16 blocks of a piece's 64 rows from `first` on, `stride` bytes a row, to one register a block, and back.
++inline void load_scales(const uint8_t* first, size_t stride, __m512i* m) noexcept {
++    for (size_t i = 0; i < 16; ++i) {
++        const auto at = [&](size_t l) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(first + (16 * l + i) * stride)); };
++        m[i] = _mm512_inserti32x4(_mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(at(0)), at(1), 1), at(2), 2), at(3), 3);
++    }
++    transpose16(m);
++}
++inline void store_scales(__m512i* m, uint8_t* first, size_t stride) noexcept {
++    transpose16(m);
++    for (size_t i = 0; i < 16; ++i) {
++        const auto to = [&](size_t l) { return reinterpret_cast<__m128i*>(first + (16 * l + i) * stride); };
++        _mm_storeu_si128(to(0), _mm512_castsi512_si128(m[i]));
++        _mm_storeu_si128(to(1), _mm512_extracti32x4_epi32(m[i], 1));
++        _mm_storeu_si128(to(2), _mm512_extracti32x4_epi32(m[i], 2));
++        _mm_storeu_si128(to(3), _mm512_extracti32x4_epi32(m[i], 3));
++    }
++}
++}  // namespace
++#endif
++
++void nc_mxfp4_columns_from_rows(const uint8_t* packed, const uint8_t* scale, uint8_t* to_packed, uint8_t* to_scale, int rows, int K) noexcept {
++#if defined(NC_AVX512_TU)
++    const size_t stride = static_cast<size_t>(K >> 1), blocks = static_cast<size_t>(K >> 5);
++    alignas(64) uint16_t pairs[32];   // the order of a block's scales: the words of the first 64 rows and of the others in turn
++    for (int i = 0; i < 32; ++i) pairs[i] = static_cast<uint16_t>(i / 2 + i % 2 * 32);
++    const __m512i first = _mm512_load_si512(pairs), last = _mm512_add_epi16(first, _mm512_set1_epi16(16));
++    for (size_t q = 0; q < static_cast<size_t>(rows / kColumnRows); ++q, packed += kColumnRows * stride, scale += kColumnRows * blocks) {
++        for (size_t at = 0; at < stride; at += 64) {   // 128 columns
++            __m512i x[64], y[64];   // the first 64 rows of the piece, and the others: byte j has the columns 2j and 2j + 1
++            for (size_t i = 0; i < 64; ++i) {
++                x[i] = _mm512_loadu_si512(packed + i * stride + at);
++                y[i] = _mm512_loadu_si512(packed + (i + 64) * stride + at);
++            }
++            transpose64(x);
++            transpose64(y);
++            for (size_t j = 0; j < 64; ++j, to_packed += 128) {
++                nibbles_swapped(x[j], y[j]);
++                _mm512_storeu_si512(to_packed, x[j]);
++                _mm512_storeu_si512(to_packed + 64, y[j]);
++            }
++        }
++        for (size_t b = 0; b < blocks; b += 16) {
++            __m512i x[16], y[16];
++            load_scales(scale + b, blocks, x);
++            load_scales(scale + 64 * blocks + b, blocks, y);
++            for (size_t i = 0; i < 16; ++i, to_scale += kColumnRows) {
++                _mm512_storeu_si512(to_scale, _mm512_permutex2var_epi16(x[i], first, y[i]));
++                _mm512_storeu_si512(to_scale + 64, _mm512_permutex2var_epi16(x[i], last, y[i]));
++            }
++        }
++    }
++#else
++    (void)packed; (void)scale; (void)to_packed; (void)to_scale; (void)rows; (void)K;
++#endif
++}
++
++void nc_mxfp4_rows_from_columns(const uint8_t* packed, const uint8_t* scale, uint8_t* to_packed, uint8_t* to_scale, int rows, int K, size_t pad) noexcept {
++#if defined(NC_AVX512_TU)
++    const size_t row = static_cast<size_t>(K >> 1), stride = row + pad, blocks = static_cast<size_t>(K >> 5);
++    alignas(64) uint16_t even[32];
++    for (int i = 0; i < 32; ++i) even[i] = static_cast<uint16_t>(2 * i);
++    const __m512i first = _mm512_load_si512(even), last = _mm512_add_epi16(first, _mm512_set1_epi16(1));
++    for (size_t q = 0; q < static_cast<size_t>(rows / kColumnRows); ++q, to_packed += kColumnRows * stride, to_scale += kColumnRows * blocks) {
++        for (size_t at = 0; at < row; at += 64) {
++            __m512i x[64], y[64];
++            for (size_t j = 0; j < 64; ++j, packed += 128) {
++                x[j] = _mm512_loadu_si512(packed);
++                y[j] = _mm512_loadu_si512(packed + 64);
++                nibbles_swapped(x[j], y[j]);
++            }
++            transpose64(x);
++            transpose64(y);
++            for (size_t i = 0; i < 64; ++i) {
++                _mm512_storeu_si512(to_packed + i * stride + at, x[i]);
++                _mm512_storeu_si512(to_packed + (i + 64) * stride + at, y[i]);
++            }
++        }
++        for (size_t b = 0; b < blocks; b += 16) {
++            __m512i x[16], y[16];
++            for (size_t i = 0; i < 16; ++i, scale += kColumnRows) {
++                const __m512i lo = _mm512_loadu_si512(scale), hi = _mm512_loadu_si512(scale + 64);
++                x[i] = _mm512_permutex2var_epi16(lo, first, hi);
++                y[i] = _mm512_permutex2var_epi16(lo, last, hi);
++            }
++            store_scales(x, to_scale + b, blocks);
++            store_scales(y, to_scale + 64 * blocks + b, blocks);
++        }
++    }
++#else
++    (void)packed; (void)scale; (void)to_packed; (void)to_scale; (void)rows; (void)K; (void)pad;
++#endif
++}
++
++// The piece `now` of 128 rows of a W2 by columns times a token's activations x. `next`: what this thread does after it.
++void nc_mxfp4_columns_avx512_impl(NcPiece& now, NcPiece& next, const uint16_t* x, int K, float* out) noexcept {
++#if defined(NC_AVX512_TU)
++    const __m512 codes = _mm512_load_ps(kCodes);
++    const unsigned csr = _mm_getcsr();
++    _mm_setcsr(csr | 0x8040);   // denormals are zero, as for vdpbf16ps
++    __m512 acc[16][8];
++    for (auto& lane : acc) for (auto& v : lane) v = _mm512_setzero_ps();
++    int done = kAhead;
++    for (int b = 0; b < K >> 5; ++b) {
++        const uint32_t any = static_cast<uint32_t>(now.use->any[b >> 1] >> (b & 1) * 32);
++        if (any == 0) continue;
++        const uint8_t* block = now.w.packed + 2048 * static_cast<size_t>(b);
++        ask(now, done);
++        ask(next, done - now.use->n);
++        __m512 scale[8];
++        column_scales(now.w.scale + 128 * static_cast<size_t>(b), scale);
++        for (uint32_t m = pairs_swapped(any); m != 0; m &= m - 1) {
++            const int c = __builtin_ctz(m) ^ 1;
++            const __m512 products = _mm512_mul_ps(codes, bf16_all(x + 32 * static_cast<size_t>(b) + c));   // of the activation and each of the 16 codes, exact
++            __m512* a = acc[c >> 1];
++            for (int h = 0; h < 4; ++h) {
++                const __m512i two = _mm512_cvtepu8_epi32(_mm_load_si128(reinterpret_cast<const __m128i*>(block + 64 * c + 16 * h)));   // the index is the low 4 bits
++                a[h] = _mm512_fmadd_ps(_mm512_permutexvar_ps(two, products), scale[h], a[h]);
++                a[4 + h] = _mm512_fmadd_ps(_mm512_permutexvar_ps(_mm512_srli_epi32(two, 4), products), scale[4 + h], a[4 + h]);
++            }
++        }
++        done += __builtin_popcount(any);
++    }
++    _mm_setcsr(csr);
++    ask(next, kAhead);
++    for (int g = 0; g < 8; ++g) {   // the order of sums16
++        __m512 q[4];
++        for (int i = 0; i < 4; ++i) q[i] = _mm512_add_ps(_mm512_add_ps(acc[4 * i][g], acc[4 * i + 2][g]), _mm512_add_ps(acc[4 * i + 1][g], acc[4 * i + 3][g]));
++        _mm512_store_ps(out + 16 * g, _mm512_add_ps(_mm512_add_ps(q[0], q[1]), _mm512_add_ps(q[2], q[3])));
++    }
++#else
++    (void)now; (void)next; (void)x; (void)K; (void)out;
++#endif
++}
++
+ // clamped_relu2 of n values, as bf16: c = bf16(clamp * tanh(x / clamp)), then bf16(c * c); 0 for x <= 0 (and for a NaN, as the scalar code's two comparisons give).
+-void nc_clamped_relu2_bf16_avx512_impl(const float* in, uint16_t* out, int n, float clamp) noexcept {
++uint64_t nc_clamped_relu2_bf16_avx512_impl(const float* in, uint16_t* out, int n, float clamp) noexcept {
+ #if defined(NC_AVX512_TU)
++    uint64_t any = 0;
+     const __m512 vc = _mm512_set1_ps(clamp), zero = _mm512_setzero_ps();
+     for (int i = 0; i < n; i += 16) {
+         const __mmask16 live = n - i >= 16 ? static_cast<__mmask16>(0xFFFF) : static_cast<__mmask16>((1u << (n - i)) - 1u);
+@@ -216,9 +415,12 @@ void nc_clamped_relu2_bf16_avx512_impl(const float* in, uint16_t* out, int n, fl
+         const __m512 c = _mm512_castsi512_ps(bf16_round(_mm512_mul_ps(vc, tanh_positive(_mm512_maskz_div_ps(pos, x, vc)))));
+         const __m512i y = _mm512_maskz_mov_epi32(pos, bf16_round(_mm512_mul_ps(c, c)));
+         _mm512_mask_cvtepi32_storeu_epi16(out + i, live, _mm512_srli_epi32(y, 16));
++        any |= static_cast<uint64_t>(_mm512_mask_test_epi32_mask(live, y, _mm512_set1_epi32(0x7F800000))) << i;   // a denormal counts as zero, as it does for vdpbf16ps
+     }
++    return any;
+ #else
+     (void)in; (void)out; (void)n; (void)clamp;
++    return 0;
+ #endif
+ }
+ 
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index 6be5332..b4fb7a9 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -157,11 +157,14 @@ struct MoeLayerWeights {
+     const NcGgufDir* gguf_src = nullptr;
+ 
+     // Variable-size contiguous host RAM arena holding experts (MXFP4, K-quant, or S4_K/S3_K/S2_K)
+-    std::unique_ptr<uint8_t[]> host_arena;
++    struct FreeLines { void operator()(uint8_t* p) const noexcept { ::operator delete[](p, std::align_val_t(64)); } };
++    std::unique_ptr<uint8_t[], FreeLines> host_arena;   // on a 64-byte line, as a column of w2 is one (firemine's patch 0010)
++    void new_host_arena(size_t bytes) { host_arena.reset(new (std::align_val_t(64)) uint8_t[bytes]); }
+     size_t host_arena_bytes = 0;
+     std::string ckpt_prefix;
+     std::vector<HostExpertSlice> slices; // size 512
+     bool pinned_mxfp4_no_host = false;
++    bool w2_by_columns = false;   // firemine's patch 0010: w2 lies by columns in host_arena (NcColumns), and by rows on the card
+ 
+     // GPU VRAM resident pool for MXFP4 or K-quant experts (each slot = m.eb.total() bytes)
+     uint8_t* d_expert_pool = nullptr;
+@@ -196,6 +199,14 @@ struct MoeLayerWeights {
+     const uint8_t* host_w2_p(int e) const { return host_arena.get() + slices[(size_t)e].w2_off; }
+     const uint8_t* host_w2_s(int e) const { return slices[(size_t)e].fmt == ExpertFmt::MXFP4 ? (host_arena.get() + slices[(size_t)e].s2_off) : nullptr; }
+ 
++    // An expert of host_arena as the card's kernels read it.
++    void copy_for_card(const uint8_t* src, uint8_t* dst, const NcConfig& cfg) const {
++        if (!w2_by_columns) { std::memcpy(dst, src, eb.total()); return; }
++        const size_t w2 = eb.w1_packed + eb.w1_scale;
++        std::memcpy(dst, src, w2);
++        nc_mxfp4_rows_from_columns(src + w2, src + w2 + eb.w2_packed, dst + w2, dst + w2 + eb.w2_packed, cfg.expert_latent_dim, cfg.expert_hidden_dim);
++    }
++
+     size_t slot_stride = 0;   // --elastic: the n-th slots of all the layers lie together, so that a context that grows takes the last slot of each; 0: the layer's slots do
+     uint8_t* gpu_slot_base(int slot, const ExpertBytes& eb) const { return d_expert_pool + (size_t)slot * (slot_stride > 0 ? slot_stride : eb.total()); }
+     const uint8_t* gpu_w1_p(int slot, const ExpertBytes& eb) const { return gpu_slot_base(slot, eb); }
+@@ -1446,7 +1457,7 @@ struct NcEngine::Impl {
+             cur_off = (cur_off + sl.nbytes + 63u) & ~size_t(63);
+         }
+         m.host_arena_bytes = cur_off;
+-        if (cur_off > 0) m.host_arena.reset(new uint8_t[cur_off]);
++        if (cur_off > 0) m.new_host_arena(cur_off);
+ 
+         // Load host-resident experts in parallel
+         const int n_thr = std::min(16, nc_usable_cpu_count());   // the affinity mask, not every online CPU
+@@ -1918,6 +1929,7 @@ struct NcEngine::Impl {
+             m.slices[(size_t)e].fmt = m.is_kquant ? ExpertFmt::KQUANT : ExpertFmt::MXFP4;
+             m.slices[(size_t)e].nbytes = m.eb.total();
+         }
++        m.w2_by_columns = !m.is_kquant && nc_cpu_has_avx512_bf16() && nc_columns_shape(L, I);
+         m.expert_to_slot.assign((size_t)E, -1);
+         m.expert_hits.assign((size_t)E, 0);
+         m.profile_hits.assign((size_t)E, 0);
+@@ -1930,7 +1942,7 @@ struct NcEngine::Impl {
+     }
+ 
+     bool gguf_read_one_expert(const MoeLayerWeights& m, int e, const NcConfig& cfg,
+-                              uint8_t* dst, std::string& err) const {
++                              uint8_t* dst, bool by_columns, std::string& err) const {
+         const NcGgufDir& src = m.gguf_src ? *m.gguf_src : gguf;
+         if (m.is_kquant) {
+             if (!src.read_slice(m.gguf_up_exps, (uint64_t)e * m.eb.raw_w1, dst, m.eb.raw_w1, err)) return false;
+@@ -1942,10 +1954,15 @@ struct NcEngine::Impl {
+             if (!src.read_slice(m.gguf_down_exps, (uint64_t)e * m.eb.raw_w2, r2.data(), m.eb.raw_w2, err)) return false;
+             nc_dq::convert_mxfp4_blk_to_ocp(r1.data(), dst, dst + m.eb.w1_packed,
+                                             cfg.expert_hidden_dim, cfg.expert_latent_dim);
+-            nc_dq::convert_mxfp4_blk_to_ocp(r2.data(),
+-                                            dst + m.eb.w1_packed + m.eb.w1_scale,
+-                                            dst + m.eb.w1_packed + m.eb.w1_scale + m.eb.w2_packed,
+-                                            cfg.expert_latent_dim, cfg.expert_hidden_dim);
++            uint8_t* w2 = dst + m.eb.w1_packed + m.eb.w1_scale;
++            std::vector<uint8_t> rows(by_columns ? m.eb.w2_packed + m.eb.w2_scale : 0);
++            uint8_t* to = by_columns ? rows.data() : w2;
++            nc_dq::convert_mxfp4_blk_to_ocp(r2.data(), to, to + m.eb.w2_packed, cfg.expert_latent_dim, cfg.expert_hidden_dim);
++            if (by_columns && !nc_mxfp4_scales_for_columns(to, to + m.eb.w2_packed, m.eb.w2_scale)) {
++                err = m.gguf_down_exps + ": expert " + std::to_string(e) + " has a scale above 2^" + std::to_string(kColumnScaleMax - 127);
++                return false;
++            }
++            if (by_columns) nc_mxfp4_columns_from_rows(to, to + m.eb.w2_packed, w2, w2 + m.eb.w2_packed, cfg.expert_latent_dim, cfg.expert_hidden_dim);
+             return true;
+         }
+     }
+@@ -2006,7 +2023,7 @@ struct NcEngine::Impl {
+             cur_off = (cur_off + m.eb.total() + 63u) & ~size_t(63);
+         }
+         m.host_arena_bytes = cur_off;
+-        if (cur_off > 0) m.host_arena.reset(new uint8_t[cur_off]);
++        if (cur_off > 0) m.new_host_arena(cur_off);
+ 
+         const int n_thr = std::min(16, nc_usable_cpu_count());   // the affinity mask, not every online CPU
+         if (cur_off > 0) {
+@@ -2018,7 +2035,7 @@ struct NcEngine::Impl {
+                     for (int e = t; e < E; e += n_thr) {
+                         if (in_peer[(size_t)e] || (in_vram[(size_t)e] && skip_host_for_vram)) continue;
+                         std::string lerr;
+-                        if (!gguf_read_one_expert(m, e, cfg, m.host_arena.get() + m.slices[(size_t)e].w1_off, lerr)) {
++                        if (!gguf_read_one_expert(m, e, cfg, m.host_arena.get() + m.slices[(size_t)e].w1_off, m.w2_by_columns, lerr)) {
+                             terrs[(size_t)t] = lerr; return;
+                         }
+                     }
+@@ -2031,9 +2048,11 @@ struct NcEngine::Impl {
+         if (m.vram_slots > 0) {
+             cudaSetDevice(g.dev_id);
+             if (!skip_host_for_vram) {
++                std::vector<uint8_t> one(m.w2_by_columns ? m.eb.total() : 0);
+                 for (int s = 0; s < m.vram_slots; ++s) {
+-                    int e = m.slot_to_expert[(size_t)s];
+-                    NC_CUDA_CHECK(cudaMemcpy(m.gpu_slot_base(s, m.eb), m.host_w1_p(e), m.eb.total(), cudaMemcpyHostToDevice));
++                    const uint8_t* from = m.host_w1_p(m.slot_to_expert[(size_t)s]);
++                    if (m.w2_by_columns) { m.copy_for_card(from, one.data(), cfg); from = one.data(); }
++                    NC_CUDA_CHECK(cudaMemcpy(m.gpu_slot_base(s, m.eb), from, m.eb.total(), cudaMemcpyHostToDevice));
+                 }
+             } else {
+                 constexpr int BATCH = 16;
+@@ -2047,7 +2066,7 @@ struct NcEngine::Impl {
+                         bths.emplace_back([&, j]() {
+                             int e = m.slot_to_expert[(size_t)(s0 + j)];
+                             std::string lerr;
+-                            if (!gguf_read_one_expert(m, e, cfg, stage.data() + (size_t)j * m.eb.total(), lerr)) {
++                            if (!gguf_read_one_expert(m, e, cfg, stage.data() + (size_t)j * m.eb.total(), false, lerr)) {
+                                 berrs[(size_t)j] = lerr;
+                             }
+                         });
+@@ -2072,7 +2091,7 @@ struct NcEngine::Impl {
+                     bths.emplace_back([&, j]() {
+                         int e = m.peer_slot_to_expert[(size_t)(s0 + j)];
+                         std::string lerr;
+-                        if (!gguf_read_one_expert(m, e, cfg, stage.data() + (size_t)j * m.eb.total(), lerr)) {
++                        if (!gguf_read_one_expert(m, e, cfg, stage.data() + (size_t)j * m.eb.total(), false, lerr)) {
+                             berrs[(size_t)j] = lerr;
+                         }
+                     });
+@@ -2321,7 +2340,7 @@ struct NcEngine::Impl {
+     // firemine's patch 0003 (--expert-heat): an expert of 3.3 MB takes 0.1 to 0.3 ms to copy into the pinned ring, so a thread of its own does it and hands the copy to
+     // g.copy_stream. It touches only the ring's buffer and events, the slot that nothing points to, and the two flags; the tables stay the caller's.
+     struct PromoThread {
+-        struct Job { GpuCtx* g; MoeLayerWeights* m; const uint8_t* src; uint8_t* dst; size_t bytes; int ring; bool last; };
++        struct Job { GpuCtx* g; MoeLayerWeights* m; const NcConfig* cfg; const uint8_t* src; uint8_t* dst; size_t bytes; int ring; bool last; };
+         std::mutex mu;
+         std::condition_variable work, idle;
+         std::deque<Job> jobs;
+@@ -2347,7 +2366,7 @@ struct NcEngine::Impl {
+                 jobs.pop_front();
+                 busy = true;
+                 lk.unlock();
+-                std::memcpy(j.g->h_promo_ring[j.ring], j.src, j.bytes);
++                j.m->copy_for_card(j.src, j.g->h_promo_ring[j.ring], *j.cfg);
+                 bool ok = cudaSetDevice(j.g->dev_id) == cudaSuccess &&
+                           cudaMemcpyAsync(j.dst, j.g->h_promo_ring[j.ring], j.bytes, cudaMemcpyHostToDevice, j.g->copy_stream) == cudaSuccess &&
+                           cudaEventRecord(j.g->promo_ring_ev[j.ring], j.g->copy_stream) == cudaSuccess;
+@@ -2443,7 +2462,7 @@ struct NcEngine::Impl {
+     }
+ 
+     // --expert-heat: gives each candidate that is worth a move the slot of the coldest expert that this call does not use, and hands the copies to the promotion thread.
+-    void start_heat_promotions(GpuCtx& g, MoeLayerWeights& m, NcStats& stats, MoeDispatchPlan& plan) {
++    void start_heat_promotions(GpuCtx& g, MoeLayerWeights& m, const NcConfig& cfg, NcStats& stats, MoeDispatchPlan& plan) {
+         static_assert(ExpertHeat::kMovesChunk <= MoeLayerWeights::MAX_PROMO_BATCH && ExpertHeat::kMovesStep <= MoeLayerWeights::MAX_PROMO_BATCH);
+         if (promo_thread.failed.load()) return;
+         PromoThread::Job jobs[MoeLayerWeights::MAX_PROMO_BATCH];
+@@ -2463,7 +2482,7 @@ struct NcEngine::Impl {
+             if (old_e >= 0) m.expert_to_slot[(size_t)old_e] = -1;
+             m.slot_to_expert[(size_t)slot] = -1;
+             g.promo_ring_taken[ri].set(true);
+-            jobs[launched] = {&g, &m, m.host_w1_p(cand), m.gpu_slot_base(slot, m.eb), m.eb.total(), ri, false};
++            jobs[launched] = {&g, &m, &cfg, m.host_w1_p(cand), m.gpu_slot_base(slot, m.eb), m.eb.total(), ri, false};
+             m.promo_cands[launched] = cand;
+             m.promo_slots[launched++] = slot;
+             stats.lru_promotions++;
+@@ -2722,6 +2741,7 @@ struct NcEngine::Impl {
+                     cg.w1_scale  = m.host_w1_s(e);
+                     cg.w2_packed = m.host_w2_p(e);
+                     cg.w2_scale  = m.host_w2_s(e);
++                    cg.w2_by_columns = m.w2_by_columns;
+                     cg.count     = 1;
+                     cg.token_idx[0] = 0;
+                     cg.weight[0]    = wt;
+@@ -2911,6 +2931,7 @@ struct NcEngine::Impl {
+                             cg.w1_scale  = m.host_w1_s(e);
+                             cg.w2_packed = m.host_w2_p(e);
+                             cg.w2_scale  = m.host_w2_s(e);
++                            cg.w2_by_columns = m.w2_by_columns;
+                             cg.count     = c;
+                             for (int j = 0; j < c; ++j) {
+                                 cg.token_idx[j] = cb[i + j].first;
+@@ -3146,7 +3167,7 @@ struct NcEngine::Impl {
+                     const int e = plan.cold_pcie[(size_t)(base + si)].first;
+                     const auto& toks = plan.cold_pcie[(size_t)(base + si)].second;
+                     const size_t off = (size_t)si * m.eb.total();
+-                    std::memcpy(h_stage_base + off, m.host_w1_p(e), m.eb.total());
++                    m.copy_for_card(m.host_w1_p(e), h_stage_base + off, cfg);
+                     const uint8_t* dw1_p = d_stage_base + off;
+                     const uint8_t* dw1_s = dw1_p + m.eb.w1_packed;
+                     const uint8_t* dw2_p = dw1_s + m.eb.w1_scale;
+@@ -3261,7 +3282,7 @@ struct NcEngine::Impl {
+ 
+         // Async non-blocking LRU promotion batch over pinned ring + g.copy_stream (zero g.stream compute stall!)
+         if (expert_heat > 0) {
+-            if (!plan.promote_candidates.empty() && m.vram_slots > 0 && !m.promo_in_flight && m.promo_ev != nullptr) start_heat_promotions(g, m, stats, plan);
++            if (!plan.promote_candidates.empty() && m.vram_slots > 0 && !m.promo_in_flight && m.promo_ev != nullptr) start_heat_promotions(g, m, cfg, stats, plan);
+         } else if (!plan.promote_candidates.empty() && m.vram_slots > 0 && !m.promo_in_flight && m.promo_ev != nullptr) {
+             const int max_b = (T >= 32) ? std::min<int>((int)plan.promote_candidates.size(), MoeLayerWeights::MAX_PROMO_BATCH) : 1;
+             const uint64_t safe_ts_cap = (T >= 32) ? plan.pre_chunk_lru
+@@ -3293,7 +3314,7 @@ struct NcEngine::Impl {
+                 int old_e = m.slot_to_expert[(size_t)victim_slot];
+                 if (old_e >= 0) m.expert_to_slot[(size_t)old_e] = -1;
+                 m.slot_to_expert[(size_t)victim_slot] = -1;
+-                std::memcpy(g.h_promo_ring[ri], m.host_w1_p(cand), m.eb.total());
++                m.copy_for_card(m.host_w1_p(cand), g.h_promo_ring[ri], cfg);
+                 cudaMemcpyAsync(m.gpu_slot_base(victim_slot, m.eb),
+                                 g.h_promo_ring[ri], m.eb.total(),
+                                 cudaMemcpyHostToDevice, g.copy_stream);
+diff --git a/engine/src/nemochonk/nc_unit_test.cpp b/engine/src/nemochonk/nc_unit_test.cpp
+index 651c8c1..3d80223 100644
+--- a/engine/src/nemochonk/nc_unit_test.cpp
++++ b/engine/src/nemochonk/nc_unit_test.cpp
+@@ -461,6 +461,74 @@ static bool test_cpu_bf16_experts() {
+     return ok;
+ }
+ 
++static bool test_cpu_expert_columns() {
++    // firemine's patch 0010: the experts of CpuMxfp4Pool with w2 by columns, of which only those with a value are read, against the same experts by rows. On one thread the results are the same
++    // bytes: the kernels add the same products in the same order. On more, which thread adds which expert first differs from run to run, by rows too.
++    if (!nc_cpu_has_avx512_bf16()) { std::printf("[PASS/CHECK] CPU experts with w2 by columns: not on this processor\n"); return true; }
++    std::mt19937 rng(1010);
++    std::normal_distribution<float> nd(0.0f, 1.0f);
++    const int L = 768, I = 4096, E = 5;
++    const size_t P = (size_t)L * I / 2, S = (size_t)L * I / 32;
++    using Lines = std::vector<uint8_t, NcAlign64<uint8_t>>;
++    std::vector<uint8_t> w1p(E * P), w1s(E * S), w2p(E * P), w2s(E * S), backp(P), backs(S);
++    Lines colp(E * P), cols(E * S);
++    for (auto* v : {&w1p, &w2p}) for (auto& b : *v) b = (uint8_t)rng();
++    for (auto* v : {&w1s, &w2s}) for (auto& b : *v) b = (uint8_t)(rng() % 50 == 0 ? rng() % 3 : 110 + rng() % 16);   // a scale of 0 is a block of zeros
++    bool layout = true;
++    for (int e = 0; e < E; ++e) {
++        nc_mxfp4_columns_from_rows(&w2p[e * P], &w2s[e * S], &colp[e * P], &cols[e * S], L, I);
++        nc_mxfp4_rows_from_columns(&colp[e * P], &cols[e * S], backp.data(), backs.data(), L, I);
++        layout = layout && std::memcmp(backp.data(), &w2p[e * P], P) == 0 && std::memcmp(backs.data(), &w2s[e * S], S) == 0;
++    }
++    // what the loader lets through: no block that is infinite or NaN, which a column that is not read would hide, and a block too small to matter is zero
++    uint8_t few[64], sizes[4] = {0, 63, 64, 246};
++    std::memset(few, 0x77, sizeof few);
++    bool scales = nc_mxfp4_scales_for_columns(few, sizes, 4) && sizes[0] == 64 && sizes[1] == 64 && sizes[2] == 64 && sizes[3] == 246 && few[0] == 0 && few[31] == 0 && few[32] == 0x77 && few[63] == 0x77;
++    for (const int big : {247, 254, 255}) { sizes[3] = (uint8_t)big; scales = scales && !nc_mxfp4_scales_for_columns(few, sizes, 4); }
++    bool ok = layout && scales;
++    double worst = 0.0, by_rows = 0.0;
++    size_t differ = 0;
++    for (int T : {1, 2, 3, 4, 5, 6, 7, 8, 20}) {
++        std::vector<float> lat((size_t)T * L);
++        for (auto& x : lat) { x = nd(rng); uint32_t u; std::memcpy(&u, &x, 4); u &= 0xFFFF0000u; std::memcpy(&x, &u, 4); }
++        if (T == 3) std::fill(lat.begin() + L, lat.begin() + 2 * L, 0.0f);   // a token that no column of w2 gets a value from
++        std::vector<CpuExpertGroup> rows, columns;
++        for (int e = 0; e < E; ++e) {
++            std::vector<int> toks;
++            for (int t = 0; t < T; ++t) if (e == 0 || rng() % 2 == 0) toks.push_back(t);
++            for (size_t i = 0; i < toks.size(); i += 8) {
++                CpuExpertGroup g;
++                g.w1_packed = &w1p[e * P]; g.w1_scale = &w1s[e * S]; g.w2_packed = &w2p[e * P]; g.w2_scale = &w2s[e * S];
++                g.count = (int)std::min<size_t>(8, toks.size() - i);
++                for (int m = 0; m < g.count; ++m) { g.token_idx[m] = toks[i + m]; g.weight[m] = nd(rng); }
++                rows.push_back(g);
++                g.w2_packed = &colp[e * P]; g.w2_scale = &cols[e * S]; g.w2_by_columns = true;
++                columns.push_back(g);
++            }
++        }
++        const auto run = [&](int threads, const std::vector<CpuExpertGroup>& gs) {
++            CpuMxfp4Pool pool(threads);
++            std::vector<float> out((size_t)T * L, 0.0f);
++            pool.run_groups(gs.data(), (int)gs.size(), lat.data(), out.data(), T, L, I, 16.0f);
++            return out;
++        };
++        const auto a = run(1, rows), b = run(1, columns), c = run(6, columns), d = run(6, rows);
++        double top = 0.0, now = 0.0, old = 0.0;
++        for (size_t i = 0; i < a.size(); ++i) {
++            differ += std::memcmp(&a[i], &b[i], 4) != 0;
++            top = std::max(top, (double)std::abs(a[i]));
++            now = std::max(now, (double)std::abs(a[i] - c[i]));
++            old = std::max(old, (double)std::abs(a[i] - d[i]));
++        }
++        worst = std::max(worst, now / top);
++        by_rows = std::max(by_rows, old / top);
++    }
++    ok = ok && differ == 0 && worst < 1e-5;
++    std::printf("[%s] CPU experts with w2 by columns: layout and back %s, scales %s, %zu values differ from rows on one thread, 6 threads %.1e of the largest (by rows %.1e)\n", ok ? "PASS/CHECK" : "FAIL",
++                layout ? "ok" : "WRONG", scales ? "ok" : "WRONG", differ, worst, by_rows);
++    return ok;
++}
++
+ static bool test_grouped_gpu_vs_cpu_mxfp4(int T) {
+     // Verify 0B-SMEM uint4 grouped GPU MXFP4 (w1 8-lane + w2 32-lane) matches AVX2 CPU ref across T tokens!
+     std::mt19937 rng(27182);
+@@ -4136,6 +4204,7 @@ int main() {
+     ok &= test_prefill_bf16_f16_linear();
+     ok &= test_grouped_cpu_mxfp4();
+     ok &= test_cpu_bf16_experts();
++    ok &= test_cpu_expert_columns();
+     ok &= test_sk_gpu_vs_cpu_parity();
+     ok &= test_parallel_moe_router();
+     ok &= test_kquant_cuda_and_cpu_parity();

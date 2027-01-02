@@ -50,7 +50,7 @@ of the three runs. The records with arguments, toolchain and every run are in `~
 
 | Model | File | Engine | Context | `quick`, tok/s | On prompts it has not seen, tok/s |
 |---|---|---|---|---|---|
-| Mistral 5 Nano (95B-A7B MoE) | MXFP4_MOE, 55 GB | strata-nemochonk | 1,048,576 | **140.8** (129.2 to 142.6) | prose 105, code 171, coding sessions 147; reading 2,020 ([source](#nano-a-decode-step-asks-for-its-data-once-2026-12-30)) |
+| Mistral 5 Nano (95B-A7B MoE) | MXFP4_MOE, 55 GB | strata-nemochonk | 1,048,576 | **148.0** (140.1 to 151.6) | prose 111, code 196, coding sessions 164; reading 2,030 ([source](#nano-the-columns-that-are-multiplied-by-zero-are-not-read-2027-01-02)) |
 | Muse Glimmer 1.5 (30B dense) | Q4_K_M, 16.9 GB, with DFlash2 | llama-vulkan | 1,048,576 | 115.2 | prose 86, code 116, coding sessions 130; reading 857 ([source](#llamacpp-patch-0054-two-tokens-of-a-draft-share-the-decoding-of-k-and-v-2026-12-30)) |
 | Inkling-2-Mini (26.4B MoE) | UD-Q4_K_XL, 17.6 GB, with DFlash 2 | strata-inkling | 262,144 | 107.6 | prose 95, code 152, edits 141 ([source](#upstream-v0223-and-its-dflash-2-drafter-2026-11-28)) |
 | Qwen4-35B-A3B | UD-IQ3_S, 40.2 GB | llama-vulkan | 524,288 | 206.9 to 207.3 (one frozen prompt) | prose 171 to 178, code 220 to 222, frozen prompts ([source](#the-radixark-dflash2-drafter-on-llamacpp)) |
@@ -1204,6 +1204,44 @@ Flash attention dequantizes the `q4_0` K/V once a node instead of once every 16 
 ## Muse Glimmer 1.5: longer steps for a prompt (2026-12-29)
 
 `short_ubatch` `1024:425984,2048:114688`: a prompt is read in steps of 2,048 tokens while fewer than 114,688 cells are in use, and of 1,024 up to 425,984. Reading of the sessions 799.7 to 853.4 tok/s (+6.7 %), of the long prompt 769.1 to 810.5 (+5.4 %); decode no difference measured.
+
+## Nano: the columns that are multiplied by zero are not read (2027-01-02)
+
+The activation between an expert's two matrices is (16 tanh(x/16))^2 above zero and exactly zero elsewhere. In the MXFP4_MOE file in use one token alone gives a value to 12.9 % of the 4,096 columns of the second matrix in prose and to 17.6 % in code,
+a window of four tokens to 21.8 and 32.1 %. That matrix lay by rows, so all of it was read to be multiplied mostly by zero. Patches 0010 (the processor) and 0011 (the card) lay it by columns and read those in use
+([their notes](../scripts/strata-nemochonk-patches/README.md) have what each kernel costs, and what was tried and left out). The idea is Pyroclast's (github.com/AlienTekOrigin/pyroclast, MIT), found by reading its source; the code is ours.
+
+Nano MXFP4_MOE at 1,048,576 tokens, RX 7900 XTX (clock limited to 2,500 MHz, the processor's to 4.3 GHz), Ryzen 9 9950X with 12 threads, ROCm 7.2.4, builds of patches 0001 to 0009 and 0001 to 0011, overgear's series `columns-both-g`, old new new old,
+2027-01-02 04:54 to 05:17, 53.7 to 54.2 GiB of RAM available before each start and no browser open. Medians of the two arms of a side, tok/s, and the slowest request of each arm:
+
+| workload | old | new | change | verdict | slowest, old | slowest, new |
+|---|---|---|---|---|---|---|
+| prose, unseen (u2, 10 requests an arm) | 104.9, 105.1 | 110.4, 111.0 | +5.4 % | faster | 103.0, 100.3 | 109.0, 105.1 |
+| code, unseen (u5, 9) | 174.8, 179.5 | 195.9, 196.2 | +10.7 % | faster | 159.3, 155.2 | 180.2, 180.5 |
+| an agent's sessions (ccn, 27) | 149.8, 149.4 | 164.5, 164.0 | +9.8 % | faster | 123.7, 124.5 | 139.5, 133.0 |
+| decoding after a prompt of 78,703 tokens (w4, 2) | 121.1, 118.5 | 120.3, 126.4 | +3.0 % | no difference measured | 118.5, 117.7 | 120.3, 125.9 |
+| reading, the agent's sessions (ccn, 25) | 2058, 2034 | 2035, 2032 | -0.6 % | no difference measured | 1668, 1709 | 1755, 1755 |
+| reading that prompt (w4, 1) | 1844, 1819 | 1811, 1813 | not judged | not evaluated | 1844, 1819 | 1811, 1813 |
+
+- Verify windows a second, which leave out how many drafts the text accepts: w4 +6.2 %, u2 +4.7 %, u5 +10.3 %, ccn +10.8 %, all faster. Weighed by their tokens: +3.0, +5.7, +10.9 and +9.8 %.
+- Five of the 212 timed requests were paused by the graphics driver, four of them in the old arms; they are left out of every arm. One is the single reading of the long prompt, which therefore has no verdict: its four figures
+  lie within 1.8 % of each other, the new ones below.
+- RAM left at the least: 5.45 and 5.53 GiB in the old arms, 5.34 and 5.43 in the new. The layout takes no more; the load is up to about 3 s longer.
+- **Six series before it gave no verdict.** With a browser open, `columns-both`, `-b` and `-c` met a floor of 5 GiB of free RAM in their first arm; `columns-both-d`, with the floor at 4, ran whole, but the driver paused 14 to 20 of
+  the 30 `ccn` requests of every arm, old and new; `-e` and `-f` were stopped because the user needed the card. The floor stayed at 4 for the series of the table, which never went below 5.34.
+- The share of each patch was not judged in a series. On a model cut to 34 of its 40 blocks 0010 alone gave about 3 % and both about 5 %, and 0010 alone read a prompt 1 % slower.
+
+Numerics against llama.cpp on the CPU, the 12 prompts, rows, rules and judge of `engine-numerics-p9`, both patches, two starts of the engine: passed. The run as in service kept the experts of the RAM in files on the disk (a copy of the engine for the test
+only, the same kernels and loader), because in RAM they left less than 5 GiB free that night.
+
+| path | mean KL20 | first choice the same | confident flips | llama.cpp on the CPU with the same q4_0 K/V |
+|---|---|---|---|---|
+| reading, as in service | 0.00884 | 95.5 % | 0 | 0.01000, 95.4 %, 2 flips |
+| decoding, as in service | 0.00956 | 95.3 % | 1 | the same rows |
+| reading, experts that do not move (72.5 % of them the processor's) | 0.00892 | 95.4 % | 1 | the same rows |
+| decoding, experts that do not move | 0.00943 | 95.2 % | 1 | the same rows |
+
+**In the launcher** (2027-01-02 05:19, the build in service with patches 0001 to 0011): the engine's unit tests pass, and the calibration gives 148.0 tok/s (140.1 to 151.6), against 140.8 (129.2 to 142.6) on 2026-12-31; it is one prompt with three answers.
 
 ## llama.cpp patch 0053: a weight is read once by its product (2026-12-30)
 

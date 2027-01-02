@@ -6,7 +6,7 @@ looked at what comes out. [A report of yours](#add-your-card) changes a row.
 | Card | gfx target | Memory | Route | Status | Speed, tokens per second while writing | Reported by |
 |---|---|---|---|---|---|---|
 | RX 7900 XTX | gfx1100 | 24 GB | Vulkan | measured | Muse Glimmer 1.5, Q4_K_M, 16.9 GB: prose 86 (slowest answer 59), code 114 (96) ([source](amd-rdna3.md#llamacpp-patch-0053-a-weight-is-read-once-by-its-product-2026-12-30)) | the project |
-| RX 7900 XTX | gfx1100 | 24 GB | ROCm | measured | Mistral 5 Nano, MXFP4_MOE, 55 GB, with 64 GB of RAM: prose 105 (slowest answer 100), code 171 (142) ([source](amd-rdna3.md#nano-a-decode-step-asks-for-its-data-once-2026-12-30)) | the project |
+| RX 7900 XTX | gfx1100 | 24 GB | ROCm | measured | Mistral 5 Nano, MXFP4_MOE, 55 GB, with 64 GB of RAM: prose 111 (slowest answer 105), code 196 (180) ([source](amd-rdna3.md#nano-the-columns-that-are-multiplied-by-zero-are-not-read-2027-01-02)) | the project |
 | Radeon AI PRO R9700 | gfx1201 | 32 GB | Vulkan | an older version was measured | Qwen3.6-35B-A3B, UD-Q4_K_M, 21.1 GiB: 182 ([source](amd-rdna4.md#fastest-engine-per-model)) | the project |
 | Radeon AI PRO R9700 | gfx1201 | 32 GB | ROCm | an older version was measured | Qwen3.8-Flash-Next, UD-Q4_K_XL, 103.7 GiB, with 122 GiB of RAM: 42 to 52 ([source](amd-rdna4.md#fastest-engine-per-model)) | the project |
 | RX 7900 XT | gfx1100 | 20 GB | Vulkan, ROCm | never tried | | |
@@ -25,7 +25,7 @@ looked at what comes out. [A report of yours](#add-your-card) changes a row.
 - **Status.** "An older version was measured" means that the figures are of October 2026, and that today's build scripts and patches have not run on that card.
 - **Speed.** One request at a time, with drafts on. The rows of the RX 7900 XTX are medians; of the R9700, the 182 is the mean of two runs and the 42 to 52 is the range on new prompts.
   The models, files and prompts differ from row to row, so two rows do not compare. Nor does a row of the project compare with a report of yours: a report has `decode-128`, one short prompt
-  ([to compare](#to-compare-with-a-report)). For that prompt `calibrate` gave, on the RX 7900 XTX on 2026-12-31, 115.2 (slowest 111.2) with Muse Glimmer 1.5 and 140.8 (slowest 129.2) with Mistral 5 Nano.
+  ([to compare](#to-compare-with-a-report)). For that prompt `calibrate` gave, on the RX 7900 XTX, 115.2 (slowest 111.2) with Muse Glimmer 1.5 on 2026-12-31 and 148.0 (slowest 140.1) with Mistral 5 Nano on 2027-01-02.
 - **Sources of targets and memory**: [LLVM's list of AMD processors](https://llvm.org/docs/AMDGPUUsage.html#processors) and [AMD's table of its cards](https://rocm.docs.amd.com/en/latest/reference/gpu-arch-specs.html);
   for the two RX 6800 and the smaller RX 9060 XT, AMD's product pages.
 - **Wrong text counts.** The patches of firemine were written and checked on the RX 7900 XTX. A fault on another card may show as nonsense and not as a crash. That is worth a report as much as a number is.

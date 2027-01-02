@@ -299,7 +299,7 @@ def banner(t: dict) -> str:
 # ---------------------------------------------------------------- the chart of the speeds
 
 # Tokens per second while writing, prose and code: the README's table "Measured speeds", whose sources are in docs/amd-rdna3.md. First the models that are larger than the card's memory.
-SPEEDS = (("large", (("Mistral 5 Nano", {"en": "95B MoE, 55 GB file, 1M context", "it": "95B MoE, file di 55 GB, contesto 1M"}, 105, 171),
+SPEEDS = (("large", (("Mistral 5 Nano", {"en": "95B MoE, 55 GB file, 1M context", "it": "95B MoE, file di 55 GB, contesto 1M"}, 111, 196),
                      ("Qwen4-35B-A3B", {"en": "MoE in 8 bits, 512K; code 176 with DFlash2", "it": "MoE a 8 bit, 512K; codice 176 con DFlash2"}, 106, 134),
                      ("Qwen3.8-Flash-Next", {"en": "MoE, 70.6 GiB file, 512K context", "it": "MoE, file di 70,6 GiB, contesto 512K"}, 86, 149),
                      ("DeepSeek-V4.1-Flash", {"en": "748B MoE, read from the NVMe disk, 512K", "it": "748B MoE, letto dal disco NVMe, 512K"}, 12, 12))),
@@ -312,7 +312,7 @@ CHART = {"en": {"title": "Tokens per second while it writes", "prose": "prose", 
 
 
 def chart(t: dict, language: str) -> str:
-    says, wide, left, scale, y = CHART[language], 720, 296, 2.12, 30
+    says, wide, left, scale, y = CHART[language], 720, 296, 1.9, 30
     parts = [words(says["title"], 0, y, 27, t["ink"], SANS_BOLD)]
     x = wide
     for name, colour in (("code", "fire"), ("prose", "vein")):

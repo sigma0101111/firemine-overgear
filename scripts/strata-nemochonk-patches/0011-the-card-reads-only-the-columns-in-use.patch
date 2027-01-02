@@ -1,0 +1,572 @@
+firemine patch 0011 for strata-nemochonk: the card too reads only the columns of an expert's second matrix that a token uses
+
+This is firemine's own change to the pinned fork (8014537d4ceeda9f06fedb428be67d1ced922117, scripts/strata-nemochonk-patches/README.md), applied after 0001 to 0010 by scripts/build-strata-nemochonk.sh with
+`git apply`; the lines before the first diff are this note, which `git apply` skips. It touches nc_kernels.cu and .cuh (two kernels), nc_engine.cu (which layout the card has) and nc_unit_test.cpp, all in
+engine/src/nemochonk. No option: it works where patch 0010 does and the card is gfx11. That warps read a list of the columns that are not zero is Pyroclast's idea (github.com/AlienTekOrigin/pyroclast, MIT,
+src/kernels/nemochonk.cpp at 8ffb066a); the code is ours.
+
+What was found (2027-01-02, RX 7900 XTX)
+
+  With patch 0010 W2 lies by columns in RAM and by rows on the card, so an expert that moves there is turned back on the way, which cost 1 % of the reading of a prompt. And the card, too, read all the columns to multiply five of
+  six by zero.
+
+What it does
+
+  1. The card keeps an expert in the layout that the RAM has: a copy to it is a plain copy again (`card_by_columns`). A second card keeps rows.
+  2. `k_mxfp4_w2_columns` (new), for one token, a draft window and groups of up to 8: a block for each token and piece of 128 rows. Its 16 warps share the columns, list the ones in use in shared memory and ask for 32 of them
+     at once. Two columns go through one `v_dot2_f32_bf16`; the scale, a power of two, is added to the exponent of the activation. Columns whose activation is under 2^-63 are left out.
+  3. `k_mxfp4_w2_columns_wmma` (new), for a prompt's groups of up to 64 tokens: all the columns, on the matrix units. Sixteen lanes exchange their bytes (`v_permlane16`) so that each has 16 columns of its row.
+  4. For 2, a scale must lie between 2^-63 and 2^119, which patch 0010's loader sees to, and an activation must be at most 256, so a model with a clamp above 16 keeps rows on the card.
+
+What it does to the numbers
+
+  1 and 3 nothing: in the unit test the groups of up to 64 tokens give the same bytes as by rows (on real calls the experts of a token are added in an order that differs from run to run, by rows too). 2 adds in another order.
+  Against the rows it differs by at most 4.7e-7 of a call's largest value on recorded calls (9.4e-8 r.m.s.). Against double precision, as a part of the sum of the products' sizes, its error is 1.2e-7 at most, where the rows
+  have 4.6e-8.
+
+What W2 costs (recorded calls of real text, median of 9)
+
+  prose, 13.5 experts a call, 1.58 tokens    36 -> 18 us
+  code, 15.0 experts, 1.73 tokens            40 -> 22 us
+  a chunk, 318.5 experts, 45 tokens each     2.86 -> 2.16 ms
+
+What the engine gains (the two ways of patch 0010; with 0010 alone -> with both)
+
+  - Experts that do not move: no difference measured (four runs of each in mixed order: prose 18.90 -> 18.77 ms a step, code 25.45 -> 25.51). In nearly every layer the card waits for the processor there.
+  - As in service, 34 of 40 blocks: prose 12.63 -> 12.42 ms a step (12.61-12.65 -> 12.38-12.46), code 13.96 -> 13.82 (13.90-14.01 -> 13.82-13.83), reading 8,192 tokens 3,235 -> 3,319 tok/s. With 24 blocks: 9.27 -> 9.16 and 9.32 -> 9.23.
+  - Both patches against neither, as in service with 34 blocks: the forced decode takes 4.8 % less time in prose and 4.7 % less in code, 5 % more tokens a second; reading 8,192 tokens 3,269 -> 3,319 (+1.5 %).
+  - The first prompt of 2,048 tokens after a load, four loads of each: 1,190 tok/s without the patches (1,104-1,270), 1,237 with 0010 (1,200-1,260), 1,151 with both (1,035-1,262): 3 % less, inside the spread of the loads, neither
+    shown nor excluded. The third to the sixth prompt: 2,889, 2,957 and 2,968.
+
+The whole model as in service (overgear's series `columns-both-g`, 2027-01-02 04:54 to 05:17: patches 0001 to 0009 against 0001 to 0011, old new new old, 1,048,576 tokens of context, no browser open)
+
+  unseen prose 105.0 -> 110.7 tok/s (+5.4 %), unseen code 177.1 -> 196.0 (+10.7 %), an agent's sessions 149.6 -> 164.3 (+9.8 %): faster. The decode after a prompt of 78,703 tokens 119.8 -> 123.4 (+3.0 %) and the reading of
+  the sessions' prompts 2,046 -> 2,034 (-0.6 %): no difference measured. The reading of the 78,703 tokens has no verdict (the driver paused one of its four requests): 1,844 and 1,819 before, 1,811 and 1,813 after. The same
+  RAM: 5.45 and 5.53 GiB free at the least before, 5.34 and 5.43 after.
+
+What was tried and left out (the kernels alone)
+
+  - Columns of 128 bytes (pieces of 256 rows): slower. A block for all the tokens of a group: slower than one for each token, because a step waits for the block with the most columns. The kernel of point 2 for a chunk: 5.8 ms a
+    call for W1 and W2 where the rows take 5.0 and the matrix units 4.3.
+
+How it was checked
+
+  - nc_unit_test (HIP_VISIBLE_DEVICES=0), three times: all pass, with one added: 768 x 4096 and 256 x 8192, in the three ways that the engine calls the kernels (a pointer a token, 40 groups of 1 to 8 tokens, 7 groups of 1 to
+    64), a token without a value, scales of zero, the smallest and the largest scales, against the rows and against double precision.
+  - The engine as in service with 24 and 34 blocks, experts that move and chunks of 2,048 tokens included: its answers lie as far from the engine's without the patches as two runs of that one lie apart. With all the blocks and experts
+    that do not move: mean |KL20| 3.8e-3 to 4.0e-3 against the engine without the patches, which has 4.0e-3 against itself.
+  - By a second reader, the kernels with data meant to break them: 768 x 4096, 256 x 4096, 768 x 8192 and 1536 x 4096; all the columns in use, none, the first and the last, those of one warp alone; up to 200 groups; sums that
+    f32 holds nearly exactly, so that a lost or doubled product shows: 0 values wrong, none written out of place. With scales up to 2^119 the groups of up to 8 are off by 1.5e-6 of the largest value, by rows by 3.6e-7.
+  - By the same reader, the 12 reference prompts of overgear's engine numerics (patch 0009's prompts, references and rules; llama.cpp at f16 on the processor; 1,783 rows; two loads each), at 1,048,576 tokens of context:
+      as in service, all 40 blocks     mean KL20 reading 8.84e-3, decoding 9.56e-3, best token the same 95.5 and 95.3 %, run to run 4.5e-3 and 6.2e-3: passed
+      experts that do not move         8.92e-3 and 9.43e-3, 95.4 and 95.2 %, run to run 5.0e-3 and 6.7e-3: passed (72 % of the experts are the processor's here)
+      patch 0009                       8.72e-3 and 9.55e-3, run to run 4.7e-3 and 6.3e-3; the floor, llama.cpp with its K/V cache at q4_0, 1.00e-2
+    and a prompt of 67,036 tokens, which agrees with itself within its limit. For the run as in service the experts of the RAM lay in a file on the disk, because in RAM they leave less than 5 GiB free on this PC: its times count
+    for nothing. In a third such run 4,606 of the 5,419 places on the card had changed expert by the end, and all 5,419 held the bytes of the expert that the tables name.
+  - Not done: the speed of the whole model as in service, and overgear's series.
+
+diff --git a/engine/src/nemochonk/nc_engine.cu b/engine/src/nemochonk/nc_engine.cu
+index b4fb7a9..ca87c13 100644
+--- a/engine/src/nemochonk/nc_engine.cu
++++ b/engine/src/nemochonk/nc_engine.cu
+@@ -164,7 +164,8 @@ struct MoeLayerWeights {
+     std::string ckpt_prefix;
+     std::vector<HostExpertSlice> slices; // size 512
+     bool pinned_mxfp4_no_host = false;
+-    bool w2_by_columns = false;   // firemine's patch 0010: w2 lies by columns in host_arena (NcColumns), and by rows on the card
++    bool w2_by_columns = false;   // firemine's patch 0010: w2 lies by columns in host_arena (NcColumns)
++    bool card_by_columns = false;   // firemine's patch 0011: and on the main card; a second card has rows
+ 
+     // GPU VRAM resident pool for MXFP4 or K-quant experts (each slot = m.eb.total() bytes)
+     uint8_t* d_expert_pool = nullptr;
+@@ -201,7 +202,7 @@ struct MoeLayerWeights {
+ 
+     // An expert of host_arena as the card's kernels read it.
+     void copy_for_card(const uint8_t* src, uint8_t* dst, const NcConfig& cfg) const {
+-        if (!w2_by_columns) { std::memcpy(dst, src, eb.total()); return; }
++        if (w2_by_columns == card_by_columns) { std::memcpy(dst, src, eb.total()); return; }
+         const size_t w2 = eb.w1_packed + eb.w1_scale;
+         std::memcpy(dst, src, w2);
+         nc_mxfp4_rows_from_columns(src + w2, src + w2 + eb.w2_packed, dst + w2, dst + w2 + eb.w2_packed, cfg.expert_latent_dim, cfg.expert_hidden_dim);
+@@ -1990,6 +1991,8 @@ struct NcEngine::Impl {
+         const bool skip_host_for_vram = (g.elastic_exp_vmm.chunks() == 0) &&
+             ((m.vram_slots + m.peer_vram_slots >= E) || (promote_thresh <= 0));
+         m.pinned_mxfp4_no_host = skip_host_for_vram;
++        // an activation is at most the square of the clamp: 256 at 16, and above that the exponents that the card's kernel adds would leave f32 with the largest scales
++        m.card_by_columns = m.w2_by_columns && cfg.clamp_scale <= 16.0f && nc_mxfp4_columns_takes(g.sm_version, cfg.expert_latent_dim, cfg.expert_hidden_dim);
+ 
+         std::vector<bool> in_vram((size_t)E, false);
+         std::vector<bool> in_peer((size_t)E, false);
+@@ -2048,10 +2051,11 @@ struct NcEngine::Impl {
+         if (m.vram_slots > 0) {
+             cudaSetDevice(g.dev_id);
+             if (!skip_host_for_vram) {
+-                std::vector<uint8_t> one(m.w2_by_columns ? m.eb.total() : 0);
++                const bool turn = m.w2_by_columns != m.card_by_columns;
++                std::vector<uint8_t> one(turn ? m.eb.total() : 0);
+                 for (int s = 0; s < m.vram_slots; ++s) {
+                     const uint8_t* from = m.host_w1_p(m.slot_to_expert[(size_t)s]);
+-                    if (m.w2_by_columns) { m.copy_for_card(from, one.data(), cfg); from = one.data(); }
++                    if (turn) { m.copy_for_card(from, one.data(), cfg); from = one.data(); }
+                     NC_CUDA_CHECK(cudaMemcpy(m.gpu_slot_base(s, m.eb), from, m.eb.total(), cudaMemcpyHostToDevice));
+                 }
+             } else {
+@@ -2066,7 +2070,7 @@ struct NcEngine::Impl {
+                         bths.emplace_back([&, j]() {
+                             int e = m.slot_to_expert[(size_t)(s0 + j)];
+                             std::string lerr;
+-                            if (!gguf_read_one_expert(m, e, cfg, stage.data() + (size_t)j * m.eb.total(), false, lerr)) {
++                            if (!gguf_read_one_expert(m, e, cfg, stage.data() + (size_t)j * m.eb.total(), m.card_by_columns, lerr)) {
+                                 berrs[(size_t)j] = lerr;
+                             }
+                         });
+@@ -3139,13 +3143,14 @@ struct NcEngine::Impl {
+                 nc_mxfp4_experts_gpu_batched(
+                     g.d_latent_in, dp_w1, dp_s1, dp_w2, dp_s2,
+                     dp_tk, dp_wt, g.d_moe_inter, g.d_latent_accum,
+-                    plan.n_gpu_tasks, L, I, cfg.clamp_scale, g.stream);
++                    plan.n_gpu_tasks, L, I, cfg.clamp_scale, g.stream, m.card_by_columns);
+             } else {
+                 nc_mxfp4_experts_gpu_grouped(
+                     g.d_latent_in, dg_grps, plan.n_gpu_groups,
+                     dg_toks, dg_wts, g.d_moe_inter, g.d_latent_accum,
+                     L, I, cfg.clamp_scale, g.stream,
+-                    plan.matrix_units || (T >= 32 && nc_tc_ok(g.sm_version) && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4));
++                    plan.matrix_units || (T >= 32 && nc_tc_ok(g.sm_version) && !m.slices.empty() && m.slices[0].fmt == ExpertFmt::MXFP4),
++                    m.card_by_columns ? plan.n_gpu_tasks : 0);
+             }
+         }
+ 
+@@ -3212,7 +3217,7 @@ struct NcEngine::Impl {
+                     nc_mxfp4_experts_gpu_grouped(
+                         g.d_latent_in, g.d_cold_groups[buf], c_grps,
+                         g.d_cold_tok[buf], g.d_cold_wt[buf], g.d_moe_inter, g.d_latent_accum,
+-                        L, I, cfg.clamp_scale, g.stream, mxfp4_tc_shape);
++                        L, I, cfg.clamp_scale, g.stream, mxfp4_tc_shape, m.card_by_columns ? c_toks : 0);
+                 }
+                 cudaEventRecord(g.ev_cold_compute[buf], g.stream);
+             }
+diff --git a/engine/src/nemochonk/nc_kernels.cu b/engine/src/nemochonk/nc_kernels.cu
+index cc759f8..89531c9 100644
+--- a/engine/src/nemochonk/nc_kernels.cu
++++ b/engine/src/nemochonk/nc_kernels.cu
+@@ -3831,6 +3831,7 @@ bool nc_matrix_units(int sm) {
+ #endif
+ }
+ 
++bool nc_mxfp4_columns_takes(int sm, int latent_dim, int inter_dim) { return nc_matrix_units(sm) && (latent_dim & 255) == 0 && (inter_dim == 4096 || inter_dim == 8192); }
+ bool nc_mxfp4_wmma_takes(int sm, int latent_dim, int inter_dim) { return nc_matrix_units(sm) && (latent_dim & 255) == 0 && (inter_dim & 255) == 0; }
+ 
+ static bool mqa_in_parts(int T, int max_kv, int n_heads, int head_dim, NcKvType kv_type) {
+@@ -4302,6 +4303,202 @@ __global__ void __launch_bounds__(128, 4) k_mxfp4_w2_accum_batched(
+     }
+ }
+ 
++// ============================================================================
++// firemine's patch 0011: W2 by columns (NcColumns of nc_cpu_mxfp4.hpp, which has the layout), and only those to which a token gives a value, one in six or seven. 32 lanes read a column of 64 bytes,
++// so a lane has four rows of a piece of 128: 2 lane and 2 lane + 1 in the low nibbles, the two 64 further on in the high ones. To have warps read columns that are not zero, in a list, is
++// Pyroclast's idea (github.com/AlienTekOrigin/pyroclast, MIT, src/kernels/nemochonk.cpp at 8ffb066a); the code is ours.
++// ============================================================================
++#if defined(NC_HIP_WMMA)
++typedef const __attribute__((address_space(1))) uint8_t* nc_vram;   // a pointer that was read from memory would be followed with flat_load
++__device__ __forceinline__ uint32_t nc_vram_u32(nc_vram p) { return *reinterpret_cast<const __attribute__((address_space(1))) uint32_t*>(p); }
++#endif
++
++#if defined(STRATA_USE_HIP)
++// One token of an expert and one piece of its W2 a block of 16 warps, which share the columns. The tokens of a group go apart, because the block with the most columns is what a decode step waits for.
++// The experts come as groups (the token is then the one of its place among all of theirs) or, without groups, as one pointer a token. Two columns at a time go through v_dot2_f32_bf16: the scale, a
++// power of two, is added to the activation's exponent, which is exact because kColumnScaleMin and 2^-63, under which an activation is left out, keep the sum above zero.
++__global__ void __launch_bounds__(512, 1) k_mxfp4_w2_columns(const __nv_bfloat16* __restrict__ inter_in, const GpuExpertGroup* __restrict__ groups, int n_groups, const uint8_t* const* __restrict__ w2_ptrs,
++                                                            const uint8_t* const* __restrict__ s2_ptrs, const int32_t* __restrict__ tok_ids, const float* __restrict__ weights, float* __restrict__ accum,
++                                                            int latent_dim, int inter_dim) {
++#if defined(NC_HIP_WMMA)
++    constexpr int WARPS = 16, AT_ONCE = 32;
++    __shared__ uint16_t s_col[WARPS][8192 / WARPS + 32];
++    __shared__ float s_sum[WARPS][4][32];
++    const int q = blockIdx.x, task = blockIdx.y, lane = threadIdx.x & 31, warp = threadIdx.x >> 5, part = inter_dim / WARPS, first = warp * part;
++    const uint8_t *w2, *s2;
++    if (groups) {
++        int g = -1;   // the last group that begins at this token or before it
++        #pragma unroll 1
++        for (int i = 0; i < n_groups; i += 32) {
++            const bool before = i + lane < n_groups && __ldg(&groups[min(i + lane, n_groups - 1)].tok_offset) <= task;
++            const int k = __builtin_popcount(__builtin_amdgcn_ballot_w32(before));
++            g += k;
++            if (k < 32) break;
++        }
++        w2 = groups[g].w2_packed; s2 = groups[g].w2_scale;
++    } else {
++        w2 = w2_ptrs[task]; s2 = s2_ptrs[task];
++    }
++    const nc_vram w = (nc_vram)w2 + (int64_t)q * inter_dim * 64 + lane * 2, sp = (nc_vram)s2 + (int64_t)q * (inter_dim / 32) * 128 + lane * 4;
++    const uint16_t* x = reinterpret_cast<const uint16_t*>(inter_in) + (int64_t)task * inter_dim;
++    uint32_t scale[8192 / WARPS / 32];   // of this lane's four rows, in each of the warp's blocks of 32 columns
++    #pragma unroll
++    for (int b = 0; b < 8192 / WARPS / 32; ++b) {
++        if (b * 32 >= part) break;
++        scale[b] = nc_vram_u32(sp + (first / 32 + b) * 128);
++    }
++    int n = 0;
++    #pragma unroll 1
++    for (int at = 0; at < part; at += 256) {
++        const uint4 v = __ldg(reinterpret_cast<const uint4*>(x + first + at) + lane);
++        const uint32_t words[4] = {v.x, v.y, v.z, v.w};
++        #pragma unroll
++        for (int k = 0; k < 8; ++k) {
++            const bool on = (words[k >> 1] >> (16 * (k & 1))) & 0x6000u;   // 2^-63 or more
++            const uint32_t all = __builtin_amdgcn_ballot_w32(on);
++            if (on) s_col[warp][n + __builtin_amdgcn_mbcnt_lo(all, 0)] = (uint16_t)(at + lane * 8 + k);
++            n += __builtin_popcount(all);
++        }
++    }
++    s_col[warp][n + lane] = 0;
++    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++    #pragma unroll 1
++    for (int i = 0; i < n; i += AT_ONCE) {
++        const uint32_t cols = s_col[warp][i + lane], vals = i + lane < n ? __ldg(x + first + cols) : 0x3F80u;
++        uint32_t c[AT_ONCE];
++        #pragma unroll
++        for (int j = 0; j < AT_ONCE; ++j) c[j] = *reinterpret_cast<const __attribute__((address_space(1))) uint16_t*>(w + (uint64_t)((first + __builtin_amdgcn_readlane(cols, j)) * 64u));
++        #pragma unroll
++        for (int j = 0; j < AT_ONCE; ++j) asm volatile("" : "+v"(c[j]));   // keeps the loads together: otherwise a column is asked for when its turn comes, and waited for
++        #pragma unroll
++        for (int j = 0; j < AT_ONCE; j += 2) {
++            if (i + j >= n) break;
++            const uint32_t s0 = scale[__builtin_amdgcn_readlane(cols, j) >> 5], s1 = scale[__builtin_amdgcn_readlane(cols, j + 1) >> 5];
++            const uint32_t xs = (__builtin_amdgcn_readlane(vals, j) | __builtin_amdgcn_readlane(vals, j + 1) << 16) - 0x3F803F80u;   // less 127 in both exponents
++            const uint32_t p = c[j] | (i + j + 1 < n ? c[j + 1] << 16 : 0u), e = p & 0x07070707u, o = (p >> 4) & 0x07070707u;
++            const uint32_t lo_e = __builtin_amdgcn_perm(0xC0804000u, 0xC0800000u, e), lo_o = __builtin_amdgcn_perm(0xC0804000u, 0xC0800000u, o);   // the tables of nc_mxfp4_pairs
++            const uint32_t hi_e = __builtin_amdgcn_perm(0x40404040u, 0x3F3F3F00u, e) | ((p << 4) & 0x80808080u), hi_o = __builtin_amdgcn_perm(0x40404040u, 0x3F3F3F00u, o) | (p & 0x80808080u);
++            acc[0] = nc_dot2_bf16(__builtin_amdgcn_perm(hi_e, lo_e, 0x06020400u), (__builtin_amdgcn_perm(s1, s0, 0x0C040C00u) << 7) + xs, acc[0]);
++            acc[1] = nc_dot2_bf16(__builtin_amdgcn_perm(hi_e, lo_e, 0x07030501u), (__builtin_amdgcn_perm(s1, s0, 0x0C050C01u) << 7) + xs, acc[1]);
++            acc[2] = nc_dot2_bf16(__builtin_amdgcn_perm(hi_o, lo_o, 0x06020400u), (__builtin_amdgcn_perm(s1, s0, 0x0C060C02u) << 7) + xs, acc[2]);
++            acc[3] = nc_dot2_bf16(__builtin_amdgcn_perm(hi_o, lo_o, 0x07030501u), (__builtin_amdgcn_perm(s1, s0, 0x0C070C03u) << 7) + xs, acc[3]);
++        }
++    }
++    #pragma unroll
++    for (int r = 0; r < 4; ++r) s_sum[warp][r][lane] = acc[r];
++    __syncthreads();
++    if (warp >= 4) return;   // the first four warps add up a row in four each
++    float sum = 0.0f;
++    #pragma unroll
++    for (int k = 0; k < WARPS; ++k) sum += s_sum[k][warp][lane];
++    unsafeAtomicAdd(&accum[(int64_t)tok_ids[task] * latent_dim + q * 128 + 2 * lane + (warp & 1) + (warp >> 1) * 64], sum * weights[task]);
++#elif defined(__HIP_DEVICE_COMPILE__)
++    __builtin_trap();
++#endif
++}
++
++#if defined(NC_HIP_WMMA)
++// Lanes 0 to 15 with 16 bytes each (and 16 to 31, apart from them): byte j of lane n and byte n of lane j change places. Four exchanges between the lanes whose numbers differ in one bit.
++struct NcTurn16 {
++    bool b8, b4;
++    uint32_t give2, x2, y2, give1, x1, y1;   // what v_perm_b32 takes of two words for the exchanges of halves and of bytes
++    __device__ __forceinline__ explicit NcTurn16(int n) : b8(n & 8), b4(n & 4),
++        give2(n & 2 ? 0x05040100u : 0x07060302u), x2(n & 2 ? 0x03020504u : 0x05040100u), y2(n & 2 ? 0x03020706u : 0x07060100u),
++        give1(n & 1 ? 0x06040200u : 0x07050301u), x1(n & 1 ? 0x03050104u : 0x05020400u), y1(n & 1 ? 0x03070106u : 0x07020600u) {}
++    template <uint32_t LO, uint32_t HI> __device__ __forceinline__ static uint32_t from(uint32_t v) { return __builtin_amdgcn_permlane16(0u, v, LO, HI, true, false); }
++    __device__ __forceinline__ uint4 operator()(uint4 v) const {
++        uint32_t p = from<0xFEDCBA98u, 0x76543210u>(b8 ? v.x : v.z), q = from<0xFEDCBA98u, 0x76543210u>(b8 ? v.y : v.w);
++        v = b8 ? make_uint4(p, q, v.z, v.w) : make_uint4(v.x, v.y, p, q);
++        p = from<0x32107654u, 0xBA98FEDCu>(b4 ? v.x : v.y); q = from<0x32107654u, 0xBA98FEDCu>(b4 ? v.z : v.w);
++        v = b4 ? make_uint4(p, v.y, q, v.w) : make_uint4(v.x, p, v.z, q);
++        p = from<0x54761032u, 0xDCFE98BAu>(__builtin_amdgcn_perm(v.y, v.x, give2)); q = from<0x54761032u, 0xDCFE98BAu>(__builtin_amdgcn_perm(v.w, v.z, give2));
++        v = make_uint4(__builtin_amdgcn_perm(p, v.x, x2), __builtin_amdgcn_perm(p, v.y, y2), __builtin_amdgcn_perm(q, v.z, x2), __builtin_amdgcn_perm(q, v.w, y2));
++        p = from<0x67452301u, 0xEFCDAB89u>(__builtin_amdgcn_perm(v.y, v.x, give1)); q = from<0x67452301u, 0xEFCDAB89u>(__builtin_amdgcn_perm(v.w, v.z, give1));
++        return make_uint4(__builtin_amdgcn_perm(p, v.x, x1), __builtin_amdgcn_perm(p, v.y, y1), __builtin_amdgcn_perm(q, v.z, x1), __builtin_amdgcn_perm(q, v.w, y1));
++    }
++};
++#endif
++
++// The same for a prompt's groups of up to 64 tokens, which together use nearly all the columns: all of them, on the matrix units (k_mxfp4_wmma_grouped has the operands). A block has two pieces and a
++// warp the rows 16 k to 16 k + 15 of one and those 64 further on, which lie in the other nibbles of the same bytes.
++__global__ void __launch_bounds__(256, 1)
++k_mxfp4_w2_columns_wmma(const __nv_bfloat16* __restrict__ inter_in, const GpuExpertGroup* __restrict__ groups, const int32_t* __restrict__ tok_ids, const float* __restrict__ weights,
++                        float* __restrict__ accum, int latent_dim, int inter_dim) {
++#if defined(NC_HIP_WMMA)
++    __shared__ __align__(16) uint16_t s_x[64 * kNcTcStride];
++    const GpuExpertGroup grp = groups[blockIdx.y];
++    const int cnt = grp.count, tiles = (cnt + 15) >> 4;
++    const int tid = threadIdx.x, lane = tid & 31, n = lane & 15, half = lane >> 4, warp = tid >> 5, k = warp & 3, q = blockIdx.x * 2 + (warp >> 2), row = q * 128 + k * 16 + n;
++    const nc_vram w = (nc_vram)grp.w2_packed + (int64_t)q * inter_dim * 64 + n * 64 + k * 16, sp = (nc_vram)grp.w2_scale + (int64_t)q * (inter_dim / 32) * 128 + ((k * 16 + n) >> 1) * 4;
++    const NcTurn16 turn(n);
++    nc_f32x8 c[2][4];   // the sums of the warp's first 16 rows and of the others
++    #pragma unroll
++    for (int r = 0; r < 2; ++r)
++        #pragma unroll
++        for (int t = 0; t < 4; ++t) c[r][t] = nc_f32x8{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
++    #pragma unroll 1
++    for (int k0 = 0; k0 < inter_dim; k0 += kNcTcCols) {
++        __syncthreads();
++        #pragma unroll 1
++        for (int i = tid; i < tiles * 16 * (kNcTcCols / 8); i += 256) {
++            const int tk = i >> 5, c8 = i & 31;
++            uint4 v = make_uint4(0, 0, 0, 0);
++            if (tk < cnt) v = __ldg(reinterpret_cast<const uint4*>(inter_in + (int64_t)(grp.tok_offset + tk) * inter_dim + k0) + c8);
++            *reinterpret_cast<uint4*>(s_x + tk * kNcTcStride + c8 * 8) = v;
++        }
++        __syncthreads();
++        #pragma unroll 1
++        for (int blk = 0; blk < kNcTcCols / 32; ++blk) {
++            const uint32_t s = nc_vram_u32(sp + (k0 / 32 + blk) * 128) >> (8 * (n & 1));
++            uint4 v[2];
++            #pragma unroll
++            for (int h = 0; h < 2; ++h) v[h] = *reinterpret_cast<const __attribute__((address_space(1))) uint4*>(w + (k0 + blk * 32 + h * 16) * 64);
++            uint32_t tab[2][4];
++            nc_mxfp4_table(s & 0xFFu, tab[0]);
++            nc_mxfp4_table((s >> 16) & 0xFFu, tab[1]);
++            #pragma unroll
++            for (int h = 0; h < 2; ++h) {
++                const uint4 u = turn(v[h]);   // lane n had 16 rows of a column; now it has 16 columns of its row
++                const uint32_t words[4] = {u.x, u.y, u.z, u.w};
++                #pragma unroll
++                for (int r = 0; r < 2; ++r) {
++                    nc_u32x8 b;
++                    #pragma unroll
++                    for (int j = 0; j < 4; ++j) {
++                        const uint32_t code = (r ? words[j] >> 4 : words[j]) & 0x07070707u, lo = __builtin_amdgcn_perm(tab[r][1], tab[r][0], code);
++                        const uint32_t hi = __builtin_amdgcn_perm(tab[r][3], tab[r][2], code) | ((r ? words[j] : words[j] << 4) & 0x80808080u);
++                        b[2 * j] = __builtin_amdgcn_perm(hi, lo, 0x05010400u);
++                        b[2 * j + 1] = __builtin_amdgcn_perm(hi, lo, 0x07030602u);
++                    }
++                    #pragma unroll
++                    for (int t = 0; t < 4; ++t) {
++                        if (t >= tiles) break;
++                        const uint4* x = reinterpret_cast<const uint4*>(s_x + (t * 16 + n) * kNcTcStride + blk * 32 + h * 16);
++                        c[r][t] = nc_wmma(nc_join8(x[0], x[1]), b, c[r][t]);
++                    }
++                }
++            }
++        }
++    }
++    #pragma unroll
++    for (int t = 0; t < 4; ++t) {
++        if (t >= tiles) break;
++        #pragma unroll
++        for (int i = 0; i < 8; ++i) {
++            const int m = t * 16 + 2 * i + half;
++            if (m >= cnt) break;
++            float* to = &accum[(int64_t)tok_ids[grp.tok_offset + m] * latent_dim + row];
++            const float weight = weights[grp.tok_offset + m];
++            unsafeAtomicAdd(to, c[0][t][i] * weight);
++            unsafeAtomicAdd(to + 64, c[1][t][i] * weight);
++        }
++    }
++#elif defined(__HIP_DEVICE_COMPILE__)
++    __builtin_trap();
++#endif
++}
++#endif
++
+ void nc_mxfp4_experts_gpu_batched(
+     const __nv_bfloat16* latent_in,
+     const uint8_t* const* d_w1_ptrs, const uint8_t* const* d_s1_ptrs,
+@@ -4309,13 +4506,20 @@ void nc_mxfp4_experts_gpu_batched(
+     const int32_t* d_tok_idx, const float* d_weights,
+     __nv_bfloat16* inter_scratch, float* latent_accum,
+     int n_tasks, int latent_dim, int inter_dim, float clamp_scale,
+-    cudaStream_t stream) {
++    cudaStream_t stream, bool w2_by_columns) {
+     if (n_tasks <= 0) return;
++    nc_require(!w2_by_columns || nc_mxfp4_columns_takes(current_device_sm(), latent_dim, inter_dim), "nc_mxfp4_experts_gpu_batched");
+     dim3 g1((inter_dim + 15) / 16, n_tasks);
+     k_mxfp4_w1_act_batched<<<g1, 128, 0, stream>>>(
+         latent_in, d_w1_ptrs, d_s1_ptrs, d_tok_idx, inter_scratch,
+         inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+ 
++#if defined(STRATA_USE_HIP)
++    if (w2_by_columns) {
++        k_mxfp4_w2_columns<<<dim3(latent_dim / 128, n_tasks), 512, 0, stream>>>(inter_scratch, nullptr, 0, d_w2_ptrs, d_s2_ptrs, d_tok_idx, d_weights, latent_accum, latent_dim, inter_dim);
++        return;
++    }
++#endif
+     dim3 g2((latent_dim + 3) / 4, n_tasks);
+     k_mxfp4_w2_accum_batched<<<g2, 128, 0, stream>>>(
+         inter_scratch, d_w2_ptrs, d_s2_ptrs, d_tok_idx, d_weights, latent_accum,
+@@ -5018,13 +5222,15 @@ void nc_mxfp4_experts_gpu_grouped(
+     const int32_t* d_group_tok_ids, const float* d_group_weights,
+     __nv_bfloat16* inter_scratch, float* latent_accum,
+     int latent_dim, int inter_dim, float clamp_scale, cudaStream_t stream,
+-    bool use_tc) {
++    bool use_tc, int column_tokens) {
+     if (n_groups <= 0) return;
++    nc_require(column_tokens == 0 || nc_mxfp4_columns_takes(current_device_sm(), latent_dim, inter_dim), "nc_mxfp4_experts_gpu_grouped");
+ #if defined(STRATA_USE_HIP)
+     if (use_tc) {   // firemine's patch 0005: groups of up to 64 tokens, which only these kernels take
+         nc_require(nc_mxfp4_wmma_takes(current_device_sm(), latent_dim, inter_dim), "nc_mxfp4_experts_gpu_grouped");
+         k_mxfp4_wmma_grouped<true, 512><<<dim3(inter_dim / 256, n_groups), 512, 0, stream>>>(latent_in, d_groups, d_group_tok_ids, nullptr, inter_scratch, nullptr, inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+-        k_mxfp4_wmma_grouped<false, 256><<<dim3(latent_dim / 128, n_groups), 256, 0, stream>>>(inter_scratch, d_groups, d_group_tok_ids, d_group_weights, nullptr, latent_accum, latent_dim, inter_dim, 0.0f, 0.0f);
++        if (column_tokens > 0) k_mxfp4_w2_columns_wmma<<<dim3(latent_dim / 256, n_groups), 256, 0, stream>>>(inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum, latent_dim, inter_dim);
++        else k_mxfp4_wmma_grouped<false, 256><<<dim3(latent_dim / 128, n_groups), 256, 0, stream>>>(inter_scratch, d_groups, d_group_tok_ids, d_group_weights, nullptr, latent_accum, latent_dim, inter_dim, 0.0f, 0.0f);
+         return;
+     }
+ #endif
+@@ -5045,6 +5251,12 @@ void nc_mxfp4_experts_gpu_grouped(
+         latent_in, d_groups, d_group_tok_ids, inter_scratch,
+         inter_dim, latent_dim, clamp_scale, 1.0f / clamp_scale);
+ 
++#if defined(STRATA_USE_HIP)
++    if (column_tokens > 0) {
++        k_mxfp4_w2_columns<<<dim3(latent_dim / 128, column_tokens), 512, 0, stream>>>(inter_scratch, d_groups, n_groups, nullptr, nullptr, d_group_tok_ids, d_group_weights, latent_accum, latent_dim, inter_dim);
++        return;
++    }
++#endif
+     dim3 g2((latent_dim + 3) / 4, n_groups);
+     k_mxfp4_w2_accum_grouped<<<g2, 128, 0, stream>>>(
+         inter_scratch, d_groups, d_group_tok_ids, d_group_weights, latent_accum,
+diff --git a/engine/src/nemochonk/nc_kernels.cuh b/engine/src/nemochonk/nc_kernels.cuh
+index 818f475..f0f3965 100644
+--- a/engine/src/nemochonk/nc_kernels.cuh
++++ b/engine/src/nemochonk/nc_kernels.cuh
+@@ -314,6 +314,8 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
+ // firemine's patch 0005: RDNA3's matrix units for a prompt's experts (groups of up to 64 tokens) and attention
+ bool nc_matrix_units(int sm);
+ bool nc_mxfp4_wmma_takes(int sm, int latent_dim, int inter_dim);
++// firemine's patch 0011: whether the card reads a w2 by columns (NcColumns of nc_cpu_mxfp4.hpp), whose scales nc_mxfp4_scales_for_columns has prepared and whose activations are at most 256
++bool nc_mxfp4_columns_takes(int sm, int latent_dim, int inter_dim);
+ // The chunks from which they pay, timed on an RX 7900 XTX: 128 tokens 1.87 ms a layer against 1.29 with groups of 8, 256 tokens 1.92 against 2.57; attention at 16 tokens 1.56 against 0.83, at 24 1.01 against 1.60.
+ constexpr int kNcUnitsExpertsMinT = 192, kNcUnitsAttnMinT = 24;
+ 
+@@ -347,7 +349,7 @@ void nc_mxfp4_experts_gpu_batched(
+     __nv_bfloat16* inter_scratch,
+     float* latent_accum,
+     int n_tasks, int latent_dim, int inter_dim, float clamp_scale,
+-    cudaStream_t stream);
++    cudaStream_t stream, bool w2_by_columns = false);
+ 
+ struct GpuExpertGroup {
+     const uint8_t* w1_packed;
+@@ -376,7 +378,7 @@ void nc_mxfp4_experts_gpu_grouped(
+     __nv_bfloat16* inter_scratch,
+     float* latent_accum,
+     int latent_dim, int inter_dim, float clamp_scale,
+-    cudaStream_t stream, bool use_tc = false);
++    cudaStream_t stream, bool use_tc = false, int column_tokens = 0);   // column_tokens: w2 lies by columns, and this many tokens are in all the groups
+ 
+ void nc_kquant_experts_gpu_batched(
+     NcQuantType w1_qt, NcQuantType w2_qt,
+diff --git a/engine/src/nemochonk/nc_unit_test.cpp b/engine/src/nemochonk/nc_unit_test.cpp
+index 3d80223..862bbe1 100644
+--- a/engine/src/nemochonk/nc_unit_test.cpp
++++ b/engine/src/nemochonk/nc_unit_test.cpp
+@@ -2010,6 +2010,112 @@ static bool test_window_products() {
+     return ok;
+ }
+ 
++static bool test_card_expert_columns() {
++    // firemine's patch 0011: w2 by columns on the card, against the same experts by rows and in double precision on the host, in the three ways that the engine calls it: a pointer for each token,
++    // groups of up to 8 and groups of up to 64 on the matrix units. An error is told as a part of the sum of its products' sizes.
++    int dev = 0;
++    cudaGetDevice(&dev);
++    if (!nc_mxfp4_columns_takes(nc_device_sm_version(dev), 768, 4096)) { std::printf("[SKIP] The card's experts with w2 by columns: not on this card\n"); return true; }
++    std::mt19937 rng(1111);
++    std::normal_distribution<float> nd(0.0f, 0.25f);
++    static const double mag[8] = {0, 0.5, 1, 1.5, 2, 3, 4, 6};
++    const int E = 7, T = 80;
++    bool ok = true;
++    for (const auto& [L, I] : std::initializer_list<std::pair<int, int>>{{768, 4096}, {256, 8192}}) {
++        const size_t wb = (size_t)I * L / 2, sb = (size_t)I * L / 32, one = 2 * (wb + sb);
++        std::vector<uint8_t> rows(one * E), columns;
++        for (int e = 0; e < E; ++e)
++            for (size_t i = 0; i < one; ++i) {
++                const size_t at = i % (wb + sb);
++                // some scales of zero; the last two experts have the smallest and the largest scales of w2 that the kernels take, and some smaller ones
++                const int s = i < wb + sb || e < E - 2 ? (rng() % 40 == 0 ? 0 : 116 + rng() % 9) : e == E - 2 ? 60 + rng() % 12 : kColumnScaleMax - 12 - rng() % 8;
++                rows[e * one + i] = (uint8_t)(at < wb ? rng() : s);
++            }
++        columns = rows;
++        for (int e = 0; e < E; ++e) {
++            uint8_t* w2 = &rows[e * one + wb + sb];
++            ok &= nc_mxfp4_scales_for_columns(w2, w2 + wb, sb);
++            std::vector<uint8_t, NcAlign64<uint8_t>> p(wb), s(sb);
++            nc_mxfp4_columns_from_rows(w2, w2 + wb, p.data(), s.data(), L, I);
++            std::memcpy(&columns[e * one + wb + sb], p.data(), wb);
++            std::memcpy(&columns[e * one + 2 * wb + sb], s.data(), sb);
++        }
++        std::vector<__nv_bfloat16> lat((size_t)T * L);
++        for (size_t i = 0; i < lat.size(); ++i) lat[i] = __float2bfloat16(i / L == 3 ? 0.0f : nd(rng));   // a token without a value
++        uint8_t* dw[2]; __nv_bfloat16 *dl, *di; int32_t* dt; float *dwt, *da; GpuExpertGroup* dg; const uint8_t** dp[4];
++        const int most = 200, groups_most = 48;
++        for (int k = 0; k < 2; ++k) { cudaMalloc(&dw[k], rows.size()); cudaMemcpy(dw[k], (k ? columns : rows).data(), rows.size(), cudaMemcpyHostToDevice); }
++        cudaMalloc(&dl, lat.size() * 2); cudaMalloc(&di, (size_t)most * I * 2); cudaMalloc(&dt, most * 4); cudaMalloc(&dwt, most * 4); cudaMalloc(&da, (size_t)T * L * 4);
++        cudaMalloc(&dg, sizeof(GpuExpertGroup) * groups_most);
++        for (auto& p : dp) cudaMalloc(&p, most * sizeof(void*));
++        cudaMemcpy(dl, lat.data(), lat.size() * 2, cudaMemcpyHostToDevice);
++        const char* names[3] = {"a token each", "groups of up to 8", "groups of up to 64"};
++        for (int way = 0; way < 3; ++way) {
++            std::vector<int> counts;
++            if (way == 2) counts = {1, 15, 16, 17, 37, 64, 33};
++            else for (int g = 0; g < 40; ++g) counts.push_back(g % 8 + 1);   // more than the 32 groups that a warp looks at together
++            std::vector<int32_t> tok;
++            std::vector<float> wt;
++            std::vector<int> off;
++            for (size_t g = 0; g < counts.size(); ++g) {
++                off.push_back((int)tok.size());
++                for (int j = 0; j < counts[g]; ++j) { tok.push_back((int32_t)((j * 7 + g * 11) % T)); wt.push_back(0.1f + 0.01f * (float)(rng() % 90)); }
++            }
++            const int tasks = (int)tok.size();
++            cudaMemcpy(dt, tok.data(), tok.size() * 4, cudaMemcpyHostToDevice); cudaMemcpy(dwt, wt.data(), wt.size() * 4, cudaMemcpyHostToDevice);
++            std::vector<float> got[2];
++            std::vector<uint16_t> inter((size_t)tasks * I);
++            for (int k = 0; k < 2; ++k) {
++                std::vector<GpuExpertGroup> gr;
++                std::vector<const uint8_t*> ptr[4];
++                for (size_t g = 0; g < counts.size(); ++g) {
++                    const uint8_t* b = dw[k] + (g % E) * one;
++                    gr.push_back({b, b + wb, b + wb + sb, b + 2 * wb + sb, off[g], counts[g]});
++                    for (int j = 0; j < counts[g]; ++j) { ptr[0].push_back(b); ptr[1].push_back(b + wb); ptr[2].push_back(b + wb + sb); ptr[3].push_back(b + 2 * wb + sb); }
++                }
++                cudaMemcpy(dg, gr.data(), sizeof(GpuExpertGroup) * gr.size(), cudaMemcpyHostToDevice);
++                for (int i = 0; i < 4; ++i) cudaMemcpy(dp[i], ptr[i].data(), ptr[i].size() * sizeof(void*), cudaMemcpyHostToDevice);
++                cudaMemset(da, 0, (size_t)T * L * 4);
++                if (way == 0) nc_mxfp4_experts_gpu_batched(dl, dp[0], dp[1], dp[2], dp[3], dt, dwt, di, da, tasks, L, I, 16.0f, nullptr, k == 1);
++                else nc_mxfp4_experts_gpu_grouped(dl, dg, (int)gr.size(), dt, dwt, di, da, L, I, 16.0f, nullptr, way == 2, k == 1 ? tasks : 0);
++                got[k].resize((size_t)T * L);
++                cudaMemcpy(got[k].data(), da, got[k].size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(inter.data(), di, inter.size() * 2, cudaMemcpyDeviceToHost);
++            }
++            std::vector<double> want((size_t)T * L, 0.0), mass((size_t)T * L, 0.0), row((size_t)I);
++            for (size_t g = 0; g < counts.size(); ++g) {
++                const uint8_t *p = &rows[(g % E) * one + wb + sb], *sc = p + wb;
++                for (int r = 0; r < L; ++r) {
++                    for (int c = 0; c < I; ++c) {
++                        const uint8_t byte = p[((size_t)r * I + c) / 2], nib = c & 1 ? byte >> 4 : byte & 15;
++                        row[(size_t)c] = (nib & 8 ? -1 : 1) * mag[nib & 7] * std::ldexp(1.0, (int)sc[(size_t)r * (I / 32) + c / 32] - 127);
++                    }
++                    for (int j = off[g]; j < off[g] + counts[g]; ++j) {
++                        double x = 0, m = 0;
++                        for (int c = 0; c < I; ++c) { const double y = row[(size_t)c] * bf16_to_f32(inter[(size_t)j * I + c]); x += y; m += std::abs(y); }
++                        want[(size_t)tok[(size_t)j] * L + r] += x * wt[(size_t)j];
++                        mass[(size_t)tok[(size_t)j] * L + r] += m * wt[(size_t)j];
++                    }
++                }
++            }
++            double err[2] = {0, 0}, apart = 0;
++            size_t differ = 0;
++            for (size_t i = 0; i < want.size(); ++i) {
++                const double m = mass[i] + 1e-30;
++                for (int k = 0; k < 2; ++k) err[k] = std::max(err[k], std::isfinite(got[k][i]) ? std::abs(got[k][i] - want[i]) / m : 1e30);
++                apart = std::max(apart, std::abs((double)got[0][i] - got[1][i]) / m);
++                differ += got[0][i] != got[1][i];
++            }
++            const bool good = err[1] < std::max(1e-6, 1.1 * err[0]) && err[0] < 1e-5 && apart < 1e-6;   // the matrix units round more, by rows too
++            std::printf("[%s] The card's experts with w2 by columns, %d x %d, %s: error against double precision %.1e (by rows %.1e), apart %.1e, %zu of %zu values differ\n", good ? "PASS/CHECK" : "FAIL",
++                        L, I, names[way], err[1], err[0], apart, differ, want.size());
++            ok &= good;
++        }
++        for (void* p : {(void*)dw[0], (void*)dw[1], (void*)dl, (void*)di, (void*)dt, (void*)dwt, (void*)da, (void*)dg, (void*)dp[0], (void*)dp[1], (void*)dp[2], (void*)dp[3]}) cudaFree(p);
++    }
++    return ok;
++}
++
+ static bool test_router_ranks() {
+     // firemine's patch 0003: the router's choice with many equal keys, against a stable sort on the host
+     const int T = 96, K = 8;
+@@ -4205,6 +4311,7 @@ int main() {
+     ok &= test_grouped_cpu_mxfp4();
+     ok &= test_cpu_bf16_experts();
+     ok &= test_cpu_expert_columns();
++    ok &= test_card_expert_columns();
+     ok &= test_sk_gpu_vs_cpu_parity();
+     ok &= test_parallel_moe_router();
+     ok &= test_kquant_cuda_and_cpu_parity();

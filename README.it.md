@@ -33,13 +33,13 @@ Modelli di linguaggio, di immagini e di video sulla Radeon del tuo PC. firemine 
 
 ---
 
-**Un modello da 55 GB su una scheda da 24 GB.** Mistral 5 Nano, 95 miliardi di parametri, con un contesto di 1.048.576 token, scrive prosa a 105 token al
-secondo e codice a 171 ([come è stato misurato](docs/amd-rdna3.md#nano-a-decode-step-asks-for-its-data-once-2026-12-30)).
+**Un modello da 55 GB su una scheda da 24 GB.** Mistral 5 Nano, 95 miliardi di parametri, con un contesto di 1.048.576 token, scrive prosa a 111 token al
+secondo e codice a 196 ([come è stato misurato](docs/amd-rdna3.md#nano-the-columns-that-are-multiplied-by-zero-are-not-read-2027-01-02)).
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/speeds-it-dark.svg">
-    <img src="docs/images/speeds-it-light.svg" width="720" alt="Token al secondo mentre scrive, prosa e codice. Mistral 5 Nano 105 e 171, Qwen4-35B-A3B 106 e 134, Qwen3.8-Flash-Next 86 e 149, DeepSeek-V4.1-Flash 12 e 12, Muse Glimmer 1.5 86 e 114, Qwen3.5-4B 146,5 e 146,1.">
+    <img src="docs/images/speeds-it-light.svg" width="720" alt="Token al secondo mentre scrive, prosa e codice. Mistral 5 Nano 111 e 196, Qwen4-35B-A3B 106 e 134, Qwen3.8-Flash-Next 86 e 149, DeepSeek-V4.1-Flash 12 e 12, Muse Glimmer 1.5 86 e 114, Qwen3.5-4B 146,5 e 146,1.">
   </picture>
 </p>
 <p align="center"><sub>Un solo PC: Radeon RX 7900 XTX, Ryzen 9 9950X, 64 GB di RAM. Ogni cifra con la sua fonte: <a href="#velocità-misurate">la tabella</a>.</sub></p>
@@ -322,7 +322,7 @@ sono con la scheda limitata a 2.500 MHz e il processore a 4,3 GHz ([perché](doc
 
 | Modello | Prosa | Codice | File | Contesto | Fonte |
 |---|---|---|---|---|---|
-| Mistral 5 Nano (95B MoE) | 105 | 171 | MXFP4_MOE, 55 GB | 1.048.576 | [patch 0009](docs/amd-rdna3.md#nano-a-decode-step-asks-for-its-data-once-2026-12-30) |
+| Mistral 5 Nano (95B MoE) | 111 | 196 | MXFP4_MOE, 55 GB | 1.048.576 | [patch 0010 e 0011](docs/amd-rdna3.md#nano-the-columns-that-are-multiplied-by-zero-are-not-read-2027-01-02) |
 | Muse Glimmer 1.5 (30B denso) | 86 | 114 | Q4_K_M, 16,9 GB | 1.048.576 | [patch 0053](docs/amd-rdna3.md#llamacpp-patch-0053-a-weight-is-read-once-by-its-product-2026-12-30) |
 | Qwen4-35B-A3B (MoE) | 106 | 134 (176 con DFlash2) | UD-Q8_K_XL | 524.288 | [dal launcher](docs/amd-rdna3.md#through-the-launcher-2026-12-05) |
 | Qwen3.8-Flash-Next (MoE) | 86 | 149 | IQ3_XXS, 70,6 GiB | 524.288 | [decode](docs/amd-rdna3.md#decode-greedy) |
